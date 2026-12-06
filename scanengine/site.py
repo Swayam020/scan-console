@@ -583,10 +583,11 @@ def _key_lines(text: str, key: str) -> list[str]:
 
 def _fragile(cfg: dict, text: str, f, allow: tuple) -> FragileSettings:
     """site.yml's fragile-tier keys (NEXT 343 T9), each optional; absent or null is its cautious default. Strict like
-    hypervisor_read: exactly one top-level line names a key that is set, and that line's own text is the value loaded
-    (no second line, no yes/on, no anchor or merge supplying it). Any key that does not read, and any other top-level key
-    whose name starts with "fragile", fails closed: the cautious defaults with `error` naming the file and the key. Never
-    raises."""
+    hypervisor_read: each key is named on exactly one plain top-level line (no second line, no yes/on), and for the three
+    scalar keys that line's own word is compared with the value loaded. `fragile_deep`'s list may still come from an alias
+    on that one line (review 9e9ee288 finding 6), and nothing is trusted from it either: each network is checked canonical
+    and inside scope.allow. Any key that does not read, and any other top-level key whose name starts with "fragile",
+    fails closed: the cautious defaults with `error` naming the file and the key. Never raises."""
     try:
         unknown = sorted(str(k) for k in cfg if isinstance(k, str) and k.lower().startswith("fragile")
                          and k not in FRAGILE_KEYS)
@@ -598,7 +599,7 @@ def _fragile(cfg: dict, text: str, f, allow: tuple) -> FragileSettings:
                                budget_minutes=_fragile_budget(cfg.get("fragile_budget_minutes"), text))
     except _FragileBad as exc:
         return FragileSettings(error=f"{f}: {str(exc)[:400]}; fragile checks are off for this site")
-    except Exception as exc:                       # anything it cannot parse: off, never a guess
+    except Exception as exc:                       # broad: anything it cannot parse: off, never a guess
         return FragileSettings(error=f"{f}: the fragile settings could not be read ({type(exc).__name__}); "
                                      f"fragile checks are off for this site")
 

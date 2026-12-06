@@ -28,6 +28,8 @@ from scanengine.site import (FRAGILE_BUDGET_MAX, FRAGILE_BUDGET_MIN, FRAGILE_DEE
 
 EID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$")
 SHA_RE = re.compile(r"[0-9a-f]{64}")
+# NEXT 343 T9 review 9e9ee288 finding 2: the engagement's three caps, the only `fragile*` top-level keys it may hold
+FRAGILE_ENGAGEMENT_KEYS = ("fragile_mode", "fragile_deep", "fragile_ot_light")
 PROFILES = ("quick", "standard", "full")
 APPROVER_KEYS = ("name", "role", "email")
 # the `credentialed:` clause's keys, and the closed method list: the Linux plan adds "ssh" later
@@ -389,6 +391,12 @@ def _engagement(where: str, eid: str, site_name: str, doc) -> Engagement:
     sector = _text(doc["sector"], "sector", where) if "sector" in doc else None
     frameworks = _frameworks(doc["frameworks"], where) if "frameworks" in doc else ()
     time_budget_s = _time_budget(doc["time_budget_minutes"], where) if "time_budget_minutes" in doc else None
+    # NEXT 343 T9 review 9e9ee288 finding 2: a cap is read by its exact top-level name, so a misspelt or miscased
+    # lookalike would be silently dropped and the site's mode would run; refuse it instead
+    unknown = sorted(str(k) for k in doc if str(k).lower().startswith("fragile") and k not in FRAGILE_ENGAGEMENT_KEYS)
+    if unknown:
+        raise EngagementError(f"{where}: unknown fragile key(s) {', '.join(unknown)}: must be one of "
+                              f"{', '.join(FRAGILE_ENGAGEMENT_KEYS)}")
     # NEXT 343 T9: present must say something, as D-12's keys; absent is None (the site's own)
     fragile_mode = _fragile_mode(doc["fragile_mode"], where) if "fragile_mode" in doc else None
     fragile_deep = _fragile_deep(doc["fragile_deep"], where) if "fragile_deep" in doc else None
@@ -448,7 +456,7 @@ def fragile_settings(site_settings, eng, cli_mode) -> FragileSettings:
     read (any source) gives the cautious defaults with an error, so the CLI builds no tier sources. Never raises."""
     try:
         return _fragile_settings(site_settings, eng, cli_mode)
-    except Exception as exc:
+    except Exception as exc:      # broad: fails closed: an unexpected raise gives the cautious defaults, never a crash
         return FragileSettings(error=f"fragile settings: internal error ({type(exc).__name__}); fragile checks are off "
                                      f"for this run")
 
@@ -479,21 +487,31 @@ def _fragile_settings(site_fs, eng, cli_mode) -> FragileSettings:
     deep = site_deep
     eng_deep = None if eng is None else eng.fragile_deep
     if eng_deep is not None:
-        if type(eng_deep) is not tuple:
+        narrowed = _narrow_deep(site_deep, eng_deep)
+        if narrowed is None:
             return off("fragile settings: the engagement's fragile_deep did not read")
-        narrow = tuple(fragile_net(text) for text in eng_deep)
-        if None in narrow:
-            return off("fragile settings: the engagement's fragile_deep did not read")
-        both = set()
-        for s in site_deep:                    # two networks nest or do not meet: the smaller of a nesting pair
-            for e in narrow:
-                if e.subnet_of(s):
-                    both.add(e)
-                elif s.subnet_of(e):
-                    both.add(s)
-        deep = tuple(sorted(both, key=lambda n: (int(n.network_address), n.prefixlen)))
+        deep = narrowed
     ot_light = site_fs.ot_light is True and (eng is None or eng.fragile_ot_light is None)
     return FragileSettings(mode=mode, deep=deep, ot_light=ot_light, budget_minutes=budget, said=said)
+
+
+def _narrow_deep(site_deep: tuple, eng_deep) -> tuple | None:
+    """The site's fragile_deep narrowed to the engagement's, or None when the engagement's value did not read. Two
+    networks nest or do not meet: the smaller of a nesting pair is kept. Split out of _fragile_settings for the
+    complexity ratchet; the same words and the same loop."""
+    if type(eng_deep) is not tuple:
+        return None
+    narrow = tuple(fragile_net(text) for text in eng_deep)
+    if None in narrow:
+        return None
+    both = set()
+    for s in site_deep:
+        for e in narrow:
+            if e.subnet_of(s):
+                both.add(e)
+            elif s.subnet_of(e):
+                both.add(s)
+    return tuple(sorted(both, key=lambda n: (int(n.network_address), n.prefixlen)))
 
 
 def _time_budget(value, where: str) -> int:
@@ -523,6 +541,11 @@ def load_engagement(site: Site, eid: str) -> Engagement:
     except yaml.YAMLError as exc:
         raise EngagementError(f"{f}: {exc}") from exc
     eng = _engagement(str(f), eid, site.name, doc)
+    # NEXT 343 T9 review 9e9ee288 finding 2: a repeated top-level line, or a spelling YAML unquotes into the key (a
+    # quoted key, a merge), could cap a run the client did not write; each cap must be one plain top-level line
+    for key in FRAGILE_ENGAGEMENT_KEYS:
+        if key in doc and len(re.findall(rf"^{key}\b.*$", text, re.MULTILINE)) != 1:
+            raise EngagementError(f"{f}: {key}: must be written as one plain top-level line")
     if eng.time_budget_s is not None:
         # review 2cd2bf2c NIT 4: the file's own line is plain digits, as site.yml's must be (no 017, 0x1e, 1_5, 1:30, +20)
         from scanengine.site import budget_line_ok

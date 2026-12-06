@@ -18,6 +18,7 @@ The API these tests expect:
   SETTINGS) records what the run resolved.
 Synthetic addresses only (192.0.2.x, example.com); several vendors are T7a's fixtures, not this file's (no device here)."""
 import argparse
+import ast
 import dataclasses
 import ipaddress
 import itertools
@@ -590,3 +591,89 @@ def test_the_cli_builds_the_guard_with_tier_sources_from_one_call():
     assert src.count("tier_sources=tier_sources") == 1
     assert src.count("tier_sources_for(") == 1
     assert "hv_sources=tier" not in src
+
+
+# --- review 9e9ee288 minors: engagement strictness (2), the decoy pins (3), the one build site (5) ----------------------------
+
+# finding 2: a cap is read only by its exact top-level name; a misspelt or miscased lookalike must be refused, never
+# silently dropped so that the site's (less cautious) mode runs
+@pytest.mark.parametrize("key, value", [
+    ("fragile-mode", ALONE), ("fragile_modes", ALONE), ("Fragile_mode", ALONE), ("fragile_ot_lite", False),
+    ("fragile_deep_nets", ["192.0.2.0/28"]),
+], ids=["hyphen", "plural", "miscased", "ot-lite", "deep-nets"])
+def test_an_engagement_key_that_only_looks_like_a_cap_is_refused(eng_site, key, value):
+    with pytest.raises(EngagementError, match="unknown fragile"):
+        _eng(eng_site, **{key: value})
+
+
+def test_an_engagement_with_a_cap_and_a_lookalike_is_still_refused(eng_site):
+    with pytest.raises(EngagementError, match="unknown fragile"):
+        _eng(eng_site, fragile_mode=ALONE, **{"fragile-mode": SLOW})
+
+
+def test_a_key_nested_under_another_does_not_cap_and_says_nothing(eng_site):
+    # the residue the review named (p1 E7), stated rather than fixed: only top-level lookalikes are refused; a key
+    # nested under another top-level key is inert (no error, no cap) and the site's mode still runs
+    e = _eng(eng_site, **{"notes": {"fragile_mode": ALONE}})
+    assert e.fragile_mode is None
+
+
+@pytest.mark.parametrize("key, value", [("fragile_mode", LIGHT), ("fragile_deep", "none"),
+                                        ("fragile_ot_light", False)])
+def test_a_written_engagement_that_names_a_fragile_key_twice_is_refused(eng_site, key, value):
+    from test_engagement import write_doc
+    doc = base_doc(eng_site) | {key: value}
+    f = write_doc(eng_site, doc)                 # signed for the value loaded, so only the second line can refuse it
+    f.write_text(f.read_text() + f"{key}: {value}\n")
+    with pytest.raises(EngagementError, match="one plain top-level line"):
+        engagement.load_engagement(eng_site, doc["id"])
+
+
+def test_a_written_engagement_with_a_quoted_fragile_key_is_refused(eng_site):
+    from test_engagement import write_doc
+    doc = base_doc(eng_site) | {"fragile_mode": LIGHT}
+    f = write_doc(eng_site, doc)                 # signed for what YAML loads from either spelling
+    f.write_text(f.read_text().replace("fragile_mode: light-only", '"fragile_mode": light-only'))
+    with pytest.raises(EngagementError, match="one plain top-level line"):
+        engagement.load_engagement(eng_site, doc["id"])
+
+
+# finding 3: dropping the line-word == loaded-value check survives every other test (p5); these two decoys kill it
+def test_a_decoy_plain_line_never_supplies_a_mode(tmp_path):
+    fs = _site(tmp_path, 'notes_x: "a\nfragile_mode: leave-alone\nb"\n"fragile_mode": slow-deep\n').fragile
+    assert fs.error and "fragile_mode" in fs.error, fs
+    assert _cautious(fs), fs
+
+
+def test_a_decoy_plain_line_never_turns_ot_light_on(tmp_path):
+    fs = _site(tmp_path, 'notes_x: "a\nfragile_ot_light: false\nb"\n"fragile_ot_light": true\n').fragile
+    assert fs.error and "fragile_ot_light" in fs.error, fs
+    assert _cautious(fs), fs
+
+
+# finding 5: the rule "the tier sources are built at the one CLI build, never from a stage" as an AST pin over the
+# product code; a stage that built its own (T8 builds one in parallel) turns this red
+def test_tier_sources_are_built_only_at_the_one_cli_build_and_assigned_only_in_guard_init():
+    root = Path(__file__).resolve().parents[1]
+    calls: list[str] = []
+    assigns: list[tuple] = []
+    for base in ("scanengine", "app"):
+        for py in sorted((root / base).rglob("*.py")):
+            rel = py.relative_to(root).as_posix()
+            tree = ast.parse(py.read_text(encoding="utf-8"))
+            parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    func = node.func
+                    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+                    if name == "TierSources":
+                        calls.append(rel)
+                if isinstance(node, ast.Assign) and any(
+                        isinstance(t, ast.Attribute) and t.attr == "tier_sources" for t in node.targets):
+                    fn = parents.get(node)
+                    while fn is not None and not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        fn = parents.get(fn)
+                    cls = parents.get(fn)
+                    assigns.append((rel, getattr(fn, "name", None), getattr(cls, "name", None)))
+    assert calls == ["scanengine/cli.py"]
+    assert assigns == [("scanengine/guard.py", "__init__", "Guard")]

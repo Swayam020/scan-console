@@ -773,7 +773,7 @@ def tier_sources_for(fragile, profile: dict, site) -> TierSources | None:
         return TierSources(rules=CONFIG / "rules.yml", oui=oui.DEFAULT_OUI, profile=profile,
                            ports_extra=tuple(site.ports_extra()), mode=fragile.mode, fragile_deep=tuple(fragile.deep),
                            ot_light=fragile.ot_light is True)
-    except Exception:                       # fail closed: no tier sources, and the run goes on as today's (I4)
+    except Exception:                       # broad: fail closed: no tier sources, and the run goes on as today's (I4)
         return None
 
 
