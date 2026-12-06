@@ -23,6 +23,7 @@ import dataclasses
 import ipaddress
 import itertools
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -611,15 +612,60 @@ def test_an_engagement_with_a_cap_and_a_lookalike_is_still_refused(eng_site):
         _eng(eng_site, fragile_mode=ALONE, **{"fragile-mode": SLOW})
 
 
-@pytest.mark.parametrize("container", ["notes", "window", "approver"],
-                         ids=["notes-mapping", "window-indent-slip", "approver-indent-slip"])
-def test_a_fragile_key_below_the_top_level_is_refused(eng_site, container):
+@pytest.mark.parametrize("container, inner", [
+    ("notes", {"fragile_mode": ALONE}),
+    ("notes", [{"fragile_mode": ALONE}]),                     # NEXT 632 nit 4: through lists too (mutant N10)
+    ("window", {"fragile_mode": ALONE}),
+    ("approver", {"fragile_mode": ALONE}),
+], ids=["notes-mapping", "notes-list", "window-indent-slip", "approver-indent-slip"])
+def test_a_fragile_key_below_the_top_level_is_refused(eng_site, container, inner):
     # review 81d104ec finding 2: a `fragile*` key at any depth below the top level must be refused, not silently
     # inert. The realistic shape is an indentation slip under window/approver (which accept extra keys), p1 E5/E6.
     doc = base_doc(eng_site)
-    doc[container] = dict(doc.get(container, {})) | {"fragile_mode": ALONE}
+    doc[container] = inner if isinstance(inner, list) else dict(doc.get(container, {})) | inner
     with pytest.raises(EngagementError, match="fragile"):
         _engagement("x.yml", doc["id"], eng_site.name, doc)
+
+
+# NEXT 632 finding 2: the walk is iterative with a seen-set, so a crafted alias can neither recurse nor blow up
+def _write_with_tail(site, tail: str) -> str:
+    """A signed engagement file whose document is the plain valid one plus `tail` (an alias graph, which safe_dump
+    cannot write); the checksum is over what `_engagement` understands (the unknown `notes` key is ignored)."""
+    from test_engagement import EID, doc_checksum
+    doc = base_doc(site)
+    cs = doc_checksum(doc, EID, site.name)
+    d = site.dir / "engagements"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{EID}.yml").write_text(yaml.safe_dump(doc, sort_keys=False) + tail + f"checksum: {cs}\n", encoding="utf-8")
+    return EID
+
+
+@pytest.mark.parametrize("text", ["notes: &a [*a]\n", "notes: &a {k: *a}\n"], ids=["self-list", "self-mapping"])
+def test_a_self_referencing_alias_is_refused_or_loads_never_crashes(eng_site, text):
+    eid = _write_with_tail(eng_site, text)
+    try:
+        engagement.load_engagement(eng_site, eid)
+    except EngagementError:
+        pass                                                    # refused is fine; RecursionError (or any other) is not
+
+
+def _alias_graph(levels: int, fan: int = 10) -> str:
+    """A chain of shared aliases: `fan` references per level, so 10**levels leaf paths out of `levels` containers.
+    The review's 336-byte shape; walking each path separately (the old recursion) is about an hour at 10 levels."""
+    lines = ["a0: &a0 [" + ", ".join(["x"] * fan) + "]"]
+    lines += [f"a{i}: &a{i} [" + ", ".join([f"*a{i - 1}"] * fan) + "]" for i in range(1, levels)]
+    return "notes:\n" + "\n".join("  " + line for line in lines) + "\n"
+
+
+def test_a_chain_of_shared_aliases_finishes_in_well_under_a_second(eng_site):
+    eid = _write_with_tail(eng_site, _alias_graph(12))
+    started = time.perf_counter()
+    try:
+        engagement.load_engagement(eng_site, eid)
+    except EngagementError:
+        pass                                                    # refused or loaded: both finish, and fast
+    elapsed = time.perf_counter() - started
+    assert elapsed < 1.0, f"the fragile-key walk took {elapsed:.2f}s on a 12-level shared-alias graph"
 
 
 @pytest.mark.parametrize("key, value", [("fragile_mode", LIGHT), ("fragile_deep", "none"),
@@ -658,6 +704,11 @@ ENG_TWINS = {
                       {"notes_x": "a fragile_ot_light: false b"}),
     "deep-twin": ('fragile_deep: [192.0.2.0/28]\n"fragile_deep": [192.0.2.0/25]\n',
                   {"fragile_deep": ["192.0.2.0/25"]}),
+    # NEXT 632 finding 1: YAML reads "\x5f" as "_", so this line names the cap to the loader but not to
+    # fragile_cap_lines; only the load-alone compare (mutant N1's target) refuses it.
+    "escaped-key-twin": ('fragile_mode: leave-alone\n"fragile\\x5fmode": slow-deep\n', {"fragile_mode": SLOW}),
+    "escaped-deep-twin": ('fragile_deep: [192.0.2.0/28]\n"fragile\\x5fdeep": [192.0.2.0/25]\n',
+                          {"fragile_deep": ["192.0.2.0/25"]}),
 }
 
 
@@ -679,7 +730,10 @@ def test_a_written_engagement_twin_or_decoy_is_refused(eng_site, cid):
 @pytest.mark.parametrize("text", [
     'fragile_deep: [192.0.2.0/28]\n"fragile_deep": [192.0.2.0/25]\n',
     'notes_x: "a\nfragile_deep: [192.0.2.0/28]\nb"\n"fragile_deep": [192.0.2.0/25]\n',
-], ids=["quoted-twin", "decoy-plus-quoted-twin"])
+    # NEXT 632 finding 1: YAML reads "\x5f" as "_", so this line names fragile_deep to the loader but not to
+    # fragile_cap_lines; only the load-alone compare (_fragile_deep -> fragile_cap_line_ok) refuses it.
+    'fragile_deep: [192.0.2.0/28]\n"fragile\\x5fdeep": [192.0.2.0/25]\n',
+], ids=["quoted-twin", "decoy-plus-quoted-twin", "escaped-key-twin"])
 def test_a_site_fragile_deep_twin_is_refused(tmp_path, text):
     fs = _site(tmp_path, text).fragile
     assert fs.error and "fragile_deep" in fs.error, fs
@@ -798,16 +852,60 @@ def test_the_failure_mode_is_a_separate_constant_from_the_default():
     assert sitemod.FRAGILE_MODE_DEFAULT == ALONE          # unchanged until T11 (needs Swayam, T9-Q1-4D)
 
 
-def test_a_site_error_takes_the_failure_mode_not_the_default(tmp_path, monkeypatch):
+# NEXT 632 finding 3: one row per FRAGILE_MODE_FAILED path — engagement.py:497 (outer broad except), :504 (not a
+# FragileSettings), :507 (the site error carried), :512 (off()), site.py:639 (_FragileBad) and :642 (broad except).
+def _failed_outer_except(tmp_path, monkeypatch):
+    def boom(*a):
+        raise RuntimeError("unexpected")
+    monkeypatch.setattr(engagement, "_fragile_settings", boom)
+    return engagement.fragile_settings(_fs(), None, None)
+
+
+def _failed_not_a_settings(tmp_path, monkeypatch):
+    return engagement.fragile_settings({"mode": SLOW}, None, None)           # not a FragileSettings
+
+
+def _failed_site_error_carried(tmp_path, monkeypatch):
+    return engagement.fragile_settings(sitemod.FragileSettings(error="site.yml: fragile_mode must be ..."), None, None)
+
+
+def _failed_off_bad_cli(tmp_path, monkeypatch):
+    return engagement.fragile_settings(_fs(), None, "not-a-mode")            # off(): the cli mode does not read
+
+
+def _failed_site_bad_key(tmp_path, monkeypatch):
+    return _site(tmp_path, "fragile_budget_minutes: 99\n").fragile           # a key that does not read
+
+
+def _failed_site_broad_except(tmp_path, monkeypatch):
+    def boom(*a):
+        raise RuntimeError("unexpected")
+    monkeypatch.setattr(sitemod, "_fragile_budget", boom)
+    return _site(tmp_path).fragile
+
+
+_FAILED_PATHS = {
+    "engagement-outer-except": _failed_outer_except,
+    "engagement-not-a-settings": _failed_not_a_settings,
+    "engagement-site-error": _failed_site_error_carried,
+    "engagement-off": _failed_off_bad_cli,
+    "site-bad-key": _failed_site_bad_key,
+    "site-broad-except": _failed_site_broad_except,
+}
+
+
+@pytest.mark.parametrize("path", list(_FAILED_PATHS))
+def test_every_failure_mode_path_takes_the_failed_constant(path, tmp_path, monkeypatch):
+    monkeypatch.setattr(engagement, "FRAGILE_MODE_FAILED", LIGHT)
     monkeypatch.setattr(sitemod, "FRAGILE_MODE_FAILED", LIGHT)
-    fs = _site(tmp_path, "fragile_budget_minutes: 99\n").fragile             # a key that does not read
-    assert fs.error and fs.mode == LIGHT
+    got = _FAILED_PATHS[path](tmp_path, monkeypatch)
+    assert got.error and got.mode == LIGHT, got
 
 
 def test_a_resolver_error_takes_the_failure_mode(eng_site, monkeypatch):
     monkeypatch.setattr(engagement, "FRAGILE_MODE_FAILED", LIGHT)
-    got = engagement.fragile_settings({"mode": SLOW}, None, None)            # not a FragileSettings: off()
-    assert got.error and got.mode == LIGHT
+    got = engagement.fragile_settings(_fs(), None, "not-a-mode")             # off(): the cli mode does not read
+    assert got.error and "cli" in got.error and got.mode == LIGHT
 
 
 # finding 6 (nit): an engagement error never echoes an unbounded value or key list

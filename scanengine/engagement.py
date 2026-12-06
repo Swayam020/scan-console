@@ -429,18 +429,28 @@ def _engagement(where: str, eid: str, site_name: str, doc) -> Engagement:
                       cloud=cloud, credentialed=credentialed)
 
 
-def _fragile_keys_below_top(obj, depth: int = 0) -> list[str]:
+def _fragile_keys_below_top(obj) -> list[str]:
     """NEXT 343 T9 review 81d104ec finding 2: every key whose name starts with "fragile" at any depth below the top
-    level, through mappings and lists alike. The top level's own fragile keys are the caps _engagement reads."""
+    level, through mappings and lists alike. The top level's own fragile keys are the caps _engagement reads.
+    NEXT 632 (review finding 2): walked iteratively, with the containers already seen, so a self-referencing alias
+    cannot recurse and a shared-alias graph is visited once instead of once per path (a 336-byte 10-level graph
+    multiplied to about an hour before this)."""
     found: list[str] = []
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            if depth and isinstance(k, str) and k.lower().startswith("fragile"):
-                found.append(k)
-            found.extend(_fragile_keys_below_top(v, depth + 1))
-    elif isinstance(obj, list):
-        for v in obj:
-            found.extend(_fragile_keys_below_top(v, depth + 1))
+    seen: set[int] = set()                    # container id()s: each visited once, so aliases cannot recurse or blow up
+    stack: list[tuple[object, int]] = [(obj, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if not isinstance(cur, (dict, list)) or id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                if depth and isinstance(k, str) and k.lower().startswith("fragile"):
+                    found.append(k)
+                stack.append((v, depth + 1))
+        elif isinstance(cur, list):
+            for v in cur:
+                stack.append((v, depth + 1))
     return found
 
 
