@@ -536,14 +536,15 @@ CLEANUP = {"site": OTHER_SITE, "run_id": OTHER_ID, "kind": None}     # a dead-en
 @KINDS
 def test_r1_n1_a_stop_of_our_own_run_never_overwrites_a_cleanup_still_out(kind, runs_root, owned, sent):
     """r1 n1: while a stale cleanup waits (`_stop_running` names it, kind None), stop_own of this console's
-    own run answers `stopping` and sends nothing; the direct stop() answers True without signalling; neither
-    overwrites the cleanup's own record (its finally clears it)."""
+    own run answers `stop_out` (round 2, nit 3: its own accurate words, never "this scan is already being
+    stopped") and sends nothing; the direct stop() answers True without signalling; neither overwrites the
+    cleanup's own record (its finally clears it)."""
     plant_own_folder(runs_root)
     sleeper = owned()
     m = ScanManager(runs_root, clock=CLOCK, stop_grace=0.1)
     hand_slot(m, kind, StubProc(sleeper.pid, sent, dies_on_sigint=True))
     m._stop_running = CLEANUP
-    assert m.stop_own(STUB_ID) == "stopping"
+    assert m.stop_own(STUB_ID) == "stop_out"
     assert sent == [] and alive(sleeper.pid)
     assert m._stop_running is CLEANUP
     assert m.stop(SITE, STUB_ID) is True

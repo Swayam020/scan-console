@@ -67,9 +67,12 @@ STOP_REFUSED = {
     "stopping": "this scan is already being stopped",
     "not_started": "the scan has not started yet: Stop appears once it has",
     "not_stopped": "the scan did not confirm it stopped: stop it by hand",
-    # NEXT 468 r1 (m2): a dead engine's run whose tool record cannot be read: nothing was killed, its refusal stays
-    "unchecked": ("that scan's tool record cannot be read, so nothing was stopped: check by hand that none of its tools "
-                  "is still running, then restart the console"),
+    # NEXT 468 r1 (m2), round 2 nit 2: name what could not be checked, every case: the tool record, engine.pid, or the
+    # engine's identity (a live pid whose argv cannot be read, or a junk pid): nothing was killed, its refusal stays
+    "unchecked": ("that scan's tool record, engine.pid, or the engine's identity cannot be checked, so nothing was stopped: "
+                  "check by hand that none of its tools is still running"),
+    # round 2 nit 3: another stop of this console is out, not this scan's: never "this scan is already being stopped"
+    "stop_out": "another stop is still finishing: press Stop again in a moment",
 }
 STOPPED = ("stopped", "done")
 UNFINISHED = ("queued", "running")          # a stage in either is not one of the finished steps
@@ -164,12 +167,14 @@ def _cancel(c: Console, answer: str, **others: str) -> Response:
 def _stop(c: Console, run: str, *, site: str = "", **others: str) -> Response:
     """The stop click: `run` handed to `stop_own` verbatim (an empty one is stale without a call).
     Any other click field is a 400 and nothing is called; `site` is the one a refused start's
-    offered Stop carries (r1 n6), and the cleanup requires it to match the offer. Whatever `stop_own`
+    offered Stop carries (r1 n6), and the cleanup requires it to match the offer (round 2 nit 5: no
+    site, no cleanup, never a guessed folder). Whatever `stop_own`
     raises is logged by its class and answered `not_stopped`: a stop that cannot say it stopped never
     reads as stopped. On its `stale` answer alone (NEXT 468), `stop_stale_run` cleans a dead engine's
     run and the answer says what it cleared; a cleanup that raises is answered `not_stopped` by class,
     never as cleaned. While any stop of this console is already out (`stop_out()` with no names, r1
-    n2: a cleanup from another tab), a second Stop answers `stopping`, not `stale`, and runs none."""
+    n2: a cleanup from another tab), a second Stop answers `stopping` (round 2 nit 3: its own words,
+    another stop is still finishing), not `stale`, and runs none."""
     if any(others.values()):
         return _answer(400, {"error": "fields", "detail": STOP_FIELDS_SENT})
     if not run:
@@ -183,9 +188,11 @@ def _stop(c: Console, run: str, *, site: str = "", **others: str) -> Response:
         result = "not_stopped"
     if result in STOPPED:
         return _answer(202, {"stopped": run, "status": result})
+    if result == "stop_out":                # round 2 nit 3: another stop is out; the /ui's known code, its own words
+        return _answer(409, {"error": "stopping", "detail": STOP_REFUSED["stop_out"]})
     if result == "stale":                   # NEXT 468: the engine is already dead; clear what it left
         if c.manager.stop_out():            # r1 n2: another tab's cleanup is out: it, not this click, clears the run
-            return _answer(409, {"error": "stopping", "detail": STOP_REFUSED["stopping"]})
+            return _answer(409, {"error": "stopping", "detail": STOP_REFUSED["stop_out"]})
         try:
             report = c.manager.stop_stale_run(run, site=site or None)
         except Exception as exc:            # noqa: BLE001 — fail closed, the text never shown; broad: fail closed: the cleanup's own text is never shown
@@ -194,7 +201,7 @@ def _stop(c: Console, run: str, *, site: str = "", **others: str) -> Response:
         if report is not None:
             return _cleanup_answer(run, report)
         if c.manager.stop_out():            # r1 n2: a cleanup that started meanwhile is out: not today's stale answer
-            return _answer(409, {"error": "stopping", "detail": STOP_REFUSED["stopping"]})
+            return _answer(409, {"error": "stopping", "detail": STOP_REFUSED["stop_out"]})
     return _answer(409, {"error": result if result in STOP_REFUSED else "not_stopped",
                          "detail": STOP_REFUSED.get(result, STOP_REFUSED["not_stopped"])})
 

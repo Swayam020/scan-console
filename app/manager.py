@@ -256,7 +256,7 @@ def stop_fields(phase: dict) -> dict:
     return {key: phase.get(key, default) for key, default in NO_STOP_FIELDS.items()}
 
 
-StopResult = Literal["stopped", "done", "stale", "stopping", "not_started", "not_stopped"]
+StopResult = Literal["stopped", "done", "stale", "stopping", "stop_out", "not_started", "not_stopped"]
 
 
 JUNK_SHOWN = 40                  # at most this many characters of each junk line's repr in a note
@@ -335,11 +335,19 @@ TOOL_LEFT_RUNNING = "a stopped scan left a tool running: stop it by hand"
 # tool groups still live: no new scan starts until they are gone, and the /ui Stop clears them (stop_stale_run ->
 # _stop_dead_engine). A record that cannot be checked keeps TOOLS_UNCHECKED, never this promise.
 DEAD_RUN_LEFT_RUNNING = "a scan whose engine stopped left a tool running: stop the earlier scan to clear its leftover tools"
-# NEXT 468 r1 (pen ruling m1, cautious): such a run whose tool record (or engine.pid) cannot be read: no Stop is offered (no
-# kill on groups that cannot be verified), and the way out is said plainly. A console restart clears it: `recover` marks the
-# run interrupted (it kills only groups it can verify, so the by-hand check comes first). Under 200 characters (the Scan page)
-DEAD_RUN_UNCHECKED = ("an earlier scan stopped, but its tool record or engine.pid cannot be read: check by hand that none "
+# NEXT 468 r1 (pen ruling m1, cautious) + round 2 nit 2: such a run whose tool record or engine.pid cannot be checked: no
+# Stop is offered (no kill on groups that cannot be verified), and the way out is said plainly. A console restart clears it:
+# `recover` marks the run interrupted (it kills only groups it can verify, so the by-hand check comes first). Under 200
+# characters (the Scan page).
+DEAD_RUN_UNCHECKED = ("an earlier scan stopped, but its tool record or engine.pid cannot be checked: check by hand that none "
                       "of its tools is still running, then restart the console to clear this")
+# NEXT 468 round 2 (pen rulings 1 and 4, nit 2): a run whose engine.pid names a live pid whose identity cannot be told (its
+# argv cannot be read, or the pid can only be junk: 1 or lower, this console's own or its parent's, as SAFETY NEXT 187 b
+# S3's `_engine_gone` reads them). No Stop, no kill, and a restart does NOT clear it: `recover` leaves the run exactly as
+# main left a live pid (only a dead identity is dead). The by-hand check is the way out, and the refusal clears by itself
+# once no checked tool group is left. Under 200 characters (the Scan page).
+DEAD_RUN_UNIDENTIFIED = ("an earlier scan's engine may still be running and cannot be identified: check by hand that none "
+                         "of its tools is still running; the refusal clears once no checked group is left, not on a restart")
 # the record cannot be checked (run.json or its tools unreadable): kept, never cleared on a guess (pen 26 Nov). SAFETY NEXT 187 b
 # (pen 03:0x): no restart advice: since 187 a restart only leads to the marker's STOP_LEFT_UNCHECKED refusal
 TOOLS_UNCHECKED = "a stopped scan's tools cannot be checked: check by hand that none is still running (the runbook's by-hand step)"
@@ -848,18 +856,6 @@ def kill_tool_groups(run_dir: Path, tools: dict | None,
     return killed
 
 
-def _decode_tail(chunk: bytes) -> str:
-    """Decode a tail cut at a byte boundary: one partial character at either end is dropped."""
-    for lead in range(4):                                  # a continuation byte without its lead
-        part = chunk[lead:] if lead else chunk
-        for drop in range(4):                              # a lead byte whose bytes got cut off
-            try:
-                return (part[:len(part) - drop] if drop else part).decode("utf-8")
-            except UnicodeDecodeError:
-                continue
-    return ""
-
-
 def _parse_stamp(stamp: str | None) -> datetime | None:
     """A run.json stamp as a datetime, or None: not a non-empty string, one that will not parse, or
     one at the edge of time whose local conversion cannot be done (a naive year 1 or 9999). A naive
@@ -945,14 +941,6 @@ def _read_engine_pid(run_dir: Path) -> tuple[int | None, bool]:
     except OSError:
         return None, True
     return _pgid(raw.decode("ascii", "replace").strip()), False
-
-
-def _engine_pid_unreadable(run_dir: Path) -> bool:
-    """NEXT 468 r1 (MF1): whether run_dir's engine.pid is there but cannot be read the S1 way, so its engine cannot be
-    checked. A missing engine.pid is not unreadable, and neither is a regular file whose line names no live pid (0, -1, a
-    torn line): both say no engine lives, the rule `_pid_alive` and the dead-engine stop always had. One read (r1 n3):
-    the same open `_engine_pid_state` uses to answer the alive/unknown questions."""
-    return _read_engine_pid(run_dir)[1]
 
 
 def _read_answer(path: Path) -> dict | None:
@@ -1631,11 +1619,13 @@ class ScanManager:
         running scan is this case). `note`, for a dead one: None when no recorded group is left; DEAD_RUN_LEFT_RUNNING when a
         checked group is alive and engine.pid was read (its Stop clears these); DEAD_RUN_UNCHECKED when the tool record
         cannot be read (run.json's tools no mapping, tool-pgids unreadable or holding a line that names no group, the check
-        raising), or a group is alive while engine.pid cannot be read or names a live pid whose argv cannot be read (r1 MF1,
-        m1, Minor A: no Stop offered, fail closed). `unchecked`: engine.pid could not be read or its identity could not be
-        told that read (r1 n3, Minor A), whether or not a group is left — `stop_stale_run` answers its unchecked report
-        from this flag rather than opening engine.pid again. The groups are read the way `_stop_dead_engine` kills them:
-        the run's own tool-pgids, each leader checked as one of the run's own tools. Under the lock; reads only."""
+        raising), or engine.pid cannot be read, while a group is alive (r1 MF1, m1: no Stop offered, fail closed);
+        DEAD_RUN_UNIDENTIFIED when the engine's identity cannot be told (r1 Minor A's unreadable argv, round 2 nit 4's junk
+        pid) while a group is alive (round 2 nit 2: its own words, since a restart cannot clear it). `unchecked`: engine.pid
+        could not be read or its identity could not be told that read (r1 n3, Minor A, round 2 nit 4), whether or not a
+        group is left — `stop_stale_run` answers its unchecked report from this flag rather than opening engine.pid again.
+        The groups are read the way `_stop_dead_engine` kills them: the run's own tool-pgids, each leader checked as one of
+        the run's own tools. Under the lock; reads only."""
         try:                                                # never open a FIFO or follow a link: this runs under the start lock
             if not stat.S_ISREG(os.lstat(run_dir / "run.json").st_mode):
                 return False, None, False
@@ -1650,8 +1640,8 @@ class ScanManager:
         note = self._tools_note(run_dir, _tools_launched(run_dir), run_dir.name)
         if note is None:
             return True, None, unreadable or unknown       # nothing left to clear; still say its engine could not be checked
-        if unreadable or unknown:
-            return True, DEAD_RUN_UNCHECKED, True          # r1 MF1, Minor A: never a dead engine on an unchecked one
+        if unreadable or unknown:                          # r1 MF1, Minor A: never a dead engine on an unchecked one
+            return True, (DEAD_RUN_UNIDENTIFIED if unknown else DEAD_RUN_UNCHECKED), True
         if note == TOOL_LEFT_RUNNING:
             return True, DEAD_RUN_LEFT_RUNNING, False      # the scan did not stop: its Stop clears these (NEXT 468)
         return True, DEAD_RUN_UNCHECKED, False
@@ -1774,7 +1764,7 @@ class ScanManager:
             if slot.get("stopping"):
                 return "stopping"
             if self._stop_running is not None:              # r1 n1: a cleanup (or another stop) still out: never overwritten
-                return "stopping"
+                return "stop_out"                          # round 2 nit 3: another stop, not this one: its own words
             if not self._stoppable_locked(slot):
                 return "not_started"
             slot["stopping"] = slot["stopped_by_operator"] = True
@@ -1787,17 +1777,17 @@ class ScanManager:
         run up the tested dead-engine way and say what was cleared.
 
         The run, never from the click: the one a refused start offered the Stop for, when `_stop_needed` names this run id
-        (r1 m4: a run id is unique only within a site, so that offer's own site decides); else its exact folder name across
-        every site, exactly one match or nothing happens — no such folder (None), or more than one (None, logged: a name is
-        not proof of one run). With `site` (r1 n6: the /ui click carries the offer's own site), only that exact offer is
-        acted on — `_stop_needed` must name that (site, run id) — else None: a run id armed for another site between two
-        draws is never the one cleaned. Under the lock it must be the dead-run case (`_dead_run_locked`: run.json a regular
-        file still `running`, no live engine by the identity check), else None, and no other stop of this console may be
+        and its site (r1 m4: a run id is unique only within a site, so that offer's own site decides). `site` is required
+        (round 2 nit 5: both shipped clients send it, and with none this refuses rather than guesses a folder), and only
+        that exact offer is acted on — `_stop_needed` must name that (site, run id) — else None: a run id armed for
+        another site between two draws is never the one cleaned. Under the lock it must be the dead-run case
+        (`_dead_run_locked`: run.json a regular file still `running`, no live engine by the identity check), else None,
+        and no other stop of this console may be
         out (`_stop_running`: one stop at a time), else None: the caller keeps today's stale answer.
 
-        A run whose tool record cannot be read, or whose engine.pid cannot be (r1 m1, m2, MF1, Minor A), is never killed or
-        rewritten: the report says `unchecked` (the route's 409) and its start refusal stays, from the dead-run check's own
-        one engine.pid read (r1 n3). Else, still under the lock,
+        A run whose tool record cannot be checked, or whose engine.pid or engine identity cannot be (r1 m1, m2, MF1,
+        Minor A, round 2 nit 4), is never killed or rewritten: the report says `unchecked` (the route's 409) and its start
+        refusal stays, from the dead-run check's own one engine.pid read (r1 n3). Else, still under the lock,
         `_stop_running` names this run (r1 MF2: every start is refused, StopFinishing, from before the kill until the
         answer), and `_stop_dead_engine` runs unchanged: it kills only the run's own recorded tool-pgids groups, each leader
         checked as one of the run's own tools, and marks the run stopped. False from it (its own gate, or a run.json
@@ -1812,15 +1802,12 @@ class ScanManager:
         `_stop_dead_engine`'s."""
         with self._lock:
             need = self._stop_needed
-        if site is not None:
-            # r1 n6: the offered Stop names its site; only that exact offer, never a same-id folder in another site
-            if need is None or need.get("site") != site or need.get("run_id") != run_id:
-                return None
-            dirs = [run_dir for run_dir in self._run_dirs(site) if run_dir.name == run_id]
-        elif need is not None and need.get("run_id") == run_id:
-            dirs = [run_dir for run_dir in self._run_dirs(need.get("site")) if run_dir.name == run_id]
-        else:
-            dirs = [run_dir for run_dir in self._run_dirs() if run_dir.name == run_id]
+        if site is None:                                   # round 2 nit 5: no site, no folder guessing
+            return None
+        # r1 n6: the offered Stop names its site; only that exact offer, never a same-id folder in another site
+        if need is None or need.get("site") != site or need.get("run_id") != run_id:
+            return None
+        dirs = [run_dir for run_dir in self._run_dirs(site) if run_dir.name == run_id]
         if len(dirs) != 1:
             if len(dirs) > 1:
                 LOG.warning("stop of run %r: more than one run folder has that name; not cleaned", run_id)
@@ -1835,7 +1822,8 @@ class ScanManager:
             if not dead:
                 return None
             if unchecked or note == DEAD_RUN_UNCHECKED:    # r1 n3: the dead-run check's one engine.pid read decides it
-                LOG.warning("stop of run %r: its tool record or engine.pid cannot be read; nothing killed", run_id)
+                LOG.warning("stop of run %r: its tool record, engine.pid or engine identity cannot be checked; nothing killed",
+                            run_id)
                 return {"cleared": 0, "already_gone": 0, "left": 0, "junk": 0, "unchecked": True}
             self._stop_running = mine                      # MF2: starts refused (StopFinishing) until this answers
         left = True                                        # fail closed: anything but a clean finish keeps the refusal
@@ -1867,9 +1855,10 @@ class ScanManager:
         """NEXT 468: `{site, run_id}` of the dead run whose recorded tool groups refused a start, while the /ui Stop can
         still clear them (`_dead_run_locked` says DEAD_RUN_LEFT_RUNNING: run.json still `running`, no live engine, a
         checked group alive, engine.pid read). The state route offers that run's Stop from it. Any other answer drops the
-        record: the groups gone, the run marked stopped, the record or engine.pid unreadable (DEAD_RUN_UNCHECKED: no Stop
-        promised where it cannot clear), or the folder gone. Only that one run folder is checked, so the 2 s state poll
-        stays cheap; memory only, a restart forgets it (the next refused start arms it again). Under the lock."""
+        record: the groups gone, the run marked stopped, the record, engine.pid or engine identity unchecked
+        (DEAD_RUN_UNCHECKED or DEAD_RUN_UNIDENTIFIED: no Stop promised where it cannot clear), or the folder gone. Only
+        that one run folder is checked, so the 2 s state poll stays cheap; memory only, a restart forgets it (the next
+        refused start arms it again). Under the lock."""
         with self._lock:
             need, self._stop_needed = self._stop_needed, None
             if need is None:
@@ -2113,13 +2102,15 @@ class ScanManager:
         is already gone: kill the groups it left, and write the stop that engine never got to record.
         Its gate is run.json still `running` over an engine `_engine_pid_state` does not call alive, with an engine.pid that
         is missing or read (r1 MF1: one there that cannot be read is an engine that cannot be checked: refused, never taken
-        for a dead one; r1 Minor A: nor is a live pid whose argv cannot be read); it kills only the run's own recorded
-        tool-pgids groups, each checked as one of its tools."""
+        for a dead one; r1 Minor A: nor is a live pid whose argv cannot be read; round 2 nit 4: nor is a junk pid); it
+        kills only the run's own recorded
+        tool-pgids groups, each checked as one of its tools. The run folder itself is lstat'ed, like run.json (round 2
+        nit 7, as `_dead_run_locked` walks it): a folder swapped for a symlink is never stopped through the link."""
         run_dir = self._run_dir(site, run_id)              # a name that cannot climb or smuggle
         if run_dir is None:
             return False
         try:                                               # never open a FIFO or follow a link (as `_dead_run_locked` reads it)
-            if not stat.S_ISREG(os.lstat(run_dir / "run.json").st_mode):
+            if not stat.S_ISDIR(os.lstat(run_dir).st_mode) or not stat.S_ISREG(os.lstat(run_dir / "run.json").st_mode):
                 return False
         except OSError:
             return False
@@ -2231,9 +2222,11 @@ class ScanManager:
     def recover(self) -> list[str]:
         """Fix what a dead engine left: every run.json saying `running` over a dead engine.pid
         becomes `interrupted`, its running stages `stopped`, and the tool groups it recorded — still
-        scanning, with nothing left to stop them — killed. A live pid is left alone, and so is a
-        run.json this manager cannot read — there is nothing to rewrite and no state to trust, but
-        the folder is named in the log, so an abandoned run is never silently skipped (item 7)."""
+        scanning, with nothing left to stop them — killed. A live pid is left alone, and so is one whose
+        identity cannot be told (round 2, pen ruling 1: only identity False is a dead engine; its folder
+        is named in the log), and so is a run.json this manager cannot read — there is nothing to rewrite
+        and no state to trust, but the folder is named in the log, so an abandoned run is never silently
+        skipped (item 7)."""
         fixed = []
         for run_dir in self._run_dirs():
             if self._active and (run_dir.parent.name, run_dir.name) == self.active():
@@ -2244,7 +2237,13 @@ class ScanManager:
                     LOG.warning("run %s/%s: run.json is unreadable, left out of recovery",
                                 run_dir.parent.name, run_dir.name)
                 continue
-            if state.state != "running" or self._engine_pid_alive(run_dir):
+            if state.state != "running":
+                continue
+            alive, _unreadable, unknown = self._engine_pid_state(run_dir)
+            if alive or unknown:                          # round 2 (Minor 1, option (a)): cannot tell is not dead
+                if unknown:
+                    LOG.warning("run %s/%s: its engine cannot be identified, left out of recovery",
+                                run_dir.parent.name, run_dir.name)
                 continue
             kill_tool_groups(run_dir, state.tools, started=state.started)   # before rewriting: they may still run
             note = self._report_junk_pgids(run_dir, _tool_pgid_junk(run_dir))     # audit 18
@@ -2354,8 +2353,9 @@ class ScanManager:
     def _engine_identity(pid: int) -> bool | None:
         """Whether a live pid is the engine, by the one identity check there is (M5), three ways: True (its argv is the
         engine's), False (a pid recycled after a reboot, or gone), or None (NEXT 468 r1 Minor A: the pid is alive but its
-        argv cannot be read — a file that is not ours — so the engine cannot be told from one; the caller keeps its refusal
-        and never takes it for a dead engine). A live pid whose cmdline reads empty is mid-exec, in NEXT 324's window
+        argv cannot be read — a file that is not ours — so the engine cannot be told from one). None is "cannot tell", and
+        no caller takes it for a dead engine (round 2, pen ruling 1): the Stop paths keep their refusal, `recover` leaves
+        the run as it was and `status` says `running`, as main left a live pid. A live pid whose cmdline reads empty is mid-exec, in NEXT 324's window
         (`Popen` returns before the kernel lays out argv): it is looked at again a bounded number of times
         (`ENGINE_ARGV_LOOKS`), and then taken as an engine — a start in doubt is refused, never allowed (NEXT 246b). The
         /proc cmdline reader says None on macOS (no procfs), where the end-of-file block binds `_proc_argv` to the kernel's
@@ -2524,29 +2524,31 @@ class ScanManager:
             return None
 
     def _engine_alive(self, site: str, run_id: str, run_dir: Path) -> bool:
+        """Whether this run's engine is not provably dead (NEXT 468 round 2, pen ruling 1): our own child, a live engine,
+        or a pid whose identity cannot be told. Only identity False — a dead or recycled pid — reads `interrupted` in
+        `status`, exactly as main left a live pid."""
         if self.active() == (site, run_id):
             return True                                    # our own child, reaped by our watcher
-        return self._engine_pid_alive(run_dir)
+        alive, _unreadable, unknown = self._engine_pid_state(run_dir)
+        return alive or unknown
 
     @staticmethod
     def _engine_pid_state(run_dir: Path) -> tuple[bool, bool, bool]:
         """One S1 read answers all three (NEXT 468 r1 n3): `(alive, unreadable, unknown)` — engine.pid names a live engine
-        (`_engine_identity` is True); the file is there but cannot be read; or it names a live pid whose argv cannot be
-        read, so whether it is the engine cannot be told (r1 Minor A: the caller keeps its refusal, never a dead-engine
-        kill). No pid file, or a line that names no pid: `(False, False, False)`, nothing proving an engine lives. Under the
-        start lock, as every engine.pid read is; `_engine_pid_alive` and `_engine_pid_unreadable` each make this one read."""
+        (`_engine_identity` is True); the file is there but cannot be read; or whether it is the engine cannot be told. That
+        last is a live pid whose argv cannot be read (r1 Minor A), or a pid that can only be junk: 1 or lower, this
+        console's own or its parent's (round 2 nit 4, as SAFETY NEXT 187 b S3's `_engine_gone` reads them). Only identity
+        False — a dead pid, a recycled one — is a dead engine (round 2, pen ruling 1): no caller takes "cannot tell" for a
+        dead engine, so `recover` leaves the run as it was and `status` says `running`, as main left a live pid. No pid file,
+        or a line that names no pid: `(False, False, False)`, nothing proving an engine lives. Under the start lock, as
+        every engine.pid read is; this is the one read every engine.pid question makes."""
         pid, unreadable = _read_engine_pid(run_dir)
         if unreadable or pid is None:
             return False, unreadable, False
+        if pid <= 1 or pid in (os.getpid(), os.getppid()):   # S3: init or this console is never its engine: cannot tell
+            return False, False, True
         identity = ScanManager._engine_identity(pid)
         return identity is True, False, identity is None
-
-    @staticmethod
-    def _engine_pid_alive(run_dir: Path) -> bool:
-        """Whether run_dir's engine.pid names a live engine: the first of `_engine_pid_state`'s one-read answers (NEXT 468
-        r1; SAFETY NEXT 187 b S1's read, judged by the one engine identity check `_outside_run` uses). A caller that must
-        not act on "no proven engine" reads the other two too."""
-        return ScanManager._engine_pid_state(run_dir)[0]
 
     def _mark_stopped(self, run_dir: Path, reason: str) -> bool:
         """After a forced kill, or an engine that died without writing anything, say here what its

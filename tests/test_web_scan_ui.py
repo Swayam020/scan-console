@@ -7,6 +7,7 @@ Every child is a fake (P3-C2-25N): tests/fake_quickstart.py through tests/test_m
 QsLauncher, or its Recorder (a child that exits at once, the answer written by the test). The classic
 launcher is one that refuses to be called. Synthetic data only (RFC 5737 ranges)."""
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -25,7 +26,7 @@ from app.main import create_app
 from app.manager import CHOOSE_A_LISTED_SITE, STALE_SCREEN
 from app.security import LAN_ROUTE_PATTERNS
 from app.web_scan_ui import NOT_SHOWN
-from scanengine.run import StageState
+from scanengine.run import RunState, StageState
 from test_manager import (RUN_TOOLS, SITE, STARTED, fake_proc, plant_pgids, plant_run,  # noqa: F401
                           wait_until)
 from test_manager_quickstart import (ACME_ACK, BETA_ACK, HELD_ID, NET, OLD_ID, OTHER, STALE, THIRD,  # noqa: F401
@@ -837,14 +838,66 @@ def test_stop_stale_runs_the_dead_engine_cleanup_and_says_what_it_cleared(rec_ri
 
 
 def test_a_second_stop_while_the_cleanup_is_out_answers_stopping(rec_rig, stop_spy, monkeypatch):
-    """r1 n2: while a stale cleanup still waits, another Stop is 'stopping', not 'stale', and runs no
-    second cleanup (r1 n1: it can never overwrite the cleanup's own `_stop_running`)."""
+    """r1 n2 (round 2, nit 3): while a stale cleanup still waits, another Stop is 'stopping' (the code the /ui
+    knows), its own accurate words (another stop is still finishing, not "this scan is already being stopped"),
+    and runs no second cleanup (r1 n1: it can never overwrite the cleanup's own `_stop_running`)."""
     stop_spy.answer = "stale"
     monkeypatch.setattr(rec_rig.manager, "stop_out", lambda: True)
     r = rec_rig.post("stop", run=HELD_ID)
     assert r.status_code == 409 and r.headers["cache-control"] == NO_STORE
-    assert strict(r) == {"error": "stopping", "detail": web_scan_ui.STOP_REFUSED["stopping"]}
+    assert strict(r) == {"error": "stopping", "detail": web_scan_ui.STOP_REFUSED["stop_out"]}
     assert stop_spy.calls == [HELD_ID] and stop_spy.cleanups == []
+    assert web_scan_ui.STOP_REFUSED["stop_out"] != web_scan_ui.STOP_REFUSED["stopping"]
+
+
+def test_a_stop_own_that_answers_stop_out_has_its_own_words(rec_rig, stop_spy):
+    """Round 2, nit 3: stop_own's answer for "another stop of this console is still out" is `stop_out`. The /ui
+    keeps its known `stopping` code and gets the accurate words; no cleanup is run and nothing is signalled."""
+    stop_spy.answer = "stop_out"
+    r = rec_rig.post("stop", run=HELD_ID)
+    assert r.status_code == 409 and r.headers["cache-control"] == NO_STORE
+    assert strict(r) == {"error": "stopping", "detail": web_scan_ui.STOP_REFUSED["stop_out"]}
+    assert stop_spy.cleanups == []
+
+
+def test_round2_c3_a_stop_without_the_offers_site_never_cleans(rec_rig, roots, fake_proc):
+    """Pen ruling 5 (nit 5, probe C3) end to end: a POST made by hand without `site` cleans nothing and answers
+    409 stale, even over a dead run whose group lives; the same POST with the offer's site cleans it."""
+    runs, _sites = roots
+    run_dir = plant_run(runs, OLD_ID, state="running", tools=RUN_TOOLS,
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    plant_pgids(run_dir, 7201)
+    seen = fake_proc(leaders={7201}, exes={7201: "/usr/bin/nmap"})
+    rec_rig.manager._stop_needed = {"site": SITE, "run_id": OLD_ID}
+    r = rec_rig.post("stop", run=OLD_ID)                      # no site: a page cached before n6, or a hand POST
+    assert r.status_code == 409 and strict(r)["error"] == "stale"
+    assert seen.killed == [] and RunState.load(run_dir).state == "running"
+    rec_rig.manager._stop_needed = {"site": SITE, "run_id": OLD_ID}
+    r = rec_rig.post("stop", run=OLD_ID, site=SITE)
+    assert r.status_code == 202 and strict(r)["status"] == "cleaned"
+    assert seen.killed == [7201] and RunState.load(run_dir).state == "stopped"
+
+
+def test_round2_p4_a_hand_stop_on_an_unidentifiable_engine_answers_unchecked_with_its_words(rec_rig, roots, fake_proc,
+                                                                                          monkeypatch):
+    """Pen ruling 2 (nit 2, probe P4) end to end: a run whose engine.pid names a live pid it cannot identify, no
+    group left, gets 409 `unchecked` with words naming the engine's identity (not only the tool record); nothing
+    is killed or rewritten."""
+    runs, _sites = roots
+    pid = 9998                                           # a live pid of the box, not init, not this console's or its parent's
+    real_alive = manager_module._pid_alive
+    monkeypatch.setattr(manager_module, "_pid_alive", lambda p: p == pid or real_alive(p))
+    run_dir = plant_run(runs, OLD_ID, state="running", tools=RUN_TOOLS, pid=pid,
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    plant_pgids(run_dir, 7202)                                # recorded, no process leads it now
+    seen = fake_proc(leaders=set(), exes={}, argvs={})        # the live engine pid's argv: unreadable
+    rec_rig.manager._stop_needed = {"site": SITE, "run_id": OLD_ID}
+    r = rec_rig.post("stop", run=OLD_ID, site=SITE)
+    body = strict(r)
+    assert r.status_code == 409 and body["error"] == "unchecked"
+    assert body["detail"] == web_scan_ui.STOP_REFUSED["unchecked"]
+    assert "identity" in body["detail"] and "engine.pid" in body["detail"] and "tool record" in body["detail"]
+    assert seen.killed == [] and RunState.load(run_dir).state == "running"
 
 
 def test_stop_passes_the_offers_own_site_to_the_cleanup(rec_rig, stop_spy):
@@ -940,7 +993,7 @@ def test_next468_a_refused_start_offers_the_stop_for_that_run_and_it_clears_it(r
     assert s["phase"] == "idle"                          # no live run: the Stop is offered for the dead one
     assert s["stop_ready"] == {"site": SITE, "run_id": OLD_ID}
     assert rec_rig.launcher.calls == []
-    r = rec_rig.post("stop", run=OLD_ID)                 # the same Stop POST, for that run
+    r = rec_rig.post("stop", run=OLD_ID, site=SITE)      # the same Stop POST, carrying the offer's site (round 2 nit 5)
     assert r.status_code == 202 and r.headers["cache-control"] == NO_STORE
     assert strict(r) == {"stopped": OLD_ID, "status": "cleaned",
                          "cleanup": {"cleared": 1, "already_gone": 0, "left": 0, "junk": 0, "unchecked": False}}
@@ -953,8 +1006,9 @@ def test_next468_a_refused_start_offers_the_stop_for_that_run_and_it_clears_it(r
 @pytest.mark.parametrize("breaking", ["no-mapping", "pgids-junk"])
 def test_next468_r1_a_stop_on_an_unreadable_record_refuses_and_keeps_the_block(breaking, rec_rig, roots, fake_proc):
     """r1 m2 (reviewer probe r2) end to end: a dead run whose tool record cannot be read refuses the start with the
-    cannot-be-read words and offers no Stop; a by-hand POST stop for it answers 409 `unchecked`, kills nothing, and the
-    next start is still refused (never 202 "nothing", never lifted on a claim nobody checked)."""
+    cannot-be-checked words and offers no Stop; a by-hand POST stop for it has no offer to name, so it answers 409
+    `stale` (round 2 nit 5: never a guessed folder), kills nothing, and the next start is still refused (never 202
+    "nothing", never lifted on a claim nobody checked)."""
     runs, _sites = roots
     run_dir = plant_run(runs, OLD_ID, state="running", tools=RUN_TOOLS,
                         stages={"discover": StageState(state="running", started=STARTED)})
@@ -972,10 +1026,10 @@ def test_next468_r1_a_stop_on_an_unreadable_record_refuses_and_keeps_the_block(b
     assert r.status_code == 409 and body["detail"] == manager_module.DEAD_RUN_UNCHECKED
     assert (body["site"], body["run_id"]) == (SITE, OLD_ID)
     assert rec_rig.state()["stop_ready"] is None
-    r = rec_rig.post("stop", run=OLD_ID)
+    r = rec_rig.post("stop", run=OLD_ID, site=SITE)      # the shipped client sends the site; no offer names this run
     body = strict(r)
-    assert r.status_code == 409 and body["error"] == "unchecked", body
-    assert body["detail"] == STOP_REFUSED_UNCHECKED
+    assert r.status_code == 409 and body["error"] == "stale", body
+    assert body["detail"] == web_scan_ui.STOP_REFUSED["stale"]
     assert seen.killed == []
     r = rec_rig.post("start")
     assert r.status_code == 409 and strict(r)["detail"] == manager_module.DEAD_RUN_UNCHECKED
