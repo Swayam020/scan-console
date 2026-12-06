@@ -1192,10 +1192,12 @@ def test_a_hung_browser_and_its_child_are_both_killed(tmp_path, monkeypatch):
     child_pid = tmp_path / "child.pid"
     browser = tmp_path / "fake-browser.py"
     browser.write_text("#!" + sys.executable + "\n"
-                       "import subprocess, sys, time\n"
+                       "import os, subprocess, sys, time\n"
                        f"child = subprocess.Popen(['sleep', '30'])   # a child in this group\n"
-                       f"with open({str(child_pid)!r}, 'w') as f:\n"
+                       f"pid_path = {str(child_pid)!r}\n"
+                       "with open(pid_path + '.tmp', 'w') as f:   # same directory: os.replace is atomic\n"
                        "    f.write(str(child.pid))\n"
+                       "os.replace(pid_path + '.tmp', pid_path)   # exists() implies the full content\n"
                        "time.sleep(30)\n", encoding="utf-8")
     browser.chmod(0o755)
     html_path = tmp_path / "report.html"

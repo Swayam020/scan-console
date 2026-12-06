@@ -28,8 +28,8 @@ FLAGS = {
 NUCLEI = tools.find("nuclei")
 UNSHARE = shutil.which("unshare")
 LIMIT = 60
-# NEXT 625: the one help call is slower than a bound picked for an idle VM (normally 4 s, but a loaded VM ran past 60 s
-# and errored all 9 tests). It runs once per session (the fixture below) and has its own bound, with a clear skip.
+# NEXT 625: the one help call normally takes about 4 s and ran past a 60 s bound on this machine, which errored all 9
+# tests. It runs once per session (the fixture below) and has its own bound, with a clear skip.
 HELP_LIMIT = 300
 _HELP_CACHE: dict = {}
 
@@ -63,15 +63,15 @@ def read_help(nuclei, unshare, home, run=subprocess.run) -> list[str]:
         out = run([unshare, "-n", nuclei, "-h", "-duc"], capture_output=True, text=True, timeout=HELP_LIMIT,
                   stdin=subprocess.DEVNULL, env=env)
     except subprocess.TimeoutExpired:
-        raise NoIsolation(f"nuclei -h did not finish in {HELP_LIMIT} s (a loaded VM); the help was not read") from None
+        raise NoIsolation(f"nuclei -h did not finish in {HELP_LIMIT} s; the help was not read") from None
     assert out.returncode == 0, (out.stderr or "")[-2000:]
     return [line.strip() + " " for line in ((out.stdout or "") + (out.stderr or "")).splitlines()]
 
 
 @pytest.fixture(scope="session")
 def help_lines(tmp_path_factory):
-    """The one real help read for the session (NEXT 625): a loaded VM ran the old 60 s bound past and errored every
-    test in the module. `read_help` is called once and its lines cached; the call has its own longer bound and a
+    """The one real help read for the session (NEXT 625): the old 60 s bound was run past on this machine and every
+    test in the module errored. `read_help` is called once and its lines cached; the call has its own longer bound and a
     timeout is a clear skip, like every other reason the help cannot be read (it is never run with the network)."""
     if NUCLEI is None:
         pytest.skip("no nuclei binary on this machine")
