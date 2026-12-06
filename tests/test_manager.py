@@ -24,6 +24,7 @@ import pytest
 
 from app import manager as manager_module
 from app.manager import KILLED_BY_CONSOLE, RunInProgress, ScanManager, ScanRequest
+from helpers import carries_env
 from scanengine.run import RUN_SCHEMA, RunState, StageState
 
 FAKE_ENGINE = Path(__file__).resolve().parent / "fake_engine.py"
@@ -132,6 +133,36 @@ def wait_for_refusal(h, what: str) -> None:
     except subprocess.TimeoutExpired:
         raise AssertionError(f"the fake engine did not exit within {ENGINE_TIMEOUT:g} s: {what}") from None
     assert wait_until(lambda: bool(h.manager.last_error), ENGINE_TIMEOUT), what
+
+
+def tool_pgids(run_dir: Path) -> list[int]:
+    """The tool groups a run recorded, counted as `tool_recorded` counts a line: ASCII digits above zero."""
+    try:
+        lines = (run_dir / "tool-pgids").read_text(errors="replace").split()
+    except FileNotFoundError:
+        return []
+    return [int(x) for x in lines if x.isascii() and x.isdigit() and int(x) > 0]
+
+
+def env_carriers(name: str, value: str) -> list[int]:
+    """The live processes, this one aside, whose environment holds `name`=`value` (helpers.carries_env)."""
+    if not Path("/proc").is_dir():
+        return []
+    me = os.getpid()
+    return [pid for pid in (int(d.name) for d in Path("/proc").iterdir() if d.name.isdigit())
+            if pid != me and carries_env(pid, name, value)]
+
+
+def assert_no_tool_left(run_dir: Path) -> None:
+    """NEXT 610: after its stop, nothing of this run is alive — no tool group it recorded, and no live
+    process carrying this test's own FAKE_RUNS marker. The env read ignores the record, so a tool that
+    started before tool-pgids was written is caught too (the 580b leak)."""
+    pgids = tool_pgids(run_dir)
+    assert wait_until(lambda: not any(alive(pgid) for pgid in pgids), ENGINE_TIMEOUT), \
+        f"a tool group of run {run_dir.name} outlived the stop: {pgids}"
+    runs_root = str(run_dir.parents[1])
+    assert wait_until(lambda: not env_carriers("FAKE_RUNS", runs_root), ENGINE_TIMEOUT), \
+        f"a process of run {run_dir.name} outlived the stop: {env_carriers('FAKE_RUNS', runs_root)}"
 
 
 def row_fields(row: dict) -> dict:
@@ -376,6 +407,12 @@ def test_start_launches_the_engine_and_the_run_folder_appears(harness, runs_root
     assert status["state"] == "running"                     # the child lives, so this is the truth
     assert status["current_stage"] == "discover"            # the stage the engine put in "running"
     assert h.log_paths == [runs_root / SITE / f".{RUN_ID}.engine.log"]
+    # NEXT 610: the run is stopped before the test ends, so its tool can never outlive it. The engine
+    # starts the tool right after the first save, so wait for that record (a stalled write may lag the
+    # save), then stop the run and show nothing of it is still alive.
+    wait_for_engine(h, lambda: tool_recorded(run_dir), "the tool record")
+    assert h.manager.stop(SITE, RUN_ID) is True
+    assert_no_tool_left(run_dir)
 
 
 def test_a_second_start_is_refused_while_one_is_running(harness, runs_root):
