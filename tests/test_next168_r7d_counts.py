@@ -161,13 +161,16 @@ def test_no_engine_text_reaches_the_main_report(tmp_path):
 def test_the_main_report_still_says_each_fact_in_fixed_words(tmp_path):
     _, ctx = sentinel_run(tmp_path)
     page = text(render_main(ctx))
-    assert "192.0.2.3 classification failed The check that judges hosts could not run" in page              # MUST-2
+    # NEXT 581 (defect 6b, pen Q2): the scanner-judged table moved into the one "Left alone on
+    # purpose" table, which is device-based; this fixture's fallback address is not an inventory
+    # device, so its fact is the section-7 fixed-words cause line (MUST-2), not a table row.
+    assert "1 address(es) were treated as fragile because the check that judges hosts could not run" in page              # MUST-2
     assert ("Before the run, the check of the scanning computer found 1 gap; Appendix J of the technical annex lists it, "
             "and scan doctor --site lab prints the fix for each.") in page                                      # SHOULD-1
     assert ("1 rule could not be read, so what it would have caught is unknown; Appendix J of the technical annex lists it."
             in page)
-    assert f"hv_error={COUNT_RECORDED}" in page and "signature_ports=failed" in page                         # MUST-1
-    assert "errors=8" in page                                                                                   # SHOULD-2
+    assert f"hypervisor check problem: {COUNT_RECORDED}" in page and "signature port check: failed" in page   # MUST-1
+    assert "8 encryption check errors" in page                                                                 # SHOULD-2
 
 
 def test_the_annex_keeps_every_raw_line(tmp_path):
@@ -215,10 +218,12 @@ def test_the_main_template_reads_no_raw_field():
         assert not re.search(rf"\bin\s+(method\.)?{field}\b|=\s*(method\.)?{field}\b|\b(method\.)?{field}\s*\[", src), field
     assert not re.search(r"\[\s*['\"](reason|note|raw_why|why_not|counts)['\"]\s*\]", src)        # item syntax
     assert "tojson" not in src and "pprint" not in src
-    # counts reach the page only through count_word
-    cell = re.search(r"\{% macro counts_cell\(counts\) -%\}(.*?)\{%- endmacro %\}", src, re.S).group(1)
-    assert re.findall(r"\{\{.*?\}\}", cell) == ["{{ k }}", "{{ (k, v) | count_word }}"]
-    assert src.count("counts_cell(") == 2 and "counts_cell(st.counts)" in src      # its definition and its one use
+    # counts reach the page only through count_word via NEXT 507's count_cell (client words, never the raw key)
+    cell = re.search(r"\{% macro counts_cell\(counts(?:, stage=none)?\) -%\}(.*?)\{%- endmacro %\}", src, re.S).group(1)
+    # NEXT 581 (defect 9): six short lines then a pointer; still only count_cell's words, never raws
+    assert re.findall(r"\{\{.*?\}\}", cell) == ["{{ c }}", "{{ cells | length - 6 }}"]
+    assert "(k, v, stage) | count_cell" in cell
+    assert src.count("counts_cell(") == 2 and "counts_cell(st.counts, st.name)" in src   # its definition and its one use
     # the only `.reason` left is an exception's approver's own words (the site's accepted-risk line)
     assert re.findall(r"\w+\.reason\b", src) == ["accepted.reason"]
 

@@ -3,6 +3,9 @@
 Settings page print it, so the two cannot word it differently."""
 from datetime import datetime
 
+# the module's own month names, never the process locale's (strftime %b would follow a server set to another language)
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
 
 def sentence(record: dict | None) -> str | None:
     """None for a run with no acknowledgement (an engagement run, an import, a run.json older than
@@ -11,7 +14,8 @@ def sentence(record: dict | None) -> str | None:
         return None
     at = str(record.get("at") or "")
     try:
-        when = datetime.fromisoformat(at).date().isoformat()
+        day = datetime.fromisoformat(at).date()      # the record's own local date (its offset), never moved to UTC
+        when = f"{day.day} {_MONTHS[day.month - 1]} {day.year}"   # item 4 #24: "28 Nov 2026", as every console page writes a date
     except ValueError:
         when = at or "an unrecorded date"
     text = (f"Authorised by a one-time acknowledgement on {when} by {record.get('by_user') or 'an unrecorded user'} "

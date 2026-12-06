@@ -11,6 +11,7 @@ import re
 
 import pytest
 import test_next305_stop_loud_node as base
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import needs_node
 
 import json
@@ -79,7 +80,7 @@ def run(tmp_path, steps):
     (root / "package.json").write_text('{"type":"module"}')
     (tmp_path / "h.mjs").write_text(_head() + _tail())
     r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps(steps), base._band_src()],
-                       capture_output=True, text=True, env=env, timeout=60)
+                       capture_output=True, text=True, env=env, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr[-2000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
 

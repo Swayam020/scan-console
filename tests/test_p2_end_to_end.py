@@ -5,15 +5,19 @@ tests/fake_quickstart.py), through tests/test_p2_stop_end_to_end.py's `Rig`; sig
 the sender, one layer (tests/test_manager_stop_own.py's `sent`). Synthetic data only (RFC 5737), no
 network, no real scan."""
 import json
+import signal
+from contextlib import contextmanager
 from datetime import datetime
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
+from app import manager as manager_module
 from app.feedview import AREA_STAGE, NOT_CHECKED
 from test_manager import runs_root, wait_until  # noqa: F401
-from test_manager_stop_own import sent, sigints  # noqa: F401
-from test_p2_stop_end_to_end import WAIT, rig_of, run_state  # noqa: F401
+from test_manager_stop_own import FakeClock, in_thread, sent, sigints  # noqa: F401
+from test_p2_stop_end_to_end import WAIT, rig_of, run_state, stop_click  # noqa: F401
 
 KINDS = ("classic", "quickstart")
 STOP_FIELDS = {"kind", "stoppable", "stopping", "stop_failed", "stop_phase"}
@@ -38,6 +42,8 @@ def stop_from_the_console(kind, rig_of, sent):  # noqa: F811
     assert r.status_code == 202, r.text
     assert r.json() == {"stopped": run.run_id, "status": "stopped"}
     assert len(sigints(sent)) == 1
+    if phase == "idle":                    # FAKE_IGNORE_SIGINT: the console's SIGKILL is the only end
+        assert ("killpg", rig.qs.procs[-1].pid, signal.SIGKILL) in sent
     assert run_state(run.run_dir) == "stopped"
     # the P1 feed of that run: every area whose step did not finish reads "not checked in this scan"
     feed = rig.client.get(f"/api/runs/{run.site}/{run.run_id}/feed")
@@ -48,16 +54,18 @@ def stop_from_the_console(kind, rig_of, sent):  # noqa: F811
     assert unfinished, stages
     coverage = feed.json()["coverage"]
     assert {area: coverage[area]["word"] for area in unfinished} == dict.fromkeys(unfinished, NOT_CHECKED)
-    # the console holds no live run again and no stop flag is set. A classic run leaves the state
-    # idle; a quickstart call's answer, printed before the stop, is held (`answered`, `ran`: spec S10,
-    # R4), never the "stopped before answering" screen
-    if kind == "classic":
-        assert wait_until(lambda: rig.state()["phase"] == "idle", WAIT), rig.state()
-        assert rig.state()["here"] is False
-    else:
+    # the console holds no live run again and no stop flag is set. A console whose stop was
+    # confirmed holds the child's own answer (`answered`, `ran`: spec S10, R4); one whose call
+    # printed nothing ends idle, not answered: no "stopped before answering" screen. A classic
+    # run idles either way.
+    if phase == "answered":
         assert wait_until(lambda: rig.state()["phase"] == "answered", WAIT), rig.state()
         after = rig.state()
         assert after["answer"]["status"] == "ran" and after["run"]["state"] == "stopped"
+    else:
+        assert wait_until(lambda: rig.state()["phase"] == "idle", WAIT), rig.state()
+        assert rig.state()["here"] is False
+        assert rig.state()["answer"] is None                 # ends idle, not answered with nothing
     after = rig.state()
     assert after["kind"] is None and after["stop_phase"] is None
     assert {k: after[k] for k in ("stoppable", "stopping", "stop_failed")} == dict.fromkeys(
@@ -153,7 +161,7 @@ def test_the_kit_stop_fails_gives_not_stopped_and_stop_failed(kind, rig_of, sent
     try:
         run = rig.start()
         engine = rig.manager._active["proc"]
-        r = rig.post(action="stop", run=run.run_id)
+        r = stop_click(rig, run.run_id)
         assert r.status_code == 409 and r.json()["error"] == "not_stopped", r.text
         own = own_of(rig)
         assert own["kind"] == kind and own["stop_failed"] is True and own["stoppable"] is False

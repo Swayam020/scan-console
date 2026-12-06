@@ -14,7 +14,10 @@ run folder: nxc keeps a host database under $NXC_PATH (default ~/.nxc), so it is
 run folder, where the run's other raw output lives and nothing persists between runs.
 testssl-mass (one testssl.sh over the tls stage's targets file) gets its concurrency caps the same
 way: MAX_PARALLEL from the run's tls_parallel (never above the product ceiling) and MAX_WAIT_TEST,
-testssl's per-child timeout. Its children stay in its process group, so Stop reaches them all.
+testssl's per-child timeout. Its children stay in its process group, so Stop reaches them all. A
+single call can add or unset variables of its own through `env_extra` — the one route a secret may
+take to a tool, since a value handed over that way is never audited and the call is refused if the
+same value also appears in the arguments.
 
 The guard is also the only source of any tool's rate, so a site or an approval can quiet every loud
 tool down and not just two of them (audit 5): nuclei gets -rl/-c, httpx -rl/-t (never above httpx's
@@ -113,13 +116,14 @@ http if (ip, port, http) is planned (https only where that port's tls light read
   port with no readable baseline, or one that became a never-port, is lost without contact. The ping is not sent when
   the address's baseline ping got no answer ("ping not sent: no answer at baseline") or the address was never pinged
   at baseline ("ping not sent: no baseline ping"); both read as lost. What the wall cuts is "not checked: time"; what
-  an error cuts (a failed audit write) is "not checked: error", lost, and the record is still kept before the error
+  an error cuts (a failed audit write) is "not checked: internal error", lost, the record's verdict "not checked:
+  internal error" too (v6.1 B4: never "stopped answering"), and the record is still kept before the error
   propagates, unless the run is over by then (a Stop or window end, read under the lock: no record, Stopped /
   WindowEnded raised). Its gate is the one above minus three: the stopped set (it runs after a stop by design), a
   leave_alone cap [J], and the read-table and tls-kind vets (it uses each port's recorded pair, never a re-derived
   one); never-ports are per port, as said. Kept as `_final[device]`, audited (FINAL).
-All three share lightread's per-address in-flight set and 0.5 s gap (one connection per device, §2.5); T7b's
-cross-family per-device lock replaces both. Stop wakes their waits and shuts their sockets (the light reads' own).
+All three share lightread's per-address in-flight set and 0.5 s gap (one connection per device, §2.5); the tier
+nuclei door holds the same set for its check and its call (T7b: a busy device is refused, never waited for). Stop wakes their waits and shuts their sockets (the light reads' own).
 A Stop or window end during a check records no device stop: the run is over, not the device.
 
 NEXT 343 T7a-1 (spec v6 §1.1, §1.3; v6.1 §A.1-A.2, A.6, A.9; T6 r2 spec note): the guard's own tier plan.
@@ -165,7 +169,40 @@ truly_fragile one ("light reads only") and any device whose planned reads are no
 finished"), as does `tier_template_basis` (and while a read of the device is in flight, so it never hands out a tier
 its last read has not been judged against). A hold of the hand-off after the build withdraws the plan for good (audited
 WITHDRAWN): every entry leave_alone, every door (final_check too) and the basis refused, and no later write undoes it.
-`tier_record()` is the live plan, each device with its `moves`.
+`tier_record()` is the live plan, each device with its `moves`. NEXT 460: `_tier_index` (address -> device tuple, made
+at the build, never written after) is every door's lookup: no door walks the tier or light plan.
+
+NEXT 343 T7b (spec v6 §2.2-2.5, §3; v6.1 §B4-B6, §C, §D.3; pen T7B-DESIGN-3D): `tiernuclei(ip, port, paths)` is the ONLY
+way nuclei reaches a tiered address; `vet`/`call` keep refusing every deep call on a fragile address (#10, I15
+unchanged). Refused (audited, tool "tiernuclei", nothing started) unless FRAGILE_TIERS_ON is exactly True; the run goes
+on; the hand-off is not held and the plan not withdrawn; a plan exists; ip is an IPv4 literal and port an int 1-65535;
+ip and every address of its device pass `_light_scope`; its device's current tier is a template tier, not held, not
+embedded while the ceiling holds; no first read went unanswered; the device is not health-stopped; its device's final
+check has not begun (a step after it would never get one); the basis
+(`_tier_basis`: every light read tried, none in flight, earning class and product agree); the run-wide stop does not
+apply (`_tier_halt`: one final check "stopped answering entirely" or "not checked: internal error", 3 health-stopped
+devices, baseline stops included (B5), or a stopped device with the same OUI maker string or a product-pattern id in
+common); port is no never-port; the port's http light read ended clean with the scheme the guard picks (https only after
+a clean tls read); its baseline exists, is an http one of that scheme, and is not "skipped: slow baseline" (B6: a
+baseline at or above healthjudge.slow_cutoff of the check's wall, lightwire.WALL_S, or HANDSHAKE_S for tls, is kept
+out of `_baseline`; a cut-off it cannot read is slow; health refuses that port too). D.3, per path (one bad path refuses
+the whole call, the reason naming it): `paths` is a list or tuple of 1-10 exact strs, none repeated; each is by exact
+string a path of this run's tier list; it is not on this run's outside-fetch exclusion list; its copy hashes as listed
+(tierfilter.vet); tiers.entry_allowed with the guard's own basis is True. The run list is made once per guard on the
+first tier call: a local help probe (`-h -duc`, its ALLOWED line before it starts, the pinned config's env, 10 s) must
+show the "-or, -omit-raw " line; then tierfilter.build_allowlist(config/tier-templates.txt, its notes,
+the pinned tree) into a fresh 0700 folder the guard makes, `<run>/.tool-config/tier-templates`. No nuclei, no such line,
+a probe that raised or timed out, or a list error: no tier nuclei this run, recorded once (`tier_templates()`), never
+retried. Then the device joins the in-flight set, one health check of the port runs under that hold (not PASS: the
+device is stopped as health() stops it, nothing started), and the guard builds the argv: one -u <scheme>://<ip>:<port>,
+-t per vetted copy, -jle <run>/nuclei-tier-<ip>-<port>-<n>.jsonl, the grammar's forced flags, -et <outside-fetch list>,
+-dr -rl min(2, the run's share) -c 1 -mhe 2 -pt http -timeout 5 -retries 0; never -H, -sni, -stats, -as, -irr; 60 s cap.
+The call goes through `_call` with its TierCall (`tier=`, the one caller): `_tier_vet` replaces the grammar and #10
+before the slot and again after it: the argv is exactly the one built from the call's fields, the gates hold again for
+the very ip the basis was read for, with the same device, basis and scheme, the device is held by this call, its check
+passed, is the guard's last of (ip, port), at most CHECK_MAX_AGE_S old and made after the device's last deep step ended,
+and every copy still hashes and is still allowed. A call whose process started ends the device's deep step however it
+ended (`_deep_step_ended`: its final check comes); the hold is released last. v6.1 C: no ssh audit tool step.
 """
 import hashlib
 import json
@@ -178,9 +215,10 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import cast
 from urllib.parse import urlsplit
 
 from scanengine.auditlog import append
@@ -192,13 +230,35 @@ from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling
                                   nuclei_rl, slots_of, tls_parallel_of)
 from scanengine.scope import Net, Scope, ip_key, parse_ipv4
 from scanengine import (autofragile, healthjudge, hvread, hvwire, lightjudge, lightwire, loginread, loginwire, oui,
-                         outside_fetch, rules, tiers)
+                         outside_fetch, rules, tierfilter, tiers, tools)
 from scanengine.run import private_mkdir
 from scanengine.webcarry import cookie_list
 from scanengine.tools import scrubbed_environ
 from scanengine.stages import confirmed_only
 
 WINDOW_ENDED = "authorised window ended"   # engagement end or the free run's 8 h (D-24a)
+SECRET_IN_ARGV = "a value passed by environment appears in the arguments"
+REDACTED = "<redacted>"          # what an argument holding such a value is audited as
+# `env_extra` may add, or unset, only names in the product's own namespace: anything else could
+# override the guard's scrubbing, its caps or its pinned config (NEXT 623a minor 3). The one
+# planned key is SCAN_WINREG_PASSWORD.
+ENV_EXTRA_REFUSAL = "an environment variable the guard did not allow"
+ENV_EXTRA_RE = re.compile(r"SCAN_[A-Z0-9_]+")
+
+
+def secret_leaks(args, env_extra, log_name=None) -> list[bool]:
+    """One flag per checked string: True when that argument, or the log name, carries a value this
+    call would pass by environment. Guard.call and the test fake share this one check, so a stage
+    that would pass on the fake cannot be refused on every real host."""
+    secrets = [v for v in (env_extra or {}).values() if v]    # an empty value matches anything
+    checked = list(args) if log_name is None else [*args, log_name]
+    return [any(s in str(item) for s in secrets) for item in checked]
+
+
+def env_extra_bad_names(env_extra) -> list[str]:
+    """The keys outside `SCAN_[A-Z0-9_]+`, sorted. Key names only: they are product code, never a
+    value, so naming a refused one is safe in an audit line."""
+    return sorted(str(k) for k in (env_extra or {}) if not ENV_EXTRA_RE.fullmatch(str(k)))
 SIEM_SSH = "siem-ssh"            # the SIEM ssh call's name on its audit line (it is no scan tool)
 SSH = "ssh"                      # looked up on PATH, as scanengine/wazuh.py always has
 PINNED_CONFIG_TOOLS = ("nuclei", "httpx", "naabu")      # the tools that read a config.yaml under XDG_CONFIG_HOME/HOME
@@ -245,6 +305,27 @@ def _tier_today():
 
 
 TIER_WITHDRAWN = "the tier plan was withdrawn: the hand-off was held again after it was built"
+# NEXT 343 T7b: the tier nuclei door (module doc)
+TIERNUCLEI = "tiernuclei"        # the door's name on its audit lines (the call's own ALLOWED / RESULT lines say nuclei)
+TIER_LIST = Path(__file__).resolve().parent.parent / "config" / "tier-templates.txt"          # product files, never
+TIER_NOTES = Path(__file__).resolve().parent.parent / "config" / "tier-templates-notes.txt"   # a setting [J]
+TIER_DIR = "tier-templates"      # the run's private copies, under the pinned tool config folder
+TIER_PROBE_ARGS = ("-h", "-duc")  # T6 r1 ruling 9 (b), pen Q2: a local help probe, no update check
+TIER_PROBE_S = 10                # the probe's time limit (as tools' identity probes)
+OMIT_RAW_LINE = "-or, -omit-raw "  # the help line that proves -omit-raw (the deprecated -irr line does not count)
+TIER_MAX_TEMPLATES = 10          # v6 §2.4: at most 10 -t per call (tierselect.BATCH)
+TIER_CALL_S = 60                 # v6 §2.4 MF-2: every tier deep call capped at 60 s; a shorter window still wins
+TIER_RPS = 2                     # v6 §2.4: -rl 2 -c 1 (a lower intensity value still wins)
+TIER_LOG = "nuclei-tier.log"
+RUN_STOP_DEVICES = 3             # v6 §3 Ruling 2: 3 health-stopped devices stop every tier deep step
+SKIPPED_SLOW_BASELINE = "skipped: slow baseline"
+RUN_HALT_SILENT = "run-wide stop: a device stopped answering entirely, or its final check was cut by an error"
+TIER_NOT_MADE = "tier templates: not made yet"
+TIER_LIST_ERROR = "tier templates: none (list error)"
+TIER_NO_OMIT_RAW = "tier templates: none (the nuclei here shows no -omit-raw)"
+TIER_NO_NUCLEI = "tier templates: none (nuclei is not installed)"
+TIER_REFUSED_FLAGS = frozenset({"-H", "-sni", "-stats", "-as", "-irr", "-include-rr", "-fhr", "-fr", "-mr",
+                                "-follow-redirects", "-follow-host-redirects", "-sresp", "-srd"})
 FRAGILE_DEEP_WAITS = "fragile_deep: waits for the embedded step"
 
 
@@ -329,7 +410,7 @@ class Guard:
         self._lock = threading.Lock()
         self._exclusion_lock = threading.Lock()
         self._exclusion: str | None = None      # the run's own copy of the outside-fetch list, made once per guard
-        self._exclusion_stats = None            # the list's size line (entries, walked, unreadable) for the stage counts
+        self._exclusion_stats: "outside_fetch.ListStats | None" = None   # the list's size line (entries, walked, unreadable) for the stage counts
         self._exclusion_sha: str | None = None  # what that copy held when it was made: checked on every vet (NEXT 123)
         self._pin_lock = threading.Lock()       # the pinned tool-config folders are written under this, whole (NEXT 123)
         self._nuclei_pinned = False             # nuclei's data files and templates path: written once per guard
@@ -353,27 +434,36 @@ class Guard:
         self._holds = 0                        # hold_handoff calls
         self._widens_after_hold = 0            # successful widens after the first hold
         self._tier_built = False
-        self._tier_plan = None
-        self._tier_record = None
-        self._tier_error = None
+        self._tier_plan: dict | None = None
+        self._tier_record: dict | None = None
+        self._tier_error: str | None = None
         # NEXT 343 T7a-2: the write path's inputs (the build's mode, ot_light, run date and fragile_deep; cap_tiers' max),
         # the build's own decision per device, the embedded hold its light reads showed (sticky), each device's moves,
         # and the withdrawal (a hold after the build: sticky)
         self._tier_withdrawn = False
         self._tier_max = tiers.INFRASTRUCTURE
-        self._tier_mode = None
+        self._tier_mode: str | None = None
         self._tier_ot_light = False
-        self._tier_run_date = None
+        self._tier_run_date: date | None = None
         self._tier_deep: tuple = ()
         self._tier_base: dict = {}
         self._embedded_seen: dict = {}
         self._tier_moves: dict = {}
         self._tier_reads: dict = {}            # device address tuple -> its planned light reads (r1 S2: per device)
+        self._tier_index: dict = {}            # NEXT 460: address -> its device's address tuple (set at the build only)
+        # NEXT 343 T7b: the tier nuclei door's run list (made once: the probe, then tierfilter.build_allowlist), its
+        # private folder, the error that left none, the calls made, and each health-stopped device's family
+        self._tier_init_lock = threading.Lock()
+        self._tier_templates: tuple | None = None
+        self._tier_dest: Path | None = None
+        self._tier_templates_error: str | None = None
+        self._tier_runs = 0
+        self._stopped_devices: dict = {}
         # NEXT 343 T3: the light reads. The plan is None until T7a builds it ({(ip, port, kind): LightDevice}); the rest
         # is the guard's own record: each read's answer, the reads tried, and per ADDRESS (so two plan entries that share
         # an address still share these) its device's first answer (N10), when its last read ended and whether one is in
         # flight; then the open read sockets and the event Stop sets
-        self._light_plan = None
+        self._light_plan: dict | None = None
         self._light_reads: dict = {}
         self._light_tried: set = set()
         self._light_first: dict = {}
@@ -408,8 +498,11 @@ class Guard:
         self._deep_end: dict = {}
         self._final_tried: set = set()
         self._final: dict = {}
+        self._run_halt: "str | None" = None     # T7b r1 (MINOR-2): the run-wide stop's first reason, set in _final_keep
 
     def vet(self, tool: str, args: list[str]) -> list[str]:
+        """Decide whether one tool call may run: refuses (Refused, audited) any call the allow-only grammar, scope or
+        fragile rules do not pass. Returns the full argv with the guard's limits injected."""
         try:
             final, targets, names = self._vet_args(tool, args)
         except Refused as exc:
@@ -462,15 +555,17 @@ class Guard:
         scope = self.ctx.scope       # an address asks is_fragile, the one test every reader shares
         touched = [host for host, net in nets.items()
                    if (scope.is_fragile(host) if parse_ipv4(host) is not None
-                       else scope.overlaps_fragile(net))]
+                       else scope.overlaps_fragile(cast(Net, net)))]     # `unread` above left no None
         if touched:
-            touched.sort(key=lambda host: (nets[host].network_address, nets[host].prefixlen))
+            touched.sort(key=lambda host: (cast(Net, nets[host]).network_address,
+                                           cast(Net, nets[host]).prefixlen))
             # a target that holds an address the scanner judged fragile and the site's file does
             # not list says so, a range that also holds a site network included
             # (a refusal is rare, so a walk of the auto set here costs nothing in a normal run)
             unlisted = [net for net in (Net(f"{ip}/32") for ip in scope.auto_fragile)
                         if not any(net.subnet_of(f) for f in scope.fragile)]
-            auto = {host for host in touched if any(nets[host].overlaps(a) for a in unlisted)}
+            auto = {host for host in touched
+                    if any(cast(Net, nets[host]).overlaps(a) for a in unlisted)}
             if not auto:
                 raise Refused(FRAGILE_REFUSAL + ", ".join(touched))
             raise Refused(AUTO_FRAGILE_REFUSAL + ", ".join(
@@ -545,7 +640,7 @@ class Guard:
                 ruleset = rules.load_layers(Path(src.rules), None if src.site_rules is None else Path(src.site_rules))
                 oui_table = oui.load_oui(Path(src.oui))
                 builtin = {s.id for s in ruleset.fragile if s.builtin}
-            except Exception as exc:                          # review de5fe250 N2: audited like every refusal
+            except Exception as exc:  # broad: any ruleset/vendor-table failure becomes an audited Refused (review de5fe250 N2); no plan, every candidate fragile
                 raise Refused(f"no hypervisor plan: ruleset or vendor table unreadable ({type(exc).__name__})") from None
             missing = sorted(set(hvread.HYPERVISOR_SIGNATURES) - builtin)
             if missing:
@@ -558,7 +653,7 @@ class Guard:
                 table = confirmed_only(json.loads((self.ctx.run_dir / "ports.json").read_text()))
                 if not isinstance(table, dict):
                     raise ValueError("ports.json is not a mapping")
-            except Exception as exc:
+            except Exception as exc:  # broad: any classification failure becomes an audited Refused; no plan, every candidate fragile
                 raise Refused(f"no hypervisor plan: classification failed ({type(exc).__name__}: {exc})") from None
             plan: dict = {}
             out = []
@@ -640,7 +735,7 @@ class Guard:
                                  unregister=self._hv_unregister)
         with self._lock:
             stopped = self.stopped
-        ended = not stopped and (self.window_left() is not None and self.window_left() <= 0)
+        ended = not stopped and (left_s := self.window_left()) is not None and left_s <= 0
         if stopped or ended:
             answer = replace(answer, error="stopped")
         verdict = hvread.judge(kind, answer, device.signatures)
@@ -699,7 +794,7 @@ class Guard:
                 ports = json.loads((self.ctx.run_dir / "ports.json").read_text())
                 if not isinstance(ports, dict):
                     raise ValueError("ports.json is not a mapping")
-            except Exception as exc:
+            except Exception as exc:  # broad: any failure reading the tier sources refuses the plan; no plan, no tier call
                 raise Refused(f"no tier plan: its sources or the run folder could not be read "
                               f"({type(exc).__name__}: {exc})") from None
             if (type(exclude) not in (frozenset, set, tuple, list)
@@ -713,7 +808,7 @@ class Guard:
             deep = deep if type(deep) is tuple and all(type(n) is Net for n in deep) else ()    # P2: else none
             try:                                                # Q5: the run date, read once
                 run_date = _tier_today()
-            except Exception:
+            except Exception:  # broad: a run date that cannot be read refuses the plan (fail closed)
                 run_date = None
             if type(run_date) is not date:                      # r1 N6: no date, no old-software demotion: no plan
                 raise Refused("no tier plan: the run date could not be read")
@@ -730,26 +825,30 @@ class Guard:
                         continue                                # not fragile: no plan entry at all
                     plan[ips] = self._tier_device(ips, entry, device, ruleset, scope, excluded, hv_seen, mode,
                                                   ot_light, ports, light, bases)
-            except Exception as exc:                            # r0 N1: e.g. a TierError from decide; audited
+            except Exception as exc:  # broad: any device-judgement error, a TierError included, refuses the plan (r0 N1)
                 raise Refused(f"no tier plan: a device could not be judged ({type(exc).__name__}: {exc})") from None
             placed = {ip for ips in plan for ip in ips}
             for ip in sorted(the_set - placed, key=ip_key):
                 plan[(ip,)] = TierDevice((ip,), tiers.LEAVE_ALONE, "left alone: the guard's own judgement places this "
                                          "address on no device", None, 1, None, None)
-            record = {"devices": self._tier_devices(plan, {})}
-            try:                                                # r0 S3: audited first, then in force
-                self._audit({"result": "PLANNED", "tool": TIERPLAN, "args": [], "devices": record["devices"]})
-            except Exception as exc:
-                raise Refused(f"no tier plan: its audit line could not be written ({type(exc).__name__})") from None
+            where = {ip: ips for ips in plan for ip in ips}      # NEXT 460: one lookup per address, never a walk
+            if len(where) != sum(len(ips) for ips in plan):      # r1 N7 + r2 N-b: fail closed before the plan is logged
+                raise Refused("no tier plan: two devices share an address")
             index: dict = {ips: () for ips in plan}
             for d in light.values():
                 index[d.ips] = d.reads
+            record = {"devices": self._tier_devices(plan, {})}
+            try:                                                # r0 S3: audited first, then in force
+                self._audit({"result": "PLANNED", "tool": TIERPLAN, "args": [], "devices": record["devices"]})
+            except Exception as exc:  # broad: an audit line that cannot be written refuses the plan before it is in force
+                raise Refused(f"no tier plan: its audit line could not be written ({type(exc).__name__})") from None
             with self._lock:
                 self._tier_plan = plan
                 self._light_plan = light
                 self._tier_record = record
                 self._tier_base = bases
                 self._tier_reads = index
+                self._tier_index = where
                 self._tier_recap_all()                          # a cap_tiers or a hold since the entries were made
         except Refused as exc:
             with self._lock:
@@ -780,7 +879,7 @@ class Guard:
             decision = tiers.decide(device, sigs, ruleset, hv_confirmed=hv, forced=forced, ot_light=ot_light)
         except tiers.TierError:
             raise
-        except Exception as exc:
+        except Exception as exc:  # broad: any unexpected decide() error leaves the device alone, never a planned probe
             decision = tiers.Decision(tiers.LEAVE_ALONE, 1, f"left alone: the device could not be judged "
                                                             f"({type(exc).__name__})", False)
         earned = tiers.earning_class(device, sigs, ruleset, decision, hv_confirmed=hv)
@@ -790,7 +889,7 @@ class Guard:
         try:                                        # the ceiling's signature hold (v6.1 A.2, A.6); applied last
             held = (tiers.embedded_hold(device, sigs, ruleset)
                     if tiers.EMBEDDED_LIVE is not True and sigs is not None else None)
-        except Exception:
+        except Exception:  # broad: an embedded-hold error leaves the device alone (ceiling: internal error)
             made = self._tier_entry(None, ips, tiers.LEAVE_ALONE, "ceiling: internal error", decision.rule, None, maker,
                                     keep_why=True)
         else:                                       # r0 N2: a forced reason (scope.fragile, exclude, ...) stays the why
@@ -804,7 +903,7 @@ class Guard:
                 lightdev = LightDevice(ips=ips, tier=made.tier, reads=reads,
                                        never=frozenset(tiers.never_ports(rows, ruleset)),
                                        ssh_named=frozenset(tiers.ssh_named_ports(rows)))
-            except Exception as exc:
+            except Exception as exc:  # broad: a light-read plan error leaves the device alone, never a planned read
                 made = self._tier_entry(None, ips, tiers.LEAVE_ALONE, f"left alone: its light-read plan could not be "
                                         f"made ({type(exc).__name__})", decision.rule, None, maker, keep_why=True)
             else:
@@ -825,7 +924,7 @@ class Guard:
                 held = old.held
             if self._tier_withdrawn:
                 return TierDevice(ips, tiers.LEAVE_ALONE, TIER_WITHDRAWN, held, rule, None, maker, ())
-            mode = self._tier_mode
+            mode = cast(str, self._tier_mode)      # the build sets it before any entry is made
             capped = tiers.cap(tier, MODE_CAP[mode])
             if capped != tier:
                 why = f"{why}; capped by the mode {mode}"
@@ -850,16 +949,25 @@ class Guard:
                       and not why.endswith(FRAGILE_DEEP_WAITS)):
                     why = f"{why}; {FRAGILE_DEEP_WAITS}"    # P2: A.7's record only; no raise is written
             return TierDevice(ips, capped, why, held, rule, earned, maker, tuple(product_ids))
-        except Exception:                           # r1 N7: a hold already set is kept, and one that came with the call
+        except Exception:  # broad: _tier_entry never raises: any error is leave_alone, the hold set or given is kept (r1 N7)
             kept = (held if type(held) is str
                     else old.held if type(old) is TierDevice and type(old.held) is str else None)
+            if kept is None:                        # 460 (r2 NIT-A): and one the re-judge recorded before the error
+                try:
+                    seen = self._embedded_seen.get(ips)
+                    kept = seen if type(seen) is str else None
+                except Exception:  # broad: _tier_entry never raises: an unreadable recorded hold is None
+                    kept = None
             return TierDevice(ips, tiers.LEAVE_ALONE, "ceiling: internal error", kept, rule, None, maker, ())
 
     def _tier_write(self, ips, tier, why, rule, earned, maker, product_ids=(), *, deep=False) -> "TierDevice":
         """Under `_lock`, with the plan in force: THE one write of a tier-plan entry after the build (pen pin 2): what
         `_tier_entry` makes of the proposal, in force at once. Returns the entry written."""
-        made = self._tier_entry(self._tier_plan.get(ips), ips, tier, why, rule, earned, maker, product_ids, deep=deep)
-        self._tier_plan[ips] = made
+        # the plan is in force here (every caller checks it): the two ignores keep NEXT 426/T7a-2's pins, which read
+        # this file's AST (the plan goes to no callee but the table's readers, and this is its one literal item write)
+        held = self._tier_plan.get(ips)             # type: ignore[union-attr]
+        made = self._tier_entry(held, ips, tier, why, rule, earned, maker, product_ids, deep=deep)
+        self._tier_plan[ips] = made                 # type: ignore[index]
         return made
 
     def _tier_recap_all(self) -> None:
@@ -876,7 +984,7 @@ class Guard:
             try:
                 lower = self._tier_entry(cur, ips, cur.tier, cur.why, cur.rule, cur.earned, cur.maker,
                                          cur.product_ids).tier != cur.tier
-            except Exception:
+            except Exception:  # broad: a recap that cannot judge the lower rewrite: caution first, never a raise
                 lower = True
             if lower:
                 made = self._tier_write(ips, cur.tier, cur.why, cur.rule, cur.earned, cur.maker, cur.product_ids)
@@ -915,29 +1023,33 @@ class Guard:
             cur = plan.get(ips) if plan is not None else None
             if type(cur) is not TierDevice:
                 return
-            base = self._tier_base.get(ips)
+            base = cast(tiers.Decision, self._tier_base.get(ips))   # the build recorded a decision for every device
             planned_reads = self._tier_reads.get(ips)
             reads = ({k: self._light_reads[k] for k in planned_reads if k in self._light_reads}
                      if type(planned_reads) is tuple else None)             # r1 S2: this device's reads only
             done = self._light_done(ips)
             run_date, ot_light = self._tier_run_date, self._tier_ot_light
-        promote, deep, held, ids, earned = False, False, None, (), None
+        promote, deep, held, earned = False, False, None, None
+        ids: tuple[str, ...] = ()
         try:
             hits = lightjudge.embedded_hits(reads)
             held = _hold_class(hits)
             judged = lightjudge.judge(reads, run_date)
-            decision = tiers.after_reads(base, judged, ot_light=ot_light)
+            # an Unreadable verdict is passed through: after_reads reads it as leave_alone (its docstring)
+            decision = tiers.after_reads(base, cast("tiers.Reads | None", judged), ot_light=ot_light)
             if decision.rule == 5 and decision.tier in tiers.PROMOTION_TIERS:
                 vetoes = lightjudge.errored_tiers(reads)
-                ids = tuple(judged.product_pattern.split(","))
+                # rule 5 here is the product branch: after_reads set it only over a Reads with a string pattern
+                pattern = cast(str, cast(tiers.Reads, judged).product_pattern)
+                ids = tuple(pattern.split(","))
                 promote = (done and vetoes is not None and not vetoes - {decision.tier}
                            and cur.tier == tiers.TRULY_FRAGILE)
                 classes = {tiers.PRODUCTS[i].cls if i in tiers.PRODUCTS else None for i in ids}
                 earned = next(iter(classes)) if len(classes) == 1 else None
-                earned = earned if tiers.CLASS_TIER.get(earned) == decision.tier else None
+                earned = earned if earned is not None and tiers.CLASS_TIER.get(earned) == decision.tier else None
             deep = (decision.tier == tiers.TRULY_FRAGILE and type(judged) is tiers.Reads
                     and judged.old_software is True and judged.ot_text is not True)
-        except Exception:
+        except Exception:  # broad: any after-reads error is leave_alone (after reads: internal error)
             promote, deep, ids, earned = False, False, (), None
             decision = tiers.Decision(tiers.LEAVE_ALONE, 1, "after reads: internal error", False)
         audit_first = False
@@ -952,7 +1064,7 @@ class Guard:
             else:
                 try:
                     tier = tiers.most_cautious([cur.tier, decision.tier])
-                except Exception:
+                except Exception:  # broad: a tier comparison that fails is leave_alone, the most cautious tier
                     tier = tiers.LEAVE_ALONE
                 moved = tier != cur.tier
                 proposal = (tier, decision.why if moved else cur.why, decision.rule if moved else cur.rule,
@@ -970,7 +1082,7 @@ class Guard:
         self._audit(moved_line)
         if audit_first:                                 # the promotion: audited first, in force after (r0 S3)
             with self._lock:
-                cur = self._tier_plan.get(ips)
+                cur = self._tier_plan.get(ips)      # type: ignore[union-attr]  # read non-None at the entry check; _tier_plan is never set back to None
                 if cur is not judged_from:              # r1 N1: only over the very entry it judged (else: no write)
                     return
                 made = self._tier_write(ips, *proposal, deep=deep)
@@ -993,33 +1105,44 @@ class Guard:
         return {"error": error or "no tier plan was built"}
 
     def tier_of(self, ip) -> str:
-        """The plan's tier for `ip`: leave_alone with no plan or no entry."""
+        """The plan's tier for `ip`: leave_alone with no plan or no entry (one index lookup, NEXT 460)."""
+        if type(ip) is not str:
+            return tiers.LEAVE_ALONE
         with self._lock:
             plan = self._tier_plan
             if plan is None or self._tier_withdrawn:
                 return tiers.LEAVE_ALONE
-            entry = next((d for ips, d in plan.items() if ip in ips), None)
+            ips = self._tier_index.get(ip)
+            entry = plan.get(ips) if ips is not None else None
         return entry.tier if type(entry) is TierDevice and entry.tier in tiers.TIERS else tiers.LEAVE_ALONE
 
     def tier_template_basis(self, ip) -> tuple:
-        """(tier, maker, product ids, earning class) of `ip`'s planned device: what T7b passes to tiers.entry_allowed.
-        Refused (module doc) with no plan, unplanned, off the template tiers, held or embedded while the ceiling holds,
-        or when the earning class and a known product disagree; it never calls entry_allowed."""
+        """(tier, maker, product ids, earning class) of `ip`'s planned device: what the tier nuclei door passes to
+        tiers.entry_allowed. Refused (module doc) with no plan, unplanned, while a read or check of the device is in
+        flight, off the template tiers, held or embedded while the ceiling holds, or when the earning class and a known
+        product disagree; it never calls entry_allowed."""
         if not lightwire.ipv4_literal(ip):
             raise Refused("not an address: no tier template")
         with self._lock:
-            if self._tier_withdrawn:
-                raise Refused(f"{TIER_WITHDRAWN}: no tier template")
-            plan = self._tier_plan
-            if plan is None:
-                raise Refused("no tier plan: no tier template")
-            entry = next((d for ips, d in plan.items() if ip in ips), None)
-            if type(entry) is not TierDevice:
-                raise Refused(f"{ip}: not on the tier plan: no tier template")
-            if not self._light_done(entry.ips):                  # Q3: the deep door waits for every light read
-                raise Refused(f"{ip}: light reads not finished: no tier template")
-            if self._light_busy.intersection(entry.ips):        # r1 S1: ... and for its judgement
-                raise Refused(f"{ip}: a read or check of its device is in flight: no tier template")
+            _, basis = self._tier_basis(ip)
+        return basis
+
+    def _tier_basis(self, ip, *, own=False) -> tuple:
+        """Under `_lock`: (`ip`'s TierDevice, its basis) or Refused, as tier_template_basis says; `own`: the tier door's
+        own hold of the device is no read in flight (only the door's after-slot vet passes it). One index lookup."""
+        if self._tier_withdrawn:
+            raise Refused(f"{TIER_WITHDRAWN}: no tier template")
+        plan = self._tier_plan
+        if plan is None:
+            raise Refused("no tier plan: no tier template")
+        ips = self._tier_index.get(ip)
+        entry = plan.get(ips) if ips is not None else None
+        if type(entry) is not TierDevice:
+            raise Refused(f"{ip}: not on the tier plan: no tier template")
+        if not self._light_done(entry.ips):                  # Q3: the deep door waits for every light read
+            raise Refused(f"{ip}: light reads not finished: no tier template")
+        if not own and self._light_busy.intersection(entry.ips):   # r1 S1: ... and for its judgement
+            raise Refused(f"{ip}: a read or check of its device is in flight: no tier template")
         if entry.tier not in tiers.TEMPLATE_TIERS:
             raise Refused(f"{ip}: its device is {entry.tier}: no tier template")
         if entry.held is not None or (entry.tier == tiers.EMBEDDED and tiers.EMBEDDED_LIVE is not True):
@@ -1027,7 +1150,7 @@ class Guard:
         if not tiers.template_basis(entry.tier, entry.earned, entry.product_ids):
             raise Refused(f"{ip}: no one earning class for its tier, or the earning class and a known product "
                           f"disagree: no tier template")
-        return entry.tier, entry.maker, tuple(entry.product_ids), entry.earned
+        return entry, (entry.tier, entry.maker, tuple(entry.product_ids), entry.earned)
 
     def lightread(self, ip, port, kind) -> "lightwire.LightAnswer":
         """One planned light read (module doc): the LightAnswer, kept in `_light_reads`. Refused (Refused, audited) as
@@ -1078,7 +1201,7 @@ class Guard:
         key = (ip, port, kind)
         try:
             device = self._light_plan.get(key)
-        except Exception:
+        except Exception:  # broad: an unreadable light-read plan refuses the read (an audited Refused)
             raise Refused("the light-read plan cannot be read") from None
         if device is None:
             raise Refused(f"not a planned read: {ip} {port} {kind}")
@@ -1150,13 +1273,13 @@ class Guard:
         try:
             answer = lightwire.read(ip, port, kind, https=https, wall_s=wall, register=self._light_register,
                                     unregister=self._light_unregister)
-        except Exception:                                # lightwire never raises; were it to, the read is no answer
+        except Exception:  # broad: any lightwire failure is no answer, never a raise mid-scan; the read is unconfirmed
             answer = None
         if not isinstance(answer, lightwire.LightAnswer):
             answer = lightwire.LightAnswer(kind=kind, error="error", answered=False)
         with self._lock:
             stopped = self.stopped
-        ended = not stopped and (self.window_left() is not None and self.window_left() <= 0)
+        ended = not stopped and (left_s := self.window_left()) is not None and left_s <= 0
         if stopped or ended:
             answer = replace(answer, error="stopped")
         with self._lock:
@@ -1241,7 +1364,7 @@ class Guard:
                                          unregister=self._login_unregister)
         with self._lock:
             stopped = self.stopped
-        ended = not stopped and (self.window_left() is not None and self.window_left() <= 0)
+        ended = not stopped and (left_s := self.window_left()) is not None and left_s <= 0
         verdict = loginread.judge(answer)
         self._audit({"result": "RESULT", "tool": LOGINREAD, "args": args, "ip": ip, "port": port,
                      "error": answer.error, "status": answer.status, "bytes_read": answer.bytes_read,
@@ -1267,8 +1390,9 @@ class Guard:
 
     # --- NEXT 343 T5: the health check (spec v6 §3; module doc) -----------------------------------------------------------
     def baseline(self, ip, port) -> "HealthBaseline | None":
-        """The port's baseline (module doc): the HealthBaseline, or None when a sample failed (the port is then skipped
-        and the device stopped). Refused (audited) as the module doc lists; Stopped / WindowEnded as lightread."""
+        """The port's baseline (module doc): the HealthBaseline, or None when none is kept: a sample failed (the port
+        is then skipped and the device stopped) or the baseline was slow (B6: the port is skipped, the device is not
+        stopped). Refused (audited) as the module doc lists; Stopped / WindowEnded as lightread."""
         args = [_arg(ip), _arg(port)]
         self._health_on(args)
         self._still_running(HEALTH, args)
@@ -1301,6 +1425,8 @@ class Guard:
                     raise _HvStopped("run was stopped")
                 device = self._health_gate(ip, port)
                 base = self._baseline.get((ip, port))
+                if base is None and self._baseline_skip.get((ip, port)) == SKIPPED_SLOW_BASELINE:
+                    raise Refused(f"{ip} {port}: {SKIPPED_SLOW_BASELINE}, so no health check")     # T7b B6
                 if base is None:
                     raise Refused(f"{ip} {port}: no baseline for this port, so no health check")
                 if not _baseline_ok(base):
@@ -1311,24 +1437,29 @@ class Guard:
         except Refused as exc:
             self._health_refused(args, exc)
         try:
-            self._health_gap(last)
-            answer, stopped, ended = self._health_wire(ip, port, base.kind, base.https, args, "check")
-            now = _light_now()
-            if stopped or ended:
-                self._health_result(args, ip, port, "check", answer, stopped, ended)
-            verdict, judged = self._judge(base.seconds, answer)
-            reason = None if verdict == healthjudge.PASS else (
-                STOPPED_UNJUDGED if not judged else STOPPED_SLOW if verdict == healthjudge.SLOW else STOPPED_SILENT)
-            with self._lock:                            # the verdict and the stop, before any audit line (r1 S1)
-                self._health_last[(ip, port)] = (now, verdict, answer.seconds)
-                record = (None if reason is None
-                          else self._health_stop_record(device, ip, port, reason, base.seconds, answer.seconds, now))
-            self._health_result(args, ip, port, "check", answer, False, False, verdict=verdict, baseline=base.seconds)
-            if record is not None:
-                self._health_stop_audit(args, device, record)
-            return verdict
+            return self._health_once(device, ip, port, base, last, args)[0]
         finally:
             self._health_release(device)
+
+    def _health_once(self, device, ip, port, base, last, args) -> tuple:
+        """One check of (ip, port) against its baseline, the device already held by the caller (health, or the tier
+        nuclei door before its call: v6 §3 N3, one hold): (verdict, the time it was kept at)."""
+        self._health_gap(last)
+        answer, stopped, ended = self._health_wire(ip, port, base.kind, base.https, args, "check")
+        now = _light_now()
+        if stopped or ended:
+            self._health_result(args, ip, port, "check", answer, stopped, ended)
+        verdict, judged = self._judge(base.seconds, answer)
+        reason = None if verdict == healthjudge.PASS else (
+            STOPPED_UNJUDGED if not judged else STOPPED_SLOW if verdict == healthjudge.SLOW else STOPPED_SILENT)
+        with self._lock:                            # the verdict and the stop, before any audit line (r1 S1)
+            self._health_last[(ip, port)] = (now, verdict, answer.seconds)
+            record = (None if reason is None
+                      else self._health_stop_record(device, ip, port, reason, base.seconds, answer.seconds, now))
+        self._health_result(args, ip, port, "check", answer, False, False, verdict=verdict, baseline=base.seconds)
+        if record is not None:
+            self._health_stop_audit(args, device, record)
+        return verdict, now
 
     def final_check(self, ip) -> "FinalRecord":
         """The device's final check (module doc): its FinalRecord, kept in `_final[device]` and audited."""
@@ -1359,6 +1490,300 @@ class Guard:
         finally:
             self._health_release(device)
 
+    # --- NEXT 343 T7b: the tier nuclei door (module doc) ---------------------------------------------------------------
+    def tiernuclei(self, ip, port, paths) -> tuple:
+        """The one way a nuclei call reaches a tiered address: (rc, its results file). The guard builds the argv from
+        `paths` (1-10 exact paths of this run's tier list), after the gates, D.3 per path and one health check of the
+        port under the same hold of the device; the call itself goes through `_call` with the TierCall, re-vetted by
+        `_tier_vet` before and after the slot. Refused (audited, nothing started) as the module doc lists; Stopped /
+        WindowEnded propagate. A call whose process started ends the device's deep step (its final check comes)."""
+        args = [_arg(ip), _arg(port), _arg(paths)]
+        if tiers.FRAGILE_TIERS_ON is not True:
+            self._tier_refuse(args, "fragile tiers are off (shadow mode): no tier nuclei call")
+        self._still_running(TIERNUCLEI, args)
+        try:
+            with self._lock:
+                self._tier_gate(ip, port)
+            names = _tier_names(paths)
+            templates, dest = self._tier_run_list()
+            with self._lock:
+                _, _, basis, _, _ = self._tier_gate(ip, port)
+            chosen = self._tier_pick(names, templates, dest, basis)
+            with self._lock:                            # the last gate and the hold, under one lock
+                device, _, again, scheme, base = self._tier_gate(ip, port)
+                if again != basis:
+                    raise Refused(f"{ip}: its tier basis changed while the paths were checked")
+                self._light_busy.update(device.ips)
+                last = self._last_end(device)
+        except Refused as exc:
+            self._tier_refuse(args, str(exc))
+        tc = None
+        try:
+            verdict, at = self._health_once(device, ip, port, base, last, [_arg(ip), _arg(port)])
+            if verdict != healthjudge.PASS:
+                self._tier_refuse(args, f"{ip} {port}: the health check before the call did not pass ({verdict}): "
+                                        f"no tier nuclei call")
+            with self._lock:
+                self._tier_runs += 1
+                n = self._tier_runs
+            out = self.ctx.run_dir.resolve() / f"nuclei-tier-{ip}-{port}-{n}.jsonl"
+            try:
+                argv = self._tier_argv(ip, port, scheme, chosen, dest, out)
+            except Refused as exc:
+                self._tier_refuse(args, str(exc))
+            tc = TierCall(ip=ip, port=port, scheme=scheme, ips=device.ips, check_at=at, basis=basis,
+                          argv=tuple(argv), entries=chosen, dest=dest, out=out)
+            rc = self._call("nuclei", list(argv), TIER_LOG, TIER_CALL_S, tier=tc)
+            return rc, str(out)
+        finally:
+            try:
+                if tc is not None and tc.started.is_set():
+                    self._deep_step_ended(ip, port)     # pen add (2): however the call ended
+            finally:
+                self._health_release(device)
+
+    def tier_templates(self) -> dict:
+        """This run's tier list for run.json and the report (T8 writes it): {"templates": n} once made, else
+        {"error": why there is none}."""
+        with self._lock:
+            if self._tier_templates is not None:
+                return {"templates": len(self._tier_templates)}
+            return {"error": self._tier_templates_error or TIER_NOT_MADE}
+
+    def _tier_refuse(self, args, reason):
+        """Audit a refused tier call with its reason, then raise Refused."""
+        self._audit({"result": "REFUSED", "tool": TIERNUCLEI, "args": args, "reason": reason})
+        raise Refused(reason) from None
+
+    def _tier_gate(self, ip, port, *, own=False) -> tuple:
+        """Under `_lock`: (light device, tier entry, basis, scheme, baseline) of a tier nuclei call on (ip, port), or
+        Refused (module doc's order). `own`: the door's own hold is no read in flight (the after-slot vet only)."""
+        if self._handoff:
+            raise Refused(HANDOFF_REFUSAL)
+        if self._tier_withdrawn:
+            raise Refused(TIER_WITHDRAWN)
+        if self._light_plan is None or self._tier_plan is None:
+            raise Refused("no light-read plan: a tier nuclei call needs the guard's own plan first")
+        if not lightwire.ipv4_literal(ip) or type(port) is not int or not 1 <= port <= 65535:
+            raise Refused("not a tier nuclei call: an IPv4 address and a port")
+        self._light_scope(ip)
+        device = self._health_device(ip, port)
+        if self._tier_index.get(ip) != device.ips:
+            raise Refused(f"the plan's entry for {ip} cannot be read")
+        if device.ips in self._final_tried:            # r1 MUST-1 (v6 §3 MF9): no step after the final check
+            raise Refused(f"{ip}: its device's final check has begun: no further deep step")
+        current = self._tier_current(device, ip)
+        if current.tier not in tiers.TEMPLATE_TIERS:
+            raise Refused(f"{ip}: its device is {current.tier}: no tier nuclei call")
+        if current.held is not None or (current.tier == tiers.EMBEDDED and tiers.EMBEDDED_LIVE is not True):
+            raise Refused(f"{ip}: embedded checks not switched on yet")
+        for x in device.ips:
+            self._light_scope(x)
+        if any(self._light_first.get(x) is False for x in device.ips):
+            raise Refused(f"{ip}: its device's first light read got no answer at all: no tier nuclei call")
+        if any(x in self._health_stopped for x in device.ips):
+            raise Refused(f"{HEALTH_STOPPED}: {ip}: its device was stopped by a health check")
+        entry, basis = self._tier_basis(ip, own=own)
+        halt = self._tier_halt(entry)
+        if halt is not None:
+            raise Refused(halt)
+        if port in tiers.NEVER_PORTS or port in device.never:
+            raise Refused(f"{ip} {port}: a never-port: no tier nuclei call")
+        https = False
+        if port in tiers.TLS_THEN_HTTP_PORTS:           # https only where the tls read ended clean (as _health_kind)
+            tls = self._light_reads.get((ip, port, tiers.TLS))
+            https = type(tls) is lightwire.LightAnswer and tls.error is None
+        scheme = "https" if https else "http"
+        light = self._light_reads.get((ip, port, tiers.HTTP))
+        if self._light_plan.get((ip, port, tiers.HTTP)) is not device or not (
+                type(light) is lightwire.LightAnswer and light.error is None and light.answered is True
+                and light.scheme == scheme):
+            raise Refused(f"{ip} {port}: no clean http(s) light read of this port: no tier nuclei call")
+        base = self._baseline.get((ip, port))
+        if base is None and self._baseline_skip.get((ip, port)) == SKIPPED_SLOW_BASELINE:
+            raise Refused(f"{ip} {port}: {SKIPPED_SLOW_BASELINE}: no tier nuclei call")
+        if base is None:
+            raise Refused(f"{ip} {port}: no baseline for this port: no tier nuclei call")
+        if not _baseline_ok(base) or base.kind != tiers.HTTP or base.https is not https:
+            raise Refused(f"{ip} {port}: its baseline record cannot be read: no tier nuclei call")
+        self._health_pair_vet(device, ip, port, tiers.HTTP)
+        return device, entry, basis, scheme, base
+
+    def _tier_halt(self, entry) -> "str | None":
+        """Under `_lock`: the run-wide stop (v6 §3 Ruling 2; v6.1 B4, B5) for the device `entry`, from the guard's own
+        records: a final check "stopped answering entirely" or "not checked: internal error" (`_run_halt`, set by
+        `_final_keep`), RUN_STOP_DEVICES health-stopped devices (baseline stops included), or a stopped device of the
+        same OUI maker string or with a product-pattern id in common. None when no stop applies."""
+        if self._run_halt is not None:                  # r1 MINOR-2: O(1), no walk of every FinalRecord under the lock
+            return self._run_halt
+        if len(self._stopped_devices) >= RUN_STOP_DEVICES:
+            return f"run-wide stop: {len(self._stopped_devices)} devices were stopped by a health check"
+        mine = set(entry.product_ids)
+        for ips, fam in self._stopped_devices.items():
+            if ips == entry.ips:
+                continue
+            maker = fam.get("maker") if type(fam) is dict else None
+            patterns = fam.get("patterns") if type(fam) is dict else None
+            if type(fam) is not dict or type(patterns) is not tuple:
+                return "run-wide stop: a stopped device's record cannot be read"
+            if maker is not None and maker == entry.maker:
+                return f"run-wide stop: same maker as a stopped device ({maker})"
+            same = mine.intersection(patterns)
+            if same:
+                return f"run-wide stop: same pattern as a stopped device ({', '.join(sorted(same))})"
+        return None
+
+    def _tier_run_list(self) -> tuple:
+        """(this run's tier list, its private folder), made once per guard on the first tier call: the -omit-raw help
+        probe, then tierfilter.build_allowlist into a fresh 0700 folder. A missing nuclei, no -omit-raw line, a probe
+        that raised or timed out, or a list error means no tier nuclei this run: recorded once, never retried."""
+        with self._tier_init_lock:
+            with self._lock:
+                made, dest, error = self._tier_templates, self._tier_dest, self._tier_templates_error
+            if made is not None:
+                return made, dest
+            if error is not None:
+                raise Refused(error)
+            made, dest = None, None
+            path = self.tool_paths.get("nuclei")
+            if type(path) is not str or not path:
+                error = TIER_NO_NUCLEI
+            else:
+                try:
+                    # r1 MINOR-4 + r2 N-a: the pinned config every nuclei call gets, read before the ALLOWED line,
+                    # so an env() error leaves no ALLOWED without a start; a write that fails is no probe, a list error.
+                    env = self.env("nuclei")
+                    self._audit({"result": "ALLOWED", "tool": TIERNUCLEI, "step": "help-probe",
+                                 "args": list(TIER_PROBE_ARGS)})
+                except Exception:  # broad: any env/audit failure means no tier list, so the tier call is refused
+                    error = TIER_LIST_ERROR
+                else:
+                    try:
+                        text, timed_out = tools._probe(path, list(TIER_PROBE_ARGS), subprocess.run, TIER_PROBE_S,
+                                                       env=env)
+                        shown = type(text) is str and timed_out is False and any(
+                            line.lstrip().startswith(OMIT_RAW_LINE) for line in text.splitlines())
+                    except Exception:  # broad: any probe failure means no -omit-raw proof, so the tier call is refused
+                        shown = False
+                    if not shown:
+                        error = TIER_NO_OMIT_RAW
+                    else:
+                        try:
+                            home = self.ctx.run_dir.resolve() / PINNED_CONFIG_DIR
+                            private_mkdir(home, exist_ok=True)
+                            os.chmod(home, 0o700)
+                            dest = home / TIER_DIR
+                            os.mkdir(dest, 0o700)       # D.1: fresh, ours: a folder already there is a list error
+                            os.chmod(dest, 0o700)
+                            made = tierfilter.build_allowlist(TIER_LIST, TIER_NOTES, self.ctx.templates_dir, dest)
+                            if type(made) is not tuple or not made or any(
+                                    type(e) is not tierfilter.TierTemplate for e in made):
+                                raise tierfilter.TierListError("not a tier list")
+                        except Exception:  # broad: any list-build failure means no tier list, so the tier call is refused
+                            made, dest, error = None, None, TIER_LIST_ERROR
+            with self._lock:
+                self._tier_templates, self._tier_dest, self._tier_templates_error = made, dest, error
+            if error is not None:
+                self._audit({"result": "TIERLIST", "tool": TIERNUCLEI, "args": [], "reason": error})
+                raise Refused(error)
+            self._exclusion_list()          # r1 N6: made/checked in the run list, never after the door's health check
+            self._audit({"result": "TIERLIST", "tool": TIERNUCLEI, "args": [],
+                         "templates": len(cast(tuple, made))})      # no error above means the list was made
+            return made, dest
+
+    def _tier_pick(self, names, templates, dest, basis) -> tuple:
+        """D.3, per path (Q6: one refused path refuses the whole call, the reason naming it): the exact string is a path
+        of this run's list, its copy hashes as listed, and tiers.entry_allowed with the guard's own basis is True."""
+        if self._exclusion_stats is None:               # r2 N-d: the list was never made this run: fail closed
+            raise Refused("the outside-fetch list is not made")
+        listed = {e.path: e for e in templates}
+        excluded = self.excluded_templates()            # r1 MINOR-3: the outside-fetch list, on the entry's own basis
+        tier, maker, product_ids, earned = basis
+        chosen = []
+        for name in names:
+            entry = listed.get(name)
+            if entry is None:
+                raise Refused(f"{name!r}: not on this run's tier list")
+            if entry.path in excluded:
+                raise Refused(f"{name}: on this run's nuclei exclusion list")
+            if tierfilter.vet(entry, dest) is not True:
+                raise Refused(f"{name!r}: its run copy changed or cannot be read")
+            try:
+                allowed = tiers.entry_allowed(entry, tier, maker, product_ids, earned=earned)
+            except Exception:  # broad: an entry_allowed error is not allowed, so the path is refused
+                allowed = False
+            if allowed is not True:
+                raise Refused(f"{name!r}: not allowed for this device ({tier}, maker {maker!r})")
+            chosen.append(entry)
+        return tuple(chosen)
+
+    def _tier_argv(self, ip, port, scheme, entries, dest, out) -> list:
+        """The tier call's argv, the guard's own (v6 §2.4): one -u, the vetted copies, its own results file, the
+        grammar's forced flags, the outside-fetch list, and the tier flags. Never -H, -sni, -stats, -as, -irr."""
+        rl = nuclei_rl(self._capped())
+        if type(rl) is not int or rl < 1:
+            raise Refused("nuclei's rate limit cannot be read: no tier nuclei call")
+        copies = [x for e in entries for x in ("-t", str(Path(dest) / e.path))]
+        return ["-u", f"{scheme}://{ip}:{port}", *copies, "-jle", str(out), *GRAMMARS["nuclei"].forced,
+                "-et", self._exclusion_list(), "-dr", "-rl", str(min(TIER_RPS, rl)), "-c", "1", "-mhe", "2",
+                "-pt", "http", "-timeout", "5", "-retries", "0"]
+
+    def _tier_vet(self, tc, tool="nuclei") -> tuple:
+        """`_call`'s vet of the door's own call (pen Q3, add (1)), before the slot and again after it, in place of the
+        grammar and #10: the argv is exactly the one the guard builds from the call's fields; the gates hold again
+        for the very ip the basis was read for, with the same device, basis and scheme; the device is held by this
+        call; its check passed, is the guard's last of (ip, port), at most CHECK_MAX_AGE_S old and made after the
+        device's last deep step ended; every copy hashes as listed and is still allowed. (final, targets, names)."""
+        if tool != "nuclei" or type(tc) is not TierCall:
+            raise Refused("not the tier door's own nuclei call")
+        if tiers.FRAGILE_TIERS_ON is not True:
+            raise Refused("fragile tiers are off (shadow mode): no tier nuclei call")
+        entries = tc.entries
+        if type(entries) is not tuple or not 1 <= len(entries) <= TIER_MAX_TEMPLATES or len(
+                {getattr(e, "path", None) for e in entries}) != len(entries):
+            raise Refused("the tier call's templates cannot be read")
+        with self._lock:
+            listed, dest = self._tier_templates, self._tier_dest
+        if listed is None or dest is None or tc.dest != dest or any(e not in listed for e in entries):
+            raise Refused("the tier call's templates are not this run's list")
+        run = self.ctx.run_dir.resolve()
+        if type(tc.out) is not type(run) or tc.out.parent != run or not re.fullmatch(
+                rf"nuclei-tier-{re.escape(str(tc.ip))}-{re.escape(str(tc.port))}-[1-9][0-9]*\.jsonl", tc.out.name):
+            raise Refused("the tier call's results file is not the guard's own")
+        if tuple(self._tier_argv(tc.ip, tc.port, tc.scheme, entries, dest, tc.out)) != tc.argv:
+            raise Refused("the tier call's argv is not the guard's own")
+        excluded = self.excluded_templates()            # r1 MINOR-3: the -et belt, on the copy's own relative path
+        for e in entries:
+            if e.path in excluded:
+                raise Refused(f"{e.path}: on this run's nuclei exclusion list")
+            if tierfilter.vet(e, dest) is not True:
+                raise Refused(f"{e.path!r}: its run copy changed or cannot be read")
+        with self._lock:
+            device, _, basis, scheme, _ = self._tier_gate(tc.ip, tc.port, own=True)
+            if tc.ips != device.ips or not set(tc.ips) <= self._light_busy:
+                raise Refused(f"{tc.ip}: the tier call's device is not the one it holds")
+            if basis != tc.basis:
+                raise Refused(f"{tc.ip}: its tier basis changed: no tier nuclei call")
+            if scheme != tc.scheme:
+                raise Refused(f"{tc.ip} {tc.port}: its scheme changed: no tier nuclei call")
+            last = self._health_last.get((tc.ip, tc.port))
+            end = self._deep_end.get(device.ips)
+            age = _light_now() - tc.check_at if _is_seconds(tc.check_at) else None
+            if not (type(last) is tuple and len(last) == 3 and last[0] == tc.check_at
+                    and last[1] == healthjudge.PASS and age is not None and 0 <= age <= healthjudge.CHECK_MAX_AGE_S
+                    and (end is None or (_is_seconds(end) and tc.check_at > end))):
+                raise Refused(f"{tc.ip} {tc.port}: its check before the call is not a passed check of the guard's, at "
+                              f"most {healthjudge.CHECK_MAX_AGE_S} s old, made after its last deep step")
+            tier, maker, product_ids, earned = basis
+            for e in entries:
+                try:
+                    allowed = tiers.entry_allowed(e, tier, maker, product_ids, earned=earned)
+                except Exception:  # broad: an entry_allowed error is not allowed, so the tier call is refused
+                    allowed = False
+                if allowed is not True:
+                    raise Refused(f"{e.path!r}: not allowed for this device ({tier}, maker {maker!r})")
+        return list(tc.argv), [f"{tc.scheme}://{tc.ip}:{tc.port}"], ()
+
     def _deep_step_ended(self, ip, port) -> None:
         """T7b's call when a tier deep step on (ip, port) ended (in T5 only tests call it): the device's deep-probed
         ports and its last step's end, which final_check reads. Refused (audited) off the plan."""
@@ -1377,12 +1802,14 @@ class Guard:
             raise
 
     def _health_on(self, args: list) -> None:
+        """Refuse (audited) any health check while fragile tiers are off (shadow mode); returns nothing when they are on."""
         if tiers.FRAGILE_TIERS_ON is not True:
             self._audit({"result": "REFUSED", "tool": HEALTH, "args": args,
                          "reason": "fragile tiers are off (shadow mode): no health check"})
             raise Refused("fragile tiers are off (shadow mode): no health check")
 
     def _health_refused(self, args: list, exc: Refused):
+        """Audit a refused health check, then raise Stopped if the run was stopped, else Refused with the same reason."""
         self._audit({"result": "REFUSED", "tool": HEALTH, "args": args, "reason": str(exc)})
         if isinstance(exc, _HvStopped):
             raise Stopped("run was stopped") from None
@@ -1438,18 +1865,24 @@ class Guard:
         """Under `_lock`: the one readable LightDevice the plan holds for (ip, port) under any read kind (port None:
         for any planned read of ip), or Refused."""
         try:
-            if port is None:
-                found = [d for k, d in self._light_plan.items()
-                         if type(k) is tuple and len(k) == 3 and type(k[0]) is str and k[0] == ip]
+            if port is None:                        # NEXT 460: the device's own planned reads, never a walk of the plan
+                ips = self._tier_index.get(ip)
+                reads = self._tier_reads.get(ips) if ips is not None else ()
+                keys = [k for k in reads if type(k) is tuple and len(k) == 3 and k[0] == ip] if type(reads) is tuple \
+                    else None
+                found = [self._light_plan.get(k) for k in keys] if keys is not None else None
             else:
                 found = [d for d in (self._light_plan.get((ip, port, k)) for k in tiers.READ_KINDS) if d is not None]
-        except Exception:
+        except Exception:  # broad: an unreadable light-read plan refuses the check (an audited Refused)
             raise Refused("the light-read plan cannot be read") from None
         where = ip if port is None else f"{ip} {port}"
+        if found is None:                       # 460: an index entry with no read tuple; a read the plan lacks is a
+            raise Refused(f"the plan's entry for {where} cannot be read")   # None in `found`, refused just below
         if not found:
             raise Refused(f"not a planned port: {where}" if port is not None else f"not a planned address: {ip}")
         device = found[0]
-        if any(d is not device for d in found) or not _light_device_ok(device) or ip not in device.ips:
+        if any(d is not device for d in found) or not _light_device_ok(device) or ip not in device.ips \
+                or (port is None and device.ips != ips):           # 460: the index and the plan name one device
             raise Refused(f"the plan's entry for {where} cannot be read")
         if port is not None and any(self._light_plan.get((ip, port, k)) is device and (ip, port, k) not in device.reads
                                     for k in tiers.READ_KINDS):
@@ -1460,7 +1893,8 @@ class Guard:
         """Under `_lock`: the (kind, https) pair of the port's checks, from the guard's own plan and light reads (module
         doc), never the caller's; Refused unless that kind's light read ended clean ("skipped: no baseline" recorded)."""
         plan = self._light_plan
-        kind = next(k for k in (tiers.HTTP, tiers.TLS, tiers.SSH) if plan.get((ip, port, k)) is device)
+        kind = next(k for k in (tiers.HTTP, tiers.TLS, tiers.SSH)
+                    if plan.get((ip, port, k)) is device)     # type: ignore[union-attr]  # the light door refuses with no plan
         https = False
         if kind == tiers.HTTP and port in tiers.TLS_THEN_HTTP_PORTS:
             tls = self._light_reads.get((ip, port, tiers.TLS))
@@ -1477,6 +1911,7 @@ class Guard:
         return kind, https
 
     def _health_pair_vet(self, device, ip, port, kind) -> None:
+        """Refuse a port/kind pair not on the guard's read table, and a tls read when the pinned TLS context is unavailable."""
         if not tiers.table_allows(port, kind, device.ssh_named):
             raise Refused(f"{port} {kind}: not on the guard's read table")
         if kind == tiers.TLS or (kind == tiers.HTTP and port in tiers.TLS_THEN_HTTP_PORTS):
@@ -1502,13 +1937,13 @@ class Guard:
         try:
             answer = lightwire.check(ip, port, kind, https=https, wall_s=wall, register=self._light_register,
                                      unregister=self._light_unregister)
-        except Exception:                                # check never raises; were it to, the check failed
+        except Exception:  # broad: any check failure is a failed check (ok=False), never a raise mid-scan
             answer = None
         if type(answer) is not lightwire.CheckAnswer:
             answer = lightwire.CheckAnswer(kind=kind, ok=False, error="error")
         with self._lock:
             stopped = self.stopped
-        ended = not stopped and (self.window_left() is not None and self.window_left() <= 0)
+        ended = not stopped and (left_s := self.window_left()) is not None and left_s <= 0
         if stopped or ended:
             answer = replace(answer, ok=False, error="stopped")
         return answer, stopped, ended
@@ -1529,7 +1964,7 @@ class Guard:
             verdict = healthjudge.verdict(base, answer)
             if type(verdict) is str and verdict in healthjudge.VERDICTS:
                 return verdict, True
-        except Exception:
+        except Exception:  # broad: a verdict that raises or is unknown is FAILED: the cautious reading
             pass
         return healthjudge.FAILED, False
 
@@ -1540,6 +1975,13 @@ class Guard:
         for x in device.ips:
             self._health_stopped.add(x)
             self._health_why.setdefault(x, record)
+        try:                                        # T7b: the run-wide stop counts devices and reads their family
+            cur = self._tier_plan.get(device.ips) if self._tier_plan is not None else None
+            family = ({"maker": cur.maker, "patterns": tuple(cur.product_ids)} if type(cur) is TierDevice
+                      else {"maker": None, "patterns": ()})
+        except Exception:  # broad: an unreadable family record only loses the run-wide match; the stop stands
+            family = {"maker": None, "patterns": ()}
+        self._stopped_devices.setdefault(device.ips, family)
         return record
 
     def _health_stop_audit(self, args, device, record) -> None:
@@ -1574,7 +2016,7 @@ class Guard:
             last = _light_now()
             try:
                 clean = healthjudge.clean_seconds(answer)
-            except Exception:
+            except Exception:  # broad: unreadable seconds fail the baseline, so the port is skipped (stop)
                 clean = None
             if not (stopped or ended) and not _is_seconds(clean):
                 record = self._baseline_fail(device, ip, port, answer.seconds, last)   # before its RESULT line (r1 S1)
@@ -1584,7 +2026,7 @@ class Guard:
                 break                                   # one failed sample is enough: no second connection
         try:
             seconds = healthjudge.baseline(samples)
-        except Exception:
+        except Exception:  # broad: a baseline judge that raises makes no baseline: skipped, never a pass
             seconds = None
         scheme = ("https" if https else "http") if kind == tiers.HTTP else None
         if record is not None or not _is_seconds(seconds):   # a failed sample: no baseline, whatever the judge says
@@ -1601,6 +2043,19 @@ class Guard:
             answered = self._health_ping(ip) == healthjudge.ANSWERED
             with self._lock:
                 self._ping_base.setdefault(ip, answered)
+        wall = lightwire.HANDSHAKE_S if kind == tiers.TLS else lightwire.WALL_S     # B6: the check's own wall
+        try:
+            cut = healthjudge.slow_cutoff(wall)
+        except Exception:  # broad: a cut-off that cannot be read counts as slow: skipped, fail closed
+            cut = None
+        if not _is_seconds(cut) or seconds >= cut:      # fail closed: a cut-off it cannot read is slow
+            with self._lock:
+                self._baseline_skip[(ip, port)] = SKIPPED_SLOW_BASELINE
+                ping = self._ping_base.get(ip)
+            self._audit({"result": "BASELINE", "tool": HEALTH, "args": args, "ip": ip, "port": port, "kind": kind,
+                         "scheme": scheme, "baseline": seconds, "reason": SKIPPED_SLOW_BASELINE,
+                         "ping": healthjudge.ANSWERED if ping is True else healthjudge.LOST})
+            return None
         record = HealthBaseline(kind=kind, https=https, seconds=seconds, samples=tuple(a.seconds for a in samples))
         with self._lock:
             self._baseline[(ip, port)] = record
@@ -1624,7 +2079,7 @@ class Guard:
         except subprocess.TimeoutExpired:
             walled = wall_s is not None and wall_s < HEALTH_PING_TIMEOUT_S
             return healthjudge.NOT_CHECKED if walled else healthjudge.LOST
-        except Exception as exc:
+        except Exception as exc:  # broad: an unexpected ping error: a Stopped is re-raised once the run is over, else the ping counts lost (fail closed)
             with self._lock:
                 over = self._run_over()
             if over is not None:
@@ -1638,13 +2093,14 @@ class Guard:
             _light_wait(self._light_halt, wait)
         self._still_running(HEALTH, args)               # a Stop or the window's end during the wait: no check
         wall_end = _light_now() + healthjudge.FINAL_WALL_S
-        results, ping = {}, None
+        results: dict = {}
+        ping = None
         try:
             ping = self._final_checks(ip, device, todo, bases, last, wall_end, ping_base, results, args)
         except (Stopped, WindowEnded):
             raise                                       # the run is over, not the device: no record
-        except Exception as exc:
-            _, over = self._final_keep(device, todo, results, ping)   # r1 S1 [J]: what is not done is lost, kept
+        except Exception as exc:  # broad: an unexpected final-check error keeps the record (lost), then always re-raises (the run-over error if the run ended)
+            _, over = self._final_keep(device, todo, results, ping, cut=True)   # r1 S1 [J]: not done is lost, kept
             if over is not None:
                 raise over from exc                     # r2 S1: unless the run is over (a Stop line's write failed)
             raise
@@ -1655,10 +2111,11 @@ class Guard:
                      "verdict": record.verdict, "ports": [[x, p, r] for (x, p), r in record.ports], "ping": record.ping})
         return record
 
-    def _final_keep(self, device, todo, results, ping) -> tuple:
+    def _final_keep(self, device, todo, results, ping, cut=False) -> tuple:
         """(the device's FinalRecord, None), the record kept under `_lock` (before its FINAL line): every deep-probed
-        port and the ping not done is "not checked: error" (lost); the verdict fails closed to "stopped answering
-        entirely". Once the run is over (`_run_over`, read under the same lock) nothing is kept: (record, the Stopped /
+        port and the ping not done is "not checked: internal error" (lost); the verdict fails closed to "stopped
+        answering entirely", and is "not checked: internal error" when an error cut the check (`cut`, T7b B4: the
+        run-wide stop counts it as stopped answering entirely). Once the run is over (`_run_over`, read under the same lock) nothing is kept: (record, the Stopped /
         WindowEnded to raise) (r2 S1)."""
         ports = tuple((k, results.get(k, healthjudge.NOT_CHECKED_ERROR)) for k in todo)
         ping = healthjudge.NOT_CHECKED_ERROR if ping is None else ping
@@ -1666,13 +2123,17 @@ class Guard:
             verdict = healthjudge.final_verdict(dict(ports), ping)
             if type(verdict) is not str or verdict not in (healthjudge.ANSWERING, healthjudge.ENTIRELY):
                 verdict = healthjudge.ENTIRELY
-        except Exception:
+        except Exception:  # broad: a final verdict that raises is ENTIRELY, the cautious reading
             verdict = healthjudge.ENTIRELY                # fail closed: the cautious reading
+        if cut is True:
+            verdict = healthjudge.NOT_CHECKED_ERROR       # B4: never "the device stopped answering"
         record = FinalRecord(verdict=verdict, ports=ports, ping=ping)
         with self._lock:
             over = self._run_over()
             if over is None:
                 self._final[device.ips] = record
+                if record.verdict != healthjudge.ANSWERING and self._run_halt is None:
+                    self._run_halt = RUN_HALT_SILENT        # r1 MINOR-2: every later gate reads this, never the records
         return record, over
 
     def _run_over(self):
@@ -1683,7 +2144,7 @@ class Guard:
         try:
             left = self.window_left()
             ended = left is not None and not (type(left) in (int, float) and left > 0)
-        except Exception:
+        except Exception:  # broad: a window that cannot be read counts as ended (fail closed)
             ended = True
         return WindowEnded(WINDOW_ENDED) if ended else None
 
@@ -1727,7 +2188,8 @@ class Guard:
         # a call that names a host says which one, next to the address it was pinned to; a range
         # call's line keeps the keys it has always had. A call that ran says which slot it had,
         # and a call that held every slot of its family says so.
-        extra = {"names": list(names)} if names else {}
+        """Write the audit line for an allowed call: tool, final args, targets, and any host names, slot or exclusive flag."""
+        extra: dict[str, object] = {"names": list(names)} if names else {}
         if slot is not None:
             extra |= {"slot": slot.index, "concurrent": slot.concurrent}
         if exclusive:
@@ -1888,11 +2350,13 @@ class Guard:
             self._pinned_config_home("nuclei")
             self._exclusion_list()
         except OSError as exc:                                   # NEXT 130 (4): a full disk is a refusal, with an audit line
-            exc = Refused(f"nuclei not run: the pinned tool config cannot be written ({exc})")
+            # the handler raises the refusal it made of the OSError: a rename would raise a new B904 (the quality
+            # ratchet's count cannot rise) and `from exc` would change the chaining, so the base's two lines stay
+            exc = Refused(f"nuclei not run: the pinned tool config cannot be written ({exc})")  # type: ignore[assignment]
             self._audit({"result": "REFUSED", "tool": "nuclei", "args": [], "reason": str(exc)})
             raise exc
-        except Refused as exc:
-            self._audit({"result": "REFUSED", "tool": "nuclei", "args": [], "reason": str(exc)})
+        except Refused as refused:
+            self._audit({"result": "REFUSED", "tool": "nuclei", "args": [], "reason": str(refused)})
             raise
         return round(time.monotonic() - started, 2)
 
@@ -1944,16 +2408,23 @@ class Guard:
         sizes its batch budget and counts from, so the two can never disagree."""
         return tls_parallel_of(self.intensity)
 
-    def env(self, tool: str) -> dict[str, str]:
+    def env(self, tool: str,
+            env_extra: dict[str, str | None] | None = None) -> dict[str, str]:
         """The environment a tool starts with: the engine's own, minus every variable that would let a
-        tool upload results or fetch from outside, or route through a shell proxy (`scrubbed_environ`), plus the tool's own settings."""
+        tool upload results or fetch from outside, or route through a shell proxy (`scrubbed_environ`), plus the tool's own settings.
+        `env_extra` is what this one call adds, or unsets when its value is None — the route a secret
+        takes. Only product-namespace names (`SCAN_[A-Z0-9_]+`) may be added, so an extra can never
+        undo the guard's own environment. No extra rebuilds exactly the environment main built."""
+        bad = env_extra_bad_names(env_extra)
+        if bad:
+            raise Refused(f"{ENV_EXTRA_REFUSAL}: {', '.join(bad)}")
         base = scrubbed_environ()
         if tool in PINNED_CONFIG_TOOLS:
             base = {**base, "XDG_CONFIG_HOME": str(self._pinned_config_home(tool))}
         if tool == "nxc":
             home = self.ctx.run_dir / ".nxc"
             home.mkdir(exist_ok=True)
-            return {**base, "NXC_PATH": str(home)}
+            base = {**base, "NXC_PATH": str(home)}
         if tool == "testssl-mass":
             # Checked against testssl.sh 3.2.5 (the reviewer 20:54, re-read 13 Nov): `--mode parallel` is a
             # mass-testing option (l.24613); MAX_PARALLEL and MAX_WAIT_TEST are read from the
@@ -1961,9 +2432,17 @@ class Guard:
             # over MAX_WAIT_TEST is killed (l.23801-23804); children are started with a plain `&`
             # (l.23759-23762, no setsid), so they share this call's process group and Stop's group
             # kill reaches them. tests/test_tls_parallel.py re-checks this against an installed copy.
-            return {**base, "MAX_PARALLEL": str(self.mass_parallel()),
+            base = {**base, "MAX_PARALLEL": str(self.mass_parallel()),
                     "MAX_WAIT_TEST": str(TESTSSL_MASS_MAX_WAIT)}
-        return base
+        if not env_extra:
+            return base
+        merged = dict(base)
+        for key, value in env_extra.items():
+            if value is None:
+                merged.pop(key, None)
+            else:
+                merged[key] = value
+        return merged
 
     def _pinned_config_home(self, tool: str) -> Path:
         """The engine-owned XDG_CONFIG_HOME of nuclei, httpx and naabu (NEXT 105): `<run>/.tool-config`. Each of them
@@ -2034,23 +2513,45 @@ class Guard:
         return left
 
     def call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None, *,
-             exclusive: bool = False) -> int:
+             exclusive: bool = False,
+             env_extra: dict[str, str | None] | None = None) -> int:
         """Run one vetted tool call to its end and return its exit code. In order: refuse after a
         Stop or past the window; vet; wait for the family's slot and the call's IPs (no longer than
         the window); check Stop and the window again and recompute the seconds left; vet again
         (what a grammar reads may have changed during the wait) and write the ALLOWED line with the
         slot; start the tool. The slot is released however the call ends. `exclusive`: the stage
-        says this call runs alone, so it waits for and holds every slot of its family."""
-        return self._call(tool, args, log_name, timeout, exclusive=exclusive)
+        says this call runs alone, so it waits for and holds every slot of its family.
+        `env_extra`: variables this one call adds (or unsets when None) on top of the scrubbed
+        environment — the route a secret takes. FIRST, before any REFUSED line can record the raw
+        args: a call whose arguments carry any such value is refused and the line keeps a
+        placeholder, so a stage bug cannot put the secret in the audit log or on the command line.
+        An `env_extra` key outside `SCAN_[A-Z0-9_]+` is refused first, by name only."""
+        leaks = secret_leaks(args, env_extra, log_name)
+        redacted = [REDACTED if leak else a for a, leak in zip(args, leaks[:len(args)], strict=True)]
+        bad = env_extra_bad_names(env_extra)
+        if bad:
+            self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
+                         "reason": ENV_EXTRA_REFUSAL, "keys": bad})
+            raise Refused(ENV_EXTRA_REFUSAL)
+        if any(leaks):
+            self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
+                         "reason": SECRET_IN_ARGV})
+            raise Refused(SECRET_IN_ARGV)
+        return self._call(tool, args, log_name, timeout, exclusive=exclusive, env_extra=env_extra)
 
     def _call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None, *,
-              exclusive: bool = False, wall_s: float | None = None) -> int:
+              exclusive: bool = False, wall_s: float | None = None, tier: "TierCall | None" = None,
+              env_extra: dict[str, str | None] | None = None) -> int:
         """`call`, plus the guard's own wall for its own calls (NEXT 343 T5: the final check's ping): `wall_s` seconds
         from now bound the wait for the slot and the tool's timeout, as the window does, and can only shorten either.
-        A wait or a start past it is refused (audited) with _WallReached. No stage reaches this: `call` passes none."""
+        A wait or a start past it is refused (audited) with _WallReached. No stage reaches this: `call` passes none.
+        `tier` (NEXT 343 T7b): the tier nuclei door's own call, vetted by `_tier_vet` (its exact argv, the device, its
+        check) in place of the grammar and #10, before the slot and again after it; only `tiernuclei` passes it (an AST
+        test pins that)."""
         left = self._still_running(tool, args)
         try:
-            final, targets, names = self._vet_args(tool, args, exclusive)
+            final, targets, names = (self._tier_vet(tier, tool) if tier is not None
+                                     else self._vet_args(tool, args, exclusive))
         except Refused as exc:
             self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": str(exc)})
             raise
@@ -2076,7 +2577,7 @@ class Guard:
             raise Stopped("run was stopped") from None
         try:
             left = self._still_running(tool, args)       # the wait may have outlived either
-            final, targets, names = self._vet_again(tool, args, slot, exclusive)
+            final, targets, names = self._vet_again(tool, args, slot, exclusive, tier=tier)
             if wall_at is not None:
                 rest = wall_at - time.monotonic()
                 if rest <= 0:
@@ -2084,18 +2585,21 @@ class Guard:
                     raise _WallReached(WALL_REFUSAL)
                 timeout = rest if timeout is None else min(timeout, rest)
             self._audit_allowed(tool, final, targets, names, slot, exclusive)
-            return self._run(tool, args, [self.tool_paths[tool], *final], log_name, timeout, left)
+            started = {"on_start": tier.started.set} if tier is not None else {}
+            return self._run(tool, args, [self.tool_paths[tool], *final], log_name, timeout, left,
+                             env_extra=env_extra, **started)
         finally:
             self.budget.release(slot)
 
-    def _vet_again(self, tool: str, args: list[str], slot: Slot, exclusive: bool = False
-                   ) -> tuple[list[str], list[str], tuple[str, ...]]:
+    def _vet_again(self, tool: str, args: list[str], slot: Slot, exclusive: bool = False, *,
+                   tier: "TierCall | None" = None) -> tuple[list[str], list[str], tuple[str, ...]]:
         """Vet the call again once its slot is held (spec 6.1: vet, then ALLOWED, then Popen, with
         no wait between them): what a grammar reads besides the args, such as testssl-mass's
         targets file, may have changed during the wait. Refused (audited) for a call that no longer
         vets, or whose addresses are no longer all ones the slot holds."""
         try:
-            final, targets, names = self._vet_args(tool, args, exclusive)
+            final, targets, names = (self._tier_vet(tier, tool) if tier is not None
+                                     else self._vet_args(tool, args, exclusive))
             if not _call_ips(final, targets) <= slot.ips:
                 raise Refused("the call's addresses changed while it waited for its slot")
         except Refused as exc:
@@ -2104,7 +2608,8 @@ class Guard:
         return final, targets, names
 
     def _run(self, tool: str, args: list[str], argv: list[str], log_name: str,
-             timeout: float | None, left: float | None) -> int:
+             timeout: float | None, left: float | None, on_start=None,
+             env_extra: dict[str, str | None] | None = None) -> int:
         try:
             log = self.log_path(log_name)
         except Refused as exc:
@@ -2129,20 +2634,25 @@ class Guard:
             proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL if out is not None else handle,
                                     stderr=handle if out is not None else subprocess.STDOUT,
                                     stdin=subprocess.DEVNULL, start_new_session=True,
-                                    env=self.env(tool))
+                                    env=self.env(tool, env_extra))
             # the pid is also the process group (start_new_session=True): the console reads
             # tool-pgids to kill what this engine left behind, so every started tool is recorded
-            # and no line is ever removed.
-            with open(self.ctx.run_dir / "tool-pgids", "a") as pgids:
-                pgids.write(f"{proc.pid}\n")
+            # and no line is ever removed. r1 MINOR-1: the process is recorded for Stop and the door's deep step
+            # starts before that write: a pid file that cannot be written must not erase a step that ran.
+            # r2 MUST-1: the write sits inside the wait's try, so a write (or the raced kill) that raises still
+            # ends in the kill below: a started process is the guard's until it ends, never left probing alone.
             with self._lock:
                 self._procs.add(proc)
                 raced = self.stopped
-            if raced:
-                _kill_group(proc)
             pending: BaseException | None = None    # final MIN-2: this call's own error, never an outer handler's
             try:
                 try:
+                    if on_start is not None:        # NEXT 343 T7b: the tier door's deep step has started
+                        on_start()                  # r2 N2-3: inside the try, so even a raise ends in the kill
+                    with open(self.ctx.run_dir / "tool-pgids", "a") as pgids:
+                        pgids.write(f"{proc.pid}\n")
+                    if raced:
+                        _kill_group(proc)
                     rc = proc.wait(timeout=wait_for)
                 except subprocess.TimeoutExpired:
                     _kill_group(proc)
@@ -2153,6 +2663,8 @@ class Guard:
                     raise
             except BaseException as exc:
                 pending = exc
+                if proc.poll() is None:             # r2 MUST-1: an error never leaves the call's process running
+                    _kill_group(proc)
                 raise
             finally:
                 with self._lock:
@@ -2183,7 +2695,7 @@ class Guard:
         try:
             with self._scrub_lock:
                 scrub_raw_output(path)
-        except Exception as exc:             # final nit 2: any failure is audited, not only an OSError
+        except Exception as exc:  # broad: any scrub failure is audited, not only an OSError (final nit 2); alone it is the call's error
             with self._lock:
                 self._scrub_failed[path] = tool
             self._audit({"result": "SCRUB-FAILED", "tool": tool, "args": [str(path)],
@@ -2227,6 +2739,7 @@ class Guard:
                      skip=running, failed=unreadable)
 
     def stop(self) -> None:
+        """Stop the run: mark it stopped, cancel queued calls, close in-flight sockets and kill every running process group."""
         with self._lock:
             self.stopped = True
             procs = list(self._procs)
@@ -2318,11 +2831,38 @@ class FinalRecord:
     ping: str
 
 
+@dataclass(frozen=True)
+class TierCall:
+    """NEXT 343 T7b: one tier nuclei call as the door built it; `_tier_vet` checks every field again after the slot."""
+    ip: str
+    port: int
+    scheme: str
+    ips: tuple
+    check_at: float
+    basis: tuple
+    argv: tuple
+    entries: tuple
+    dest: Path
+    out: Path
+    started: threading.Event = field(default_factory=threading.Event, compare=False, repr=False)
+
+
+def _tier_names(paths) -> tuple:
+    """D.3's shape (the stage's list is not trusted): a list or tuple of 1-10 exact strs, none repeated."""
+    if type(paths) not in (list, tuple) or not 1 <= len(paths) <= TIER_MAX_TEMPLATES \
+            or any(type(p) is not str for p in paths):
+        raise Refused(f"tier template paths: a list of 1 to {TIER_MAX_TEMPLATES} exact strings")
+    if len(set(paths)) != len(paths):
+        raise Refused("tier template paths: a path is repeated")
+    return tuple(paths)
+
+
 def _is_seconds(value) -> bool:
     return type(value) in (int, float) and value == value and 0 <= value < float("inf")
 
 
 def _baseline_ok(base) -> bool:
+    """True only for a well-formed health baseline: a known read kind, a bool https flag valid for that kind, and a finite seconds value."""
     return (type(base) is HealthBaseline and type(base.kind) is str and base.kind in tiers.READ_KINDS
             and type(base.https) is bool and (not base.https or base.kind == tiers.HTTP) and _is_seconds(base.seconds))
 
@@ -2355,11 +2895,12 @@ def _deeper(new, old) -> bool:
     """Whether tier `new` is deeper than `old` (a promotion); False when either cannot be read (caution first)."""
     try:
         return tiers.caution(new) < tiers.caution(old)
-    except Exception:
+    except Exception:  # broad: an unreadable tier comparison is not a promotion: caution first
         return False
 
 
 def _light_device_ok(device) -> bool:
+    """True only for a well-formed light-plan device: IPv4 literal addresses, a tuple of reads, and valid never/ssh-named port sets."""
     return (type(device) is LightDevice and type(device.ips) is tuple and bool(device.ips)
             and all(lightwire.ipv4_literal(x) for x in device.ips) and type(device.reads) is tuple
             and type(device.never) is frozenset and type(device.ssh_named) is frozenset
@@ -2370,7 +2911,7 @@ def _arg(value) -> str:
     """An argument as an audit line shows it, whatever it is."""
     try:
         return str(value)[:100]
-    except Exception:
+    except Exception:  # broad: audit-arg rendering must never raise on any value
         return f"<{type(value).__name__}>"
 
 
@@ -2385,7 +2926,7 @@ class HvDevice:
 def _shut(sock) -> None:
     try:
         sock.shutdown(2)                             # socket.SHUT_RDWR; the guard imports no socket module
-    except Exception:
+    except Exception:  # broad: a socket shutdown can fail (peer gone, socket already closed); never raise out of a Stop
         pass
 
 
@@ -2480,7 +3021,7 @@ def sweep_listed(run_dir: Path, scrub, *, skip=frozenset(), failed) -> None:
     for rel in dict.fromkeys(l for l in listed if l.strip()):
         try:
             path = (root / rel).resolve()
-        except Exception as exc:
+        except Exception as exc:  # broad: an unresolvable listed path is reported to failed() and the walk goes on
             failed(rel, exc)
             continue
         if not path.is_relative_to(root) or path == root or path in skip:

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from node_timeout import NODE_TIMEOUT
 import test_ui_settings_static as sts
 
 FRAME = Path(__file__).resolve().parents[1] / "app" / "static" / "ui" / "frame.js"
@@ -83,7 +84,7 @@ CASES = {
     "the mark is gone after a follow": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click", ask(), "click", ran("r2"), ask("q12"), ran("r7")]},
     # SCAN-REPEAT r2 (review S1): the top button sends nothing, so its click marks no call; a held proposal it is clicked over, then
     # a run that another tab confirms, never moves this tab
-    "the top button sets no mark": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click-top", ask(), ran("r2")]},
+    "the top button sets no mark": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click-top", STARTING, ran("r2")]},   # a read that saw the call start: a mark would follow r2
     "the top button over a held proposal": {"boot": OLD, "marks": [], "steps": [ask(), "click-top", ask(), STARTING, running("r2", True), ran("r2")]},
     "a disabled button sets no mark": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click-off", ask(), ran("r2")]},
     "a garbled mark is no mark": {"boot": OLD, "marks": [], "store": {"scan-call-from-this-tab": "[1]"}, "steps": [ran("r1"), ask(), ran("r2")]},
@@ -121,7 +122,7 @@ def test_a_page_follows_a_new_run_only_in_the_tab_whose_click_started_it():
     if sts.NODE is None:
         pytest.fail(f"a node was found but does not run:\n{sts.NODE_BROKEN}")
     path, env = sts.NODE
-    r = subprocess.run([path, "-e", HARNESS, "--", _src(), json.dumps(CASES)], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, "-e", HARNESS, "--", _src(), json.dumps(CASES)], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     r2 = ["/ui?site=net-a&run=r2#/scan"]

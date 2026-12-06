@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from scanengine import intensity
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 REPO = Path(__file__).resolve().parents[1]
@@ -168,7 +169,7 @@ def test_d24a_speed_words_read_the_engine_line_and_fall_back_on_anything_else():
     ]
     script = _speed_src() + "\nconst ins = JSON.parse(process.argv[1]);\nprocess.stdout.write(JSON.stringify(ins.map(speedWords)));\n"
     path, env = NODE
-    r = subprocess.run([path, "-e", script, json.dumps([scale, today] + bad)], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, "-e", script, json.dumps([scale, today] + bad)], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
     # exact words, every number taken from the engine's own preset (review N2: no substring match); a "check" is one tool call

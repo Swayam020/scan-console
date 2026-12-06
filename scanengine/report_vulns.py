@@ -21,9 +21,12 @@ its tier alone. `ruled_out_recorded` is what separates the run that wrote vulns.
 key from the older one that wrote no such key: not recorded, which is not none ruled out. A
 ruled-out group states every release and package version that decided one of its CVEs (`fixed`, one
 entry per pair, each with the ids that version decided), never one version for the group; and
-`appendix_ruled` is the same groups walked over every host the lookup decided anything about,
-uncapped, so the appendix can say what the capped host table left out.
+`appendix_ruled` in this context is the same groups walked over every host the lookup decided
+anything about, capped at APPENDIX_CAP like the other appendix lists. The uncapped copy of those
+tables, and of the per-host view, lives in the `annex` block so the technical annex can list every
+row the main pages leave out (NEXT 469).
 """
+from scanengine import devname
 from scanengine.scope import ip_key
 from scanengine.text import plural
 from scanengine.vulnkb.model import (BANNER_ONLY, DISPUTED, NOFIX, NOT_SERVER, POSSIBLE_STATUSES,
@@ -36,9 +39,69 @@ TABLE_CAP = 25
 # the CVEs-by-host view's rows per host (ONE-LIST #11): the highest first, the rest counted and pointed at the CSV export
 HOST_ROW_CAP = 10
 APPENDIX_CAP = 200
+# The three caps above apply to the main pages, the console, the feed and the export. The annex
+# ignores them and prints the uncapped `annex` copy (NEXT 469).
 SEVERITY_BANDS = ("critical", "high", "medium", "low", "unknown")
 NOTICES = (NVD_NOTICE_TOU, "EPSS data: FIRST.org",
            "Known-exploited flags: CISA Known Exploited Vulnerabilities catalog.")
+
+
+def _text(value) -> str:
+    """String(value || '') as the console's helpers read a port field (a falsy value reads empty)."""
+    if value is True:
+        return "true"
+    return str(value or "")
+
+
+def product_name(port) -> str:
+    """model.js productName: the port's product without the version, else its service name."""
+    if not isinstance(port, dict):
+        return ""
+    prod, ver = _text(port.get("product")).strip(), _text(port.get("version")).strip()
+    at = prod.find(ver) if ver else -1
+    name = prod[:at].strip() if at > 0 else prod
+    return name or _text(port.get("service")).strip()
+
+
+def short_product(port, service: bool = True) -> str:
+    """NEXT 506: model.js shortProduct: product + first version word, once ("OpenSSH 9.6p1").
+    `service=False` is NEXT 397's rule for a plan title: a port with no product reads by its
+    number, never nmap's guess from the port number. The package/build string stays in the annex."""
+    if not isinstance(port, dict):
+        return ""
+    prod, ver = _text(port.get("product")).strip(), _text(port.get("version")).strip()
+    at = prod.find(ver) if ver else -1
+    name = (prod[:at].strip() if at > 0 else prod) or (_text(port.get("service")).strip() if service else "")
+    first = ver.split()[0] if ver.split() else ""
+    if not name:
+        return first
+    return name if not first or first.lower() in name.lower() else f"{name} {first}"
+
+
+def product_text(port) -> str:
+    """catalog.js productText (NEXT 506 r1): a service's product as the page prints it, underscores read
+    as spaces ("OpenSSH for_Windows_9.5 protocol 2.0" -> "OpenSSH for Windows 9.5 protocol 2.0"), the
+    version added only when the product does not already hold it. Used as the plan's fallback title
+    when two raw package strings share one short form: the full package string tells them apart."""
+    if not isinstance(port, dict):
+        return ""
+    def tidy(value) -> str:
+        return " ".join(_text(value).replace("_", " ").split())
+    prod, ver = tidy(port.get("product")), tidy(port.get("version"))
+    if not prod:
+        return ver
+    return prod if not ver or ver.lower() in prod.lower() else f"{prod} {ver}"
+
+
+def _top_product_short(rows, product: str, short_of) -> str:
+    """NEXT 506 r1 (review 4e50552f MF1): the top-product card's headline for a by_product group.
+    The grouping key is the bare product, so a version is shown only when every row's short form is the
+    same one ("nginx" on two devices both 1.18.0); a group of 1.18.0 and 1.24.0 reads the bare product,
+    never one device's version. `short_of` is prod_short, so a header-disclosed row keeps its own name."""
+    shorts = {short_of(r) for r in rows}
+    if len(shorts) == 1:
+        return next(iter(shorts))
+    return product
 
 
 def addr_key(ip) -> tuple:
@@ -223,9 +286,14 @@ def _capped(rows: list, cap: int) -> dict:
     return {"rows": rows[:cap], "more": max(0, len(rows) - cap)}
 
 
+def _full(rows: list) -> dict:
+    """The annex's copy of a table: the same `{rows, more}` shape as `_capped`, with every row and
+    `more` 0 so a later reader cannot mistake this for a short list."""
+    return {"rows": list(rows), "more": 0}
+
+
 def _device_name(device: dict) -> str:
-    n = device.get("names") or {}
-    return n.get("netbios") or n.get("rdp") or (n.get("tls") or [""])[0] or device["id"]
+    return devname.best_name(device) or device["id"]
 
 
 def _stage_counts(stage) -> dict:
@@ -258,6 +326,7 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
                          else "vulns.json is missing or unreadable"),
                 "kb_as_of": None, "notices": list(NOTICES)}
     by_id = {d["id"]: d for d in devices if isinstance(d, dict) and "id" in d}
+    ports = {(d["id"], p.get("port")): p for d in by_id.values() for p in d.get("ports") or []}
     product = {(d["id"], p.get("port")): p.get("product") or p.get("service") or "unknown"
                for d in by_id.values() for p in d.get("ports") or []}
     unverified = [r for r in rows if tier(r) == "possible"]    # Appendix H: every set-apart row
@@ -282,6 +351,14 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
                 and r["disclosed_as"]:
             return r["disclosed_as"]
         return product.get((r.get("device"), r.get("port")), "unknown")
+
+    def prod_short(r):
+        """NEXT 506: the same product for a headline, product + first version word once.
+        A header-disclosed row already names the product its response showed."""
+        if r.get("disclosed_in") == "http-header" and isinstance(r.get("disclosed_as"), str) \
+                and r["disclosed_as"]:
+            return r["disclosed_as"]
+        return short_product(ports.get((r.get("device"), r.get("port")))) or "unknown"
 
     # by device (one row per device and port)
     groups: dict[tuple, list[dict]] = {}
@@ -317,6 +394,9 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
     for r in shown:
         cves.setdefault(r.get("cve"), []).append(r)
     by_cve = [{"cve": c, "products": sorted({prod(r) for r in rs}),
+               # NEXT 506: the same product for a headline, product + first version word once; the
+               # full package string stays in products, which the annex prints
+               "products_short": sorted({prod_short(r) for r in rs}),
                "cvss": _max(r.get("cvss") for r in rs),
                "cvss_label": cvss_label(_max(r.get("cvss") for r in rs)), "epss": _max(r.get("epss") for r in rs),
                "kev": any(r.get("kev") for r in rs), "devices": len({r.get("device") for r in rs}),
@@ -335,7 +415,12 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             "cvss_sum": round(sum(_score(r.get("cvss")) for r in worst[1]), 1),
             "count": len(worst[1])},
         "top_product": None if not by_product else {
-            k: by_product[0][k] for k in ("product", "devices", "cves")},
+            **{k: by_product[0][k] for k in ("product", "devices", "cves")},
+            # NEXT 506 (review 4e50552f MF1): the card is a headline, but by_product groups the bare
+            # product: name a version only when every row of the group has the same short form, else
+            # the bare product the card showed before (the annex keeps the full package string)
+            "product": _top_product_short(prods[by_product[0]["product"]],
+                                               by_product[0]["product"], prod_short)},
         "worst_cve": None if not by_cve else {
             **{k: by_cve[0][k] for k in ("cve", "cvss", "epss", "kev", "confidence")},
             "cvss_text": cvss_text(by_cve[0]["cvss"])}}
@@ -343,11 +428,11 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
         return (str(r.get("device")), r.get("port") or 0, str(r.get("cve")))
 
     def listed(rs):
-        return _capped([{"id": r.get("device"), "name": name(r.get("device")),
-                         "port": r.get("port"), "product": prod(r), "cve": r.get("cve"),
-                         "cvss": r.get("cvss"), "cvss_label": cvss_label(r.get("cvss")),
-                         "kev": bool(r.get("kev")), "confidence": label(r)}
-                        for r in sorted(rs, key=place)], APPENDIX_CAP)
+        return [{"id": r.get("device"), "name": name(r.get("device")),
+                 "port": r.get("port"), "product": prod(r), "cve": r.get("cve"),
+                 "cvss": r.get("cvss"), "cvss_label": cvss_label(r.get("cvss")),
+                 "kev": bool(r.get("kev")), "confidence": label(r)}
+                for r in sorted(rs, key=place)]
 
     def unverified_groups(rs):
         """Appendix H's rows: one per device, port, product and reason (`reason_of`), so a
@@ -372,7 +457,7 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
                    "cves": [str(r.get("cve")) for r in by_score]}
             ordered.append((order, row))
         ordered.sort(key=lambda kv: kv[0])
-        return _capped([row for _, row in ordered], APPENDIX_CAP)
+        return [row for _, row in ordered]
 
     def service_rows(rs):
         """One service's confirmed and likely rows: a KEV outranks any tier and any CVSS, then the
@@ -458,14 +543,14 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
                                  "ruled_out": ruled_group(ruled) if ruled else None})
             # a KEV the distro ruled out gives this host no badge: that row is the negative the
             # distro decided, and no KEV count here is a claim that the host is exposed
-            more = cap_rows(services)
             # counts read the host's whole checked set, as the tier tiles do; the KEV badge counts
-            # its confirmed and likely rows only, as the headline does
+            # its confirmed and likely rows only, as the headline does. HOST_ROW_CAP is applied
+            # later on a copy for the main pages; this list keeps every service row for the annex.
             alls = every_row[dev]
             kev = sum(1 for r in alls if r.get("kev") and tier(r) in ("confirmed", "likely"))
             out.append({"id": dev, "name": name(dev), "kev": kev,
                         "counts": {t: sum(1 for r in alls if tier(r) == t) for t in TIERS},
-                        "services": services, "more": more})
+                        "services": services, "more": 0})
         out.sort(key=lambda h: (-h["kev"], -h["counts"]["confirmed"], -h["counts"]["likely"],
                                 -h["counts"]["possible"], addr_key(h["id"])))
         return out
@@ -474,11 +559,25 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
         """Appendix I's rows: one per host and service with a group the distro rules
         out, walked off the uncapped `hosts_rows()` in that list's own order — the hosts with
         nothing but decided negatives are exactly the ones the capped table sorts away."""
-        return _capped([{"id": h["id"], "name": h["name"], "port": s["port"],
-                         "product": s["product"], "ruled_out": s["ruled_out"]}
-                        for h in hosts for s in h["services"] if s["ruled_out"]], APPENDIX_CAP)
+        return [{"id": h["id"], "name": h["name"], "port": s["port"],
+                 "product": s["product"], "ruled_out": s["ruled_out"]}
+                for h in hosts for s in h["services"] if s["ruled_out"]]
 
-    hosts = hosts_rows()
+    def hosts_for_main(full):
+        """A copy of the per-host view with HOST_ROW_CAP applied, so the annex can keep every
+        service row while the main pages and the console still see the short list."""
+        out = []
+        for h in full:
+            services = [{**s, "rows": list(s["rows"])} for s in h["services"]]
+            more = cap_rows(services)
+            out.append({**h, "services": services, "more": more})
+        return out
+
+    hosts_full = hosts_rows()
+    hosts_main = hosts_for_main(hosts_full)
+    nofix_all = listed(nofix)
+    unverified_all = unverified_groups(unverified)
+    ruled_all = appendix_ruled(hosts_full)
 
     return {"status": status, "note": stage.reason if stage is not None else None,
             "total": len(rows), "shown": totals["matches"], "totals": totals,
@@ -503,12 +602,26 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             # reads it: confirmed = matches - likely, both None ("—") when likely is out of range, which the engine never writes
             "tiles": _tiles(totals),
             "ruled_out_recorded": ruled_out is not None,
-            # the per-host view, capped like every other table, and the same groups Appendix I lists
-            # in full: a reader of the capped table is sent to the appendix, not left short of it
-            "hosts": _capped(hosts, TABLE_CAP), "appendix_ruled": appendix_ruled(hosts),
+            # the per-host view, capped like every other table for the main pages, the console,
+            # the feed and the export. The annex key is the same tables with every row (NEXT 469).
+            "hosts": _capped(hosts_main, TABLE_CAP),
+            # The capped appendix_* keys are kept for the fallback annex path (a context with no
+            # `annex` copy, including older or failed results) and for tests; render_annex with an
+            # annex block does not read them.
+            "appendix_ruled": _capped(ruled_all, APPENDIX_CAP),
             "by_device": _capped(by_device, TABLE_CAP), "by_product": _capped(by_product, TABLE_CAP),
             "by_cve": _capped(by_cve, TABLE_CAP),
-            "appendix_nofix": listed(nofix), "appendix_unverified": unverified_groups(unverified),
+            "appendix_nofix": _capped(nofix_all, APPENDIX_CAP),
+            "appendix_unverified": _capped(unverified_all, APPENDIX_CAP),
+            "annex": {
+                "hosts": _full(hosts_full),
+                "by_device": _full(by_device),
+                "by_product": _full(by_product),
+                "by_cve": _full(by_cve),
+                "appendix_nofix": _full(nofix_all),
+                "appendix_unverified": _full(unverified_all),
+                "appendix_ruled": _full(ruled_all),
+            },
             "notices": list(NOTICES)}
 
 
@@ -541,7 +654,10 @@ def summary_point(v: dict | None) -> str | None:
     if not v or v.get("status") != "done" or "shown" not in v:
         return None
     # NEXT 379: a positive count is shown even then (only a broken KB has both: KEV rows and no dated list)
-    kev = KEV_NOT_CHECKED_LINE if v.get("kev_unlisted") and not v.get("kev") else f"{v['kev']} known-exploited"
+    # NEXT 499: this point counts confirmed/likely CVE rows (the same CVE on two devices is 2), not the cover's
+    # per-CVE-per-device figure, so the noun says "match": "N known-exploited matches" is not the cover's figure
+    kev = (KEV_NOT_CHECKED_LINE if v.get("kev_unlisted") and not v.get("kev")
+           else f"{plural(v['kev'], 'known-exploited match', 'known-exploited matches')}")
     text = f"{plural(v['shown'], 'CVE')} matched on {plural(v['devices'], 'device')} ({kev})"
     lead = _tier_lead(v)
     if lead:

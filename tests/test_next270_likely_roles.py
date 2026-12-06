@@ -39,7 +39,8 @@ CASES = [
     # (ports, vendor, macs) -> rule id; several makers and shapes (UNKNOWN-ENV-30N)
     ((62078,), "Apple, Inc.", None, "apple-mobile"),
     ((49152, 62078), PRIVATE, ("a6:11:22:33:44:55",), "apple-mobile"),
-    ((5000, 7000), PRIVATE, ("2a:11:22:33:44:55",), "apple-airplay"),
+    # NEXT 535: 5000+7000 on a private MAC (no Apple evidence) gets the neutral AirPlay-receiver label
+    ((5000, 7000), PRIVATE, ("2a:11:22:33:44:55",), "airplay-receiver-ports"),
     ((8008, 8009), "Google, Inc.", None, "google-cast"),
     ((135, 2179, 5800, 5900), "Intel Corporate", None, "hyperv-host"),
     ((135, 139), "Dell Inc.", None, "windows-rpc"),
@@ -243,7 +244,10 @@ def test_labels_only_every_other_byte_the_analyse_writes_is_the_same(tmp_path):
         out[with_table]["rule-stats.json"].pop("generated")                # a clock stamp, not a decision
     after = copy.deepcopy(out[True])
     labelled = {d["id"]: d.pop("role_likely")["rule"] for d in after["inventory.json"] if "role_likely" in d}
-    assert labelled == {"192.0.2.61": "hyperv-host", "192.0.2.62": "personal-private-mac", "192.0.2.63": "pc-nic",
+    # NEXT 494 (a): .61 is now a firm windows role (135 + 2179), so it carries no likely label (the Hyper-V guess is
+    # replaced by the real role); .64 (62078 + 7000) is not the iOS shape and keeps its likely label. NEXT 494 r1:
+    # AirPlay is likely-only now, so .61's windows role is still the only change to this table's output.
+    assert labelled == {"192.0.2.62": "personal-private-mac", "192.0.2.63": "pc-nic",
                         "192.0.2.64": "apple-mobile", "192.0.2.65": "network-gear"}
     assert after == out[False]                                    # roles, fragile flags, findings, counts: byte for byte
     assert [d["fragile"] for d in out[True]["inventory.json"]] == [d["fragile"] for d in out[False]["inventory.json"]]

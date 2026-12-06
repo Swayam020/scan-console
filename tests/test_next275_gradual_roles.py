@@ -366,7 +366,11 @@ def test_red15_the_python_class_words_are_feed_js_ones():
     for role, os_, want in [("linux", "", "Server"), ("windows", "Windows 11 Pro", "Endpoint"),
                             ("windows", "Windows Server 2022", "Server"), ("printer", "", "Printer or camera"),
                             ("camera", "", "Printer or camera"), ("switch", "", "Network device"),
-                            ("domain-controller", "", "Server"), ("windows", "Windows 10 / Server 2019 Build 19041", "Endpoint"),
+                            ("domain-controller", "", "Server"),
+                            # NEXT 497: 19041 is a real Windows 10 build with no Server name: a client, not a shared build;
+                            # the shared-build word is the neutral "Windows" (a real asset class), pinned below
+                            ("windows", "Windows 10 Pro 19041", "Endpoint"),
+                            ("windows", "Windows 10 / Server 2019 Build 17763", "Windows"),
                             ("kiosk", "", None)]:
         assert likely_roles.hint_class_word(role, os_) == want, role
         assert want is None or f"one: '{want}'" in js
@@ -587,7 +591,8 @@ def test_red7_one_event_per_change_stamped_with_the_stage_end_and_no_withdrawal(
     assert "192.0.2.26" not in per
 
 
-@pytest.mark.parametrize("smb_os, word", [("Windows Server 2019 Standard 17763", "Server"), ("Windows 10 Pro 19045", "Endpoint")])
+@pytest.mark.parametrize("smb_os, word", [("Windows Server 2019 Standard 17763", "Server"), ("Windows 10 Pro 19045", "Endpoint"),
+                                           ("Windows 10 / Server 2019 Build 17763", "Windows")])   # NEXT 497: shared build
 def test_red7_pen_a_the_windows_word_after_smb(tmp_path, smb_os, word):
     hosts = {"192.0.2.25": ("00:1b:21:00:00:25", [445], None, {"name": "H25", "os": smb_os, "dc": False})}
     assert labels(snap(tmp_path, plant(tmp_path, upto("smb"), hosts=hosts))) == {"192.0.2.25": ("pc-nic", "PC, laptop or server")}
@@ -650,13 +655,17 @@ def test_red9_pin_a_run_that_is_not_live_has_no_hint_events(tmp_path, kind):
 # the analyst snapshot of each ui_fixture kind at the base (feat/ui-tonight 81f8b675, computed under this suite's conftest and the
 # oui fixture: the vuln catalog the suite uses differs from the VM's), the tmp root written "<root>" and a role
 # patch's `role_likely: None` (RED 8: the record now always carries it) taken out: byte-identical otherwise (review 2365e647 SHOULD-3)
+# NEXT 496: the role patch's new `unknown_why` (the fixed reason) is dropped here too, so this pin keeps testing the rest;
+# NEXT 466(a): recomputed on 3 Dec with the snapshot meta's new counts_not_shown (the pipeline view's hidden counts); nothing else moved.
+# NEXT 513: recomputed on 4 Dec with the two new hidden vulns time-split keys; nothing else moved.
+# NEXT 514 (merge step m1): recomputed on the merged tree with the four hidden scanner-load keys; nothing else moved.
 BASE_SHA_9 = {
-    "full": "0bbdd26ab61a5f3a366556baa4867d78026abae936fa9d4ff52ff29524c7eb52",
-    "stopped": "fecfcb5ff9c4a94e5a8ae76afa4ac4a549d71c925edae80ba4a122d87b8043c8",
-    "partial": "246382f4a856fe526b9e49b32e2ff5c63a7a1b75542be2b48931cd3f3dc3b212",
-    "imported": "5068206fe5fe7ea4ffc250be7bb773070d37465b8eafc5dd84933f9bc2ba57b5",
-    "interrupted": "b84511dc93967b8bd14823e4e72f56ee85c86f7d20d4ab6284424a81a09980ef",
-    "failed": "6a5999b0028c383e6a923d10e1dd1cf38f597a4f8ae5ae070651f949663e4429",
+    "full": "78b582d9bbc82dd47a55d9c4cd60a528a64e5dc3d5eb36d65060064154f8b988",
+    "stopped": "d65e36400cfcf05a10a71fdeb5835a6e738ea82ca0c6914e2657be4d8dd90622",
+    "partial": "920c25c62040692f9713728eab421d4e1972a6589c4d43244534a5b649c1d7d3",
+    "imported": "387fd0dfbd5a9658770c6f6ca2bd9736bda272484027e749b66046aec09ae814",
+    "interrupted": "273d0af74f3682045a3a4fb7b81a01a1728505ef781cdf5e49f422b3a9085b56",
+    "failed": "828df7967d296d8c172e5a278915ca046e3c2409e023bc00b12aa17ada84bcee",
 }
 
 
@@ -668,6 +677,12 @@ def _base_sha(s, root):
             for k in ("role_likely", "gateway", "brand"):
                 if k in e["patch"] and e["patch"][k] is None:
                     del e["patch"][k]
+            # NEXT 496: drop the fixed unknown reason, so the pin stays a pin of everything else
+            if "unknown_why" in e["patch"]:
+                del e["patch"]["unknown_why"]
+    for e in s["events"]:
+        if e.get("type") == "device":
+            e["record"].pop("unknown_why", None)          # the device record's copy too
     return hashlib.sha256(json.dumps(s, sort_keys=True).encode()).hexdigest()
 
 
@@ -689,8 +704,8 @@ def test_red10_lan_gets_no_hint_event_and_its_output_is_as_without_hints(tmp_pat
 
 def test_red10_pin_the_lan_lists():
     assert feedview.LAN_UPDATE_WHAT == ("ports", "services", "smb", "web", "tls", "ssh", "agent", "role")
-    assert feedview.LAN_PATCH == ("role", "role_provisional", "ports", "names", "smb", "smb_signing", "http", "web", "tls_issues",
-                                  "ssh", "wazuh", "wazuh_checked")
+    assert feedview.LAN_PATCH == ("role", "role_provisional", "unknown_why", "ports", "names", "smb", "smb_signing", "http", "web",
+                                  "tls_issues", "ssh", "wazuh", "wazuh_checked")
     assert feedview.LAN_EVENTS["update"] == ("t", "type", "id", "what", "port", "patch")
 
 
@@ -916,12 +931,15 @@ def _varied(n=512, seed=275):
 def test_red12_varied_devices_the_feeds_pass_has_a_measured_cap(monkeypatch):
     """The feed's pass over 512 varied devices, every tier stage done (review 4dd79ada SHOULD-1, pen ruling (b) 30 Nov).
     Measured on the VM, 30 Nov: ~101 ms thread CPU quiet (load ~2), ~290 ms under the suite's xdist; 8899 rule matches
-    (2899 likely-table, 6000 rules.yml roles). Time on a shared VM is not steady (a fixed reference loop read 46-127 ms
-    quiet), so the cap is on the work: at most 10000 matches (~1.12x measured), plus a loose 0.5 s CPU guard. The count catches
-    an algorithmic loss (the unchanged-stage skip, a re-scan per stage), not constant factors: r1 without the hit reuse made 9292
-    matches; the vendor patterns compiled once only show in time, which the CPU guard bounds loosely. The pass runs
-    only when a stage finishes or a done stage's data changes (r3: the memo compares stripped views), never for a stage still
-    streaming its findings (test_r3_findings_of_a_stage_not_done_yet_do_not_rerun_the_pass)."""
+    (2899 likely-table, 6000 rules.yml roles). NEXT 494 r1 + r2 added likely rules (r1 reached 9983, r2's neutral AirTunes-header
+    label adds about 159): the same seeded pass now makes 10142 matches (3042 likely-table) - at most one more per
+    likely-table evaluation per new rule, never an extra pass. Time on a shared VM is not steady (a fixed reference loop read 46-127 ms
+    quiet), so the cap is on the work: at most 11360 matches (~1.12x the new measured value, the same headroom as 10000
+    over 8899), plus a loose 0.5 s CPU guard. The count catches an algorithmic loss (the unchanged-stage skip, a re-scan
+    per stage), not constant factors: r1 without the hit reuse made 9292 matches; the vendor patterns compiled once only
+    show in time, which the CPU guard bounds loosely. The pass runs only when a stage finishes or a done stage's data
+    changes (r3: the memo compares stripped views), never for a stage still streaming its findings
+    (test_r3_findings_of_a_stage_not_done_yet_do_not_rerun_the_pass)."""
     devs = _varied()
     table, roles = tables()
     n = [0]
@@ -929,7 +947,7 @@ def test_red12_varied_devices_the_feeds_pass_has_a_measured_cap(monkeypatch):
     monkeypatch.setattr(likely_roles, "matches", lambda *a: n.__setitem__(0, n[0] + 1) or lm(*a))
     monkeypatch.setattr(rules, "matches", lambda *a, **k: n.__setitem__(0, n[0] + 1) or rm(*a, **k))
     likely_roles.timeline(devs, ready=STD[:-2], fragile_judged=True, rules=table, role_rules=roles)
-    assert n[0] <= 10000, n[0]
+    assert n[0] <= 11360, n[0]
     monkeypatch.setattr(likely_roles, "matches", lm)
     monkeypatch.setattr(rules, "matches", rm)
     best = min(_timed(devs, table, roles) for _ in range(5))

@@ -68,8 +68,16 @@ export function mount(host, feed, ctx) {
         <aside class="ch-side"><h2>Before and after</h2>${first ? pair('No earlier scan', '', 'This scan', nowDay, nDev, `This scan: ${ui.fmt(nDev)}`) : pair('Earlier', `${plural(earlier.length, 'scan', 'scans')}, not used`, 'This scan', nowDay, nDev, `This scan: ${ui.fmt(nDev)}`)}${alertPanel}</aside></div>`;
     } else {
       const nw = d.new || [], gone = d.gone || [], chg = d.changes || [];
-      const opened = chg.reduce((n, c) => n + (c.opened || []).length, 0), gonePorts = chg.reduce((n, c) => n + (c.closed || []).length, 0);
-      const openDevs = chg.filter((c) => (c.opened || []).length).length, shutDevs = chg.filter((c) => (c.closed || []).length).length;
+      const opened = chg.reduce((n, c) => n + (c.opened || []).length, 0), gonePorts = chg.reduce((n, c) => n + (c.closed || []).length, 0), filteredPorts = chg.reduce((n, c) => n + (c.filtered || []).length, 0);
+      const openDevs = chg.filter((c) => (c.opened || []).length).length, shutDevs = chg.filter((c) => (c.closed || []).length).length, filteredDevs = chg.filter((c) => (c.filtered || []).length).length;
+      // MF1: the LAN copy carries no filtered key (it is folded into closed). Only say the
+      // filtered phrase and show its tile when there is one, never a false zero.
+      // NIT 1: the noun and the verb agree for one port ("1 port no longer answers (filtered)").
+      const filteredNote = filteredPorts > 0 ? ` · ${filteredPorts} ${filteredPorts === 1 ? 'port' : 'ports'} no longer ${filteredPorts === 1 ? 'answers' : 'answer'} (filtered) on ${plural(filteredDevs, 'device', 'devices')}` : '';
+      const filteredTile = filteredPorts > 0 ? `<div><b>${filteredPorts}</b><span>${filteredPorts === 1 ? 'port' : 'ports'} no longer ${filteredPorts === 1 ? 'answers' : 'answer'} (filtered) · on ${plural(filteredDevs, 'device', 'devices')}</span></div>` : '';
+      // MINOR 2: the same hedge the report carries. A filtered port was open before and gave no
+      // reply now; a filter or lost replies can hide an open port, so it is not called closed.
+      const filteredCaveat = filteredPorts > 0 ? '<p class="quiet small">A port that no longer answers (filtered) was not seen open in this scan; a filter or lost replies can hide an open port.</p>' : '';
       const now = lan.length, before = Math.max(0, now - nw.length + gone.length), kept = Math.max(0, now - nw.length), max = Math.max(now, before, 1);
       const w = (n) => `${(n / max) * 100}%`;
       const prev = stamp(d.previous), prevDay = dayOf(d.previous), prevShort = shortDay(d.previous);
@@ -83,22 +91,26 @@ export function mount(host, feed, ctx) {
       const skipLine = skipped.length ? ` ${skipped.map((r) => `The ${endOf(r)}${shortDay(r.id)} scan`).join(', ')} ${skipped.length === 1 ? 'is' : 'are'} not used as the baseline.` : '';
       // the headline: the comparison's own counts, the first phrase highlighted
       const parts = [[nw.length, (n) => `${numWord(n)} new ${n === 1 ? 'device' : 'devices'}`], [opened, (n) => `${numWord(n).toLowerCase()} ${n === 1 ? 'port' : 'ports'} newly seen open`],
-        [gone.length, (n) => `${numWord(n).toLowerCase()} ${n === 1 ? 'device' : 'devices'} no longer found`], [gonePorts, (n) => `${numWord(n).toLowerCase()} ${n === 1 ? 'port' : 'ports'} no longer seen open`]].filter(([n]) => n > 0).map(([n, f]) => f(n));
+        [gone.length, (n) => `${numWord(n).toLowerCase()} ${n === 1 ? 'device' : 'devices'} no longer found`], [gonePorts, (n) => `${numWord(n).toLowerCase()} ${n === 1 ? 'port' : 'ports'} no longer seen open`], [filteredPorts, (n) => `${numWord(n).toLowerCase()} ${n === 1 ? 'port' : 'ports'} no longer ${n === 1 ? 'answers' : 'answer'} (filtered)`]].filter(([n]) => n > 0).map(([n, f]) => f(n));
+      // MF1: a versions-only diff (no opened/closed/filtered port) has no part to lead with; never
+      // call cap() on an empty list. The LAN shape folds filtered into closed, so it lands here too.
       const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
-      const h1 = !total ? `Nothing changed since ${esc(prevDay)}.` : `<span class="hl">${esc(cap(parts[0]))}</span>${parts[1] ? ` and ${esc(parts[1])}` : ''} since ${esc(prevDay)}.`;
+      const lead = parts[0] || 'port details changed';
+      const h1 = !total ? `Nothing changed since ${esc(prevDay)}.` : `<span class="hl">${esc(cap(lead))}</span>${parts[1] ? ` and ${esc(parts[1])}` : ''} since ${esc(prevDay)}.`;
       const vul = (v) => { const st = deviceStatus(v, s), mk = deviceMark(v);
         return st === 'fragile' ? '<span class="ch-frag">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? `<span class="muted">${esc(model.notCheckedWord(v, s, words(ctx)?.why))}</span>`
           : mk.level === 'none' ? '<span class="steel">No known vulnerabilities found</span>' : `${sevMark(mk.level)}${model.wordSure(v, mk) ? '' : ' <span class="conf">not confirmed</span>'} ${v.vulns.length ? `<span class="steel">· ${plural(v.vulns.length, 'known vulnerability', 'known vulnerabilities')}</span>` : ''}`; };
-      const who = (id) => { const v = feed.device(id), nm = v ? nameOf(v) : id; return `<span class="who"><button class="linkish" data-dev="${esc(id)}">${esc(nm)}</button>${v ? ` <span class="quiet">${esc(roleLabel(v))}</span>` : ''}</span><span class="mono addr">${nm === id ? '' : esc(id)}</span>`; };
+      const who = (id) => { const v = feed.device(id), nm = v ? nameOf(v) : id; return `<span class="who"><button class="linkish" data-dev="${esc(id)}">${esc(nm)}</button>${v ? ` <span class="quiet">${esc(roleLabel(v))}${v.unknown_why ? ` — ${esc(v.unknown_why)}` : ''}</span>` : ''}</span><span class="mono addr">${nm === id ? '' : esc(id)}</span>`; };
       const newRows = nw.map((id) => { const v = feed.device(id); return `<li>${who(id)}<span class="what">${v ? vul(v) : ''}</span></li>`; }).join('');
-      const chgRows = chg.map((c) => `<li>${who(c.id)}<span class="what ports">${(c.opened || []).map((p) => `<span class="pt open"><b>Newly seen open</b> <span class="mono">${portText(p.port)}</span>${p.product ? ` <span class="quiet">${esc(p.product)}</span>` : ''}</span>`).join('')}${(c.closed || []).map((p) => `<span class="pt shut"><b>No longer seen open</b> <span class="mono">${portText(p.port)}</span>${p.product ? ` <span class="quiet">${esc(p.product)}</span>` : ''}</span>`).join('')}</span></li>`).join('');
+      const chgRows = chg.map((c) => `<li>${who(c.id)}<span class="what ports">${(c.opened || []).map((p) => `<span class="pt open"><b>Newly seen open</b> <span class="mono">${portText(p.port)}</span>${p.product ? ` <span class="quiet">${esc(p.product)}</span>` : ''}</span>`).join('')}${(c.closed || []).map((p) => `<span class="pt shut"><b>No longer seen open</b> <span class="mono">${portText(p.port)}</span>${p.product ? ` <span class="quiet">${esc(p.product)}</span>` : ''}</span>`).join('')}${(c.filtered || []).map((p) => `<span class="pt shut"><b>No longer answers (filtered)</b> <span class="mono">${portText(p.port)}</span>${p.product ? ` <span class="quiet">${esc(p.product)}</span>` : ''}</span>`).join('')}</span></li>`).join('');
       const goneRows = gone.map((id) => `<li><span class="who mono">${esc(id)}</span><span class="addr"></span><span class="what steel">It may be switched off or removed.</span></li>`).join('');
       const section = (label, n, note, rows, none) => `<section class="ch-sec"><div class="ch-sec-h"><span class="ch-label">${label} · ${n}</span><span class="quiet">${note}</span></div>${n ? `<ul>${rows}</ul>` : `<p class="steel ch-none">${none}</p>`}</section>`;
       const counts = [nw.length && plural(nw.length, 'new device', 'new devices'), chg.length && plural(chg.length, 'device whose ports changed', 'devices whose ports changed'), gone.length && plural(gone.length, 'device no longer found', 'devices no longer found')].filter(Boolean).join(' + ');
       html = `<div class="ch-grid"><div class="ch-main">${head(`${nowDay} compared with ${esc(prev)}`, h1, `What changed since the previous scan: new devices, devices that are gone, and ports newly seen open or no longer seen open.${esc(skipLine)}`)}
         <div class="ch-what-h"><h2>What changed</h2><span class="quiet">${total ? `${plural(total, 'change', 'changes')}: ${esc(counts)}` : 'no changes'} · your own networks</span></div>
         ${section('New devices', nw.length, `answered this time, not on ${esc(prevShort)}`, newRows, `None: no device answered this time that did not answer on ${esc(prevShort)}.`)}
-        ${section('Ports changed', `${plural(chg.length, 'device', 'devices')}`, `${opened} newly seen open on ${plural(openDevs, 'device', 'devices')} · ${gonePorts} no longer seen open on ${shutDevs}`, chgRows, 'None: every device kept the same open ports.')}
+        ${section('Ports changed', `${plural(chg.length, 'device', 'devices')}`, `${opened} newly seen open on ${plural(openDevs, 'device', 'devices')} · ${gonePorts} no longer seen open on ${shutDevs}${filteredNote}`, chgRows, 'None: every device kept the same open ports.')}
+        ${filteredCaveat}
         ${section('No longer found', gone.length, 'answered last time, not this time', goneRows, `None: every device from the ${esc(prevShort)} scan answered again.`)}
         ${total ? '' : '<p class="ch-same"><b>The network looks the same.</b> Same devices and same open ports as last time. That says nothing about problems inside the devices.</p>'}</div>
         <aside class="ch-side" aria-label="Before and after"><h2>Before and after</h2><p class="steel">${esc(prev)} compared with the later ${nowDay}.</p>
@@ -108,7 +120,8 @@ export function mount(host, feed, ctx) {
           <div class="ch-key"><span><i class="kept"></i>On both scans</span><span><i class="new"></i>New</span><span><i class="gone"></i>No longer found</span></div>
           <p class="quiet small">Counts cover your own networks only, not the internet-facing scan. The devices in the previous scan are worked out from this comparison.</p>
           <div class="ch-tiles"><div><b>${nw.length}</b><span>${nw.length === 1 ? 'device' : 'devices'} new</span></div><div><b>${gone.length}</b><span>no longer found</span></div>
-            <div><b>${opened}</b><span>ports newly seen open · on ${plural(openDevs, 'device', 'devices')}</span></div><div><b>${gonePorts}</b><span>ports no longer seen open · on ${plural(shutDevs, 'device', 'devices')}</span></div></div>
+            <div><b>${opened}</b><span>ports newly seen open · on ${plural(openDevs, 'device', 'devices')}</span></div><div><b>${gonePorts}</b><span>ports no longer seen open · on ${plural(shutDevs, 'device', 'devices')}</span></div>
+            ${filteredTile}</div>
           <div class="ch-kv"><div class="ch-kv-h"><b>Known vulnerabilities</b><a href="#/history">Compare any two scans in History</a></div>
             <p class="quiet">New and no-longer-found matches are counted in History's compare, the way History counts them: "no longer found" only on a device the later scan saw again and checked in full, never called fixed.</p></div>
           ${alertPanel}</aside></div>`;

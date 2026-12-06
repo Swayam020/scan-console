@@ -1,4 +1,6 @@
-"""GIVEUP-1 task 4 (M2, SM1): a give-up follows the web carry chain like checked_in does (report-only)."""
+"""GIVEUP-1 task 4 (M2, SM1): a give-up follows the web carry chain like checked_in does (the value a
+carried service copies). 457-DQ1-3D: a service the baseline gave up on is rescanned on every run,
+so this chain only carries the value forward until that rescan answers it."""
 import json
 from types import SimpleNamespace
 

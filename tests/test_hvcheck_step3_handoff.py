@@ -306,15 +306,56 @@ def hand_off_with(tmp_path, g, hosts, ports):
     return (state, ctx, state.stages["ports"], pipeline._hand_off(state, ctx, OUI, state.stages["ports"]))
 
 
+def _handoff_clock(monkeypatch, start=100.0):
+    """NEXT 294 / 478: a fake clock for the hand-off (pipeline's own `time` only). Load and
+    classification cannot move it; only the test or pipeline.time.sleep can."""
+    now = [float(start)]
+    lock = threading.Lock()
+
+    def monotonic():
+        with lock:
+            return now[0]
+
+    def sleep(seconds):
+        with lock:
+            now[0] += float(seconds)
+
+    monkeypatch.setattr(pipeline, "time", type("FakeTime", (), {
+        "monotonic": staticmethod(monotonic),
+        "sleep": staticmethod(sleep),
+    }))
+    return now
+
+
 def test_the_budget_stops_new_reads_and_every_started_read_is_waited_for(tmp_path, monkeypatch):
+    # NEXT 478: the < 2 s bound is on a fake clock, the way NEXT 294 timed the read seconds
+    # (this test failed at 9.7 s under load when it used the wall clock).
+    _handoff_clock(monkeypatch)
     monkeypatch.setattr(pipeline, "HV_BUDGET_S", 0.15)
     plan = [dev(f"192.0.2.{100 + i}") for i in range(8)]
     hosts = [{"ip": d.ips[0], "family": "unix-like"} for d in plan]
     ports = {d.ips[0]: [902, 443] for d in plan}
-    g = HvGuard(runs(tmp_path), plan, delay=0.3)
-    started = time.monotonic()
+    g = HvGuard(runs(tmp_path), plan)
+    real = g.hvread
+    wave = threading.Barrier(guard_mod.HV_MAX_READS, timeout=5)
+    jumped = False
+    gate = threading.Lock()
+
+    def timed_read(ip, port, kind):
+        # Wait until the first wave has started, then move the fake clock once
+        # (a per-read jump would expire the budget before the other workers pop).
+        nonlocal jumped
+        wave.wait()
+        with gate:
+            if not jumped:
+                pipeline.time.sleep(0.3)
+                jumped = True
+        return real(ip, port, kind)
+
+    g.hvread = timed_read
+    started = pipeline.time.monotonic()
     state, ctx, stage, blocked = hand_off_with(tmp_path, g, hosts, ports)
-    assert blocked is None and time.monotonic() - started < 2
+    assert blocked is None and pipeline.time.monotonic() - started < 2
     read = {e[1] for e in g.events if isinstance(e, tuple)}
     assert len(read) == guard_mod.HV_MAX_READS                          # the first four; the budget ended before more
     assert set(state.auto_fragile) == {d.ips[0] for d in plan} - read  # never read: kept
@@ -322,16 +363,18 @@ def test_the_budget_stops_new_reads_and_every_started_read_is_waited_for(tmp_pat
 
 
 def test_a_read_that_outlives_the_wait_fails_the_hand_off_closed_never_hangs(tmp_path, monkeypatch):
+    # NEXT 478: the < 2 s bound is on a fake clock (classification and load cannot inflate it).
+    _handoff_clock(monkeypatch)
     monkeypatch.setattr(pipeline, "HV_BUDGET_S", 0.05)
     monkeypatch.setattr(pipeline, "HV_GRACE_S", 0.1)
     release = threading.Event()
     g = HvGuard(runs(tmp_path), PLAN, reads={(ESXI, "vmware"): lambda: (release.wait(5), CLEARED)[1]})
-    started = time.monotonic()
+    started = pipeline.time.monotonic()
     try:
         state, ctx, stage, blocked = hand_off(tmp_path, g)
     finally:
         release.set()
-    assert time.monotonic() - started < 2
+    assert pipeline.time.monotonic() - started < 2
     assert blocked is not None and "hand-off failed" in blocked and stage.state == "partial"   # the widen was refused
     assert "widen" not in g.events
     assert "TimeoutError" in stage.counts["hv_error"] and stage.counts["hv_cleared"] == 0   # review b077071e S2
@@ -477,8 +520,14 @@ def test_the_cli_gives_the_guard_the_rules_and_table_it_gives_the_pipeline():
 # --- 5. fix round (review b077071e S3, N2; the pen's S1 (a)) ------------------------------------------------------------
 
 def test_a_device_whose_first_read_ends_after_the_budget_never_starts_its_second(tmp_path, monkeypatch):
+    # NEXT 625: the fake clock (NEXT 294/478's `_handoff_clock`), never real elapsed time, so a loaded VM cannot spend
+    # the budget before the first read starts (was `assert [] == ['192.0.2.40']` under load: the worker thread had not
+    # been scheduled inside 0.1 s of real time, so no read ran at all). Only the read itself moves the clock, past the
+    # budget; the device's second read must still never start.
+    _handoff_clock(monkeypatch)
     monkeypatch.setattr(pipeline, "HV_BUDGET_S", 0.1)
-    g = HvGuard(runs(tmp_path), [dev(TWO_A, TWO_B)], reads={(TWO_A, "vmware"): lambda: (time.sleep(0.3), CLEARED)[1]})
+    g = HvGuard(runs(tmp_path), [dev(TWO_A, TWO_B)],
+                reads={(TWO_A, "vmware"): lambda: (pipeline.time.sleep(0.3), CLEARED)[1]})
     state, ctx, stage, blocked = hand_off(tmp_path, g)
     assert [e[1] for e in g.events if isinstance(e, tuple)] == [TWO_A]
     assert {TWO_A, TWO_B} <= set(state.auto_fragile) and stage.counts["hv_cleared"] == 0

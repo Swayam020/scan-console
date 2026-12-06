@@ -22,6 +22,10 @@ dev = [
     "httpx>=0.27",
     "pytest-xdist>=3.8.0",
     "hypothesis>=6.170.16",
+    "ruff==0.17.6",
+    "mypy==2.4.1",
+    "pytest-cov>=6",
+    "botocore==1.44.19",
 ]
 
 [build-system]
@@ -39,3 +43,31 @@ testpaths = ["tests"]
 # `slow` tests (tests/scale: the 1,000-device schedule on fake tools) run on request: pytest -m slow tests/scale
 addopts = "-m 'not slow'"
 markers = ["slow: long synthetic runs, deselected by default (run with -m slow)"]
+
+[tool.coverage.run]
+# Coverage is opt-in: no --cov in addopts, so a normal pytest run measures nothing. The data
+# file is deliberately NOT set here (config cannot fall back to a temp dir; an unset TMPDIR
+# would point at / and two runs would share one file). Measure with COVERAGE_FILE under your
+# own mktemp -d: the command is in tools/coverage_summary.py's docstring.
+source = ["scanengine", "app"]
+branch = true
+
+[tool.coverage.report]
+skip_covered = true
+show_missing = true
+precision = 1
+
+[tool.mypy]
+# NEXT 519 step a: the first pass is scoped to the four safety-critical files; whole-repo typing is
+# not attempted in one go (laptop R2). `mypy` with no arguments from the repo root checks these.
+files = [
+    "scanengine/guard.py",
+    "scanengine/pipeline.py",
+    "scanengine/cli.py",
+    "app/manager.py",
+]
+python_version = "3.13"
+# silent, not skip: imports are followed for their real types (skip makes them Any and measurably
+# hides errors here: cli's union-attr 25 -> 1), while errors located in modules outside the four
+# are suppressed. Default `normal` would report errors across scanengine/ and app/ too.
+follow_imports = "silent"

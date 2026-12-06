@@ -9,6 +9,7 @@ from pathlib import Path
 import ui_fixture
 from app.feedview import lan_view
 from scanengine import acktext
+from node_timeout import NODE_TIMEOUT
 from test_feedview import _snap
 
 UI = Path(__file__).resolve().parents[1] / "app" / "static" / "ui"
@@ -102,6 +103,41 @@ def test_8_the_scope_carries_each_auto_fragile_why(tmp_path):
     assert _snap(tmp_path, run_dir)["scope"]["fragile_sig"] is None
     lan = lan_view(_snap(tmp_path, run_dir, lan=True))
     assert "fragile_why" not in lan["scope"] and "fragile_sig" not in lan["scope"]   # the client view gets nothing new
+
+
+def test_8_next511_the_feed_carries_the_plain_reason_not_the_raw_rule_text(tmp_path):
+    """NEXT 511 r1 must-fix 2: the console map (scope.fragile_why, shown by frame.js:465 and
+    settings.js:81) must carry the renderer's plain words. Reverting feedview.py to r.get("why")
+    fails here: the raw D9 repeat and the stacked suffix would come back."""
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    _edit(run_dir / "run.json", lambda r: r.update(auto_fragile={
+        "192.0.2.250": {"signature": "embedded-unknown-maker",
+                        "why": "on the local network; only TCP 80 confirmed open; TCP 80 open; "
+                               "network card maker 'Acme' is not a known PC or server maker"},
+        "192.0.2.251": {"signature": "network-bgp",
+                        "why": "TCP 179 open; no confirmed TCP 6443, 10250, 2379, 2380 open "
+                               "(an unconfirmed port counts) "
+                               "(judged without the extra-call ports 6443)"}}))
+    scope = _snap(tmp_path, run_dir)["scope"]
+    assert scope["fragile_why"] == {
+        "192.0.2.250": "on the local network; only TCP 80 confirmed open; "
+                       "network card maker 'Acme' is not a known PC or server maker",
+        "192.0.2.251": "TCP 179 open; the port check did not confirm TCP 6443, 10250, 2379, 2380 "
+                       "open (an unconfirmed port counts) "
+                       "(judged without the extra-call ports 6443)"}
+    assert scope["fragile_sig"] == {"192.0.2.250": "embedded-unknown-maker",
+                                    "192.0.2.251": "network-bgp"}
+    lan = lan_view(_snap(tmp_path, run_dir, lan=True))
+    assert "fragile_why" not in lan["scope"] and "fragile_sig" not in lan["scope"]
+    # minor 4: a fallback's why is the check's own failure text, not rule text; it stays verbatim
+    _edit(run_dir / "run.json", lambda r: r.update(auto_fragile={
+        "192.0.2.250": {"signature": "classification-failed",
+                        "why": "classification failed: AutoFragileError: no OUI table, "
+                               "and on-link hosts exist"}}))
+    scope = _snap(tmp_path, run_dir)["scope"]
+    assert scope["fragile_why"] == {
+        "192.0.2.250": "classification failed: AutoFragileError: no OUI table, "
+                       "and on-link hosts exist"}
 
 
 def test_8_no_record_no_why(tmp_path):
@@ -225,7 +261,7 @@ def test_16_settings_shows_a_free_run_authority_and_only_then(tmp_path):
     harness.write_text(harness_src)
     path, env = sts.NODE
     r = subprocess.run([path, str(harness), page.as_uri(), json.dumps(PAGE_CASES)], env=env, capture_output=True, text=True,
-                       timeout=30)
+                       timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["free run"] == {"authority": SENTENCE, "approved": None, "window": "None set: this free run's limit is 8 hours",
@@ -319,7 +355,7 @@ def test_8_scope_page_finds_the_why_by_any_address_and_draws_no_column_without_t
     harness.write_text(SCOPE_HARNESS)
     path, env = sts.NODE
     r = subprocess.run([path, str(harness), page.as_uri(), json.dumps(SCOPE_CASES)], env=env, capture_output=True, text=True,
-                       timeout=30)
+                       timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["why by the second address"] == [["Device", "Kind", "Why fragile", "Probes"],
@@ -387,7 +423,7 @@ def _frag(tmp_path, lan):
     harness = tmp_path / "frag.mjs"
     harness.write_text(FRAG_HARNESS)
     path, env = sts.NODE
-    r = subprocess.run([path, str(harness), src, lan, json.dumps(FRAG_ROWS), (UI / "model.js").as_uri()], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, str(harness), src, lan, json.dumps(FRAG_ROWS), (UI / "model.js").as_uri()], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -463,7 +499,7 @@ def test_26_the_drawer_chip_names_a_printer_or_camera_by_its_own_type(tmp_path):
     harness = tmp_path / "chip.mjs"
     harness.write_text(CHIP_HARNESS)
     path, env = sts.NODE
-    r = subprocess.run([path, str(harness), src], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, str(harness), src], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout.strip().splitlines()[-1]) == [
         "Camera or video recorder", "Printer", "Office printer",       # the Type row's own word

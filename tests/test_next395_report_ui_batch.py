@@ -6,6 +6,7 @@ import json
 
 import pytest
 import ui_fixture
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import needs_node
 from test_report_plan_parity_node import _node_plan, _py_plan, _widen
 
@@ -118,9 +119,10 @@ def test_408_network_gear_with_no_open_tcp_port_says_no_management_is_reachable_
             dev("192.0.2.9", vendor="Dell Inc.", likely={**GEAR, "rule": "pc-maker", "label": "PC, laptop or server"})]
     devicewords.apply(devs, {})
     why = devs[0]["role_likely"]["why"]
-    assert why == ("it answers on the network but closed every TCP port the scan tried, so no management is reachable from this "
-                   "network: it is likely cloud-managed or managed from a separate network; its network card was made by a "
-                   "maker of network equipment and office phones")
+    # NEXT 510 (D8): the scan cannot know how the device is managed; it only knows no management port answered from here.
+    assert why == ("it answers on the network but closed every TCP port the scan tried, so no management port answers from "
+                   "this network; its network card was made by a maker of network equipment and office phones")
+    assert "cloud" not in why and "separate network" not in why and "likely" not in why
     assert devs[0]["role_likely"]["label"] == GEAR["label"] and devs[0]["role_likely"]["rule"] == "network-gear"
     assert devs[1]["role_likely"]["why"] == GEAR["why"] and devs[2]["role_likely"]["why"] == GEAR["why"]
 
@@ -202,7 +204,7 @@ def _console(tmp_path, edit, ids, lan=False):
     if path is None:
         pytest.fail(f"node is needed: {NODE_BROKEN}")
     r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), str(tmp_path / "snap.json"), json.dumps(ids)],
-                       capture_output=True, text=True, env=env, timeout=60)
+                       capture_output=True, text=True, env=env, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr[-3000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -350,7 +352,7 @@ def _spots(tmp_path, cases):
     path, env = NODE
     full = [{"cx": c[0], "cy": c[1], "w": TW, "h": TH, "vw": VW, "vh": VH, "avoid": c[2]} for c in cases]
     r = subprocess.run([path, str(tmp_path / "t.mjs"), root.as_uri(), json.dumps(full)], capture_output=True, text=True,
-                       env=env, timeout=60)
+                       env=env, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr[-3000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
 

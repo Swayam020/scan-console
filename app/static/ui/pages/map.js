@@ -195,7 +195,7 @@ export function mount(host, feed, ctx) {
     const where = r.d.n.cidr || r.d.n.label;
     const sys = [v.os, v.vendor].filter(Boolean).join(' · ');
     const ports = M.portsChecked(s) ? `${fmt(v.open_ports)} open ${M.pl(v.open_ports, 'port', 'ports')}` : 'open ports not checked';
-    const tags = [r.status === 'fragile' ? '<span class="mp-k fragile">Left alone on purpose</span>' : !r.lit ? `<span class="mp-k ${r.status}">${r.status === 'checking' ? 'Still being checked' : M.notCheckedWord(v, s, words(ctx)?.why)}</span>`
+    const tags = [r.status === 'fragile' ? '<span class="mp-k fragile">Left alone on purpose</span>' : !r.lit ? `<span class="mp-k ${r.status}">${r.status === 'checking' ? 'Still being checked' : esc(M.notCheckedWord(v, s, words(ctx)?.why))}</span>`
       : r.level === 'none' ? (v.possible.length ? '<span class="mp-k possible">Possible matches: check first</span>' : '<span class="mp-k none">Nothing found</span> <span class="conf">(we cannot see inside the device)</span>') : `${sevMark(r.level)}${r.wordSure ? '' : ' <span class="conf">not confirmed</span>'}`];
     if (r.kev) tags.push(kevTag(r.kevWord));
     if (r.inet) tags.push('<span class="mp-inet">Public address</span>');
@@ -215,7 +215,7 @@ export function mount(host, feed, ctx) {
         : `<p class="steel">${v.possible.length ? 'No confirmed or likely vulnerability' : 'Nothing found (we cannot see inside the device)'}.</p>`;
     }
     set(el.dev, `<div class="mp-who"><span class="mp-cap">${picked === id ? 'Selected device' : 'The worst problem on the map'}</span>
-        <h2 title="${esc(r.name)}">${esc(r.name)}</h2><div class="mono steel">${esc(v.ip)} · ${esc(where)} · ${esc(M.roleLabel(v))}</div>
+        <h2 title="${esc(r.name)}">${esc(r.name)}</h2><div class="mono steel">${esc(v.ip)} · ${esc(where)} · ${esc(M.roleLabel(v))}${v.unknown_why ? ` · ${esc(v.unknown_why)}` : ''}</div>
         <p>${sys ? `${esc(sys)} · ` : ''}${ports}</p><div class="mp-tags">${tags.join('')}</div></div>
       <div class="mp-reach"><span class="mp-cap">Public address</span>${reach}</div>
       <div class="mp-probs-col">${probs}<div class="mp-btns"><button class="btn small primary" data-open="${esc(id)}">Device page</button></div></div>`);

@@ -173,7 +173,7 @@ def _stop(c: Console, run: str, **others: str) -> Response:
         return _answer(409, {"error": "stale", "detail": STOP_REFUSED["stale"]})
     try:
         result = c.manager.stop_own(run)
-    except Exception as exc:                # noqa: BLE001 — fail closed, the text never shown (M-13)
+    except Exception as exc:                # noqa: BLE001 — fail closed, the text never shown (M-13); broad: fail closed: the operator must stop by hand; raw text in the log only
         # the operator must stop it by hand: the console's log keeps the whole trace (T2 xhigh M-1);
         # the answer keeps its one fixed sentence
         LOG.error("stop of run %r failed (%s)", run, type(exc).__name__, exc_info=True)

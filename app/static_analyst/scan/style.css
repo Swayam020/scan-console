@@ -272,6 +272,9 @@
 .adv-form .filters label { display: flex; flex-direction: column; gap: 6px; min-width: 320px; }
 .adv-form input:not([type]), .adv-form select { min-height: var(--hit); padding: 0 12px; border-radius: 10px; border: 1px solid var(--d3-carbon-rule); background: var(--d3-carbon-panel2); color: var(--ink); font: 400 var(--fs-md) var(--d3-mono); }
 .adv-form select option { background: var(--d3-carbon-panel2); color: var(--ink); }
+/* NEXT 582: a field with nothing to offer reads as off, not as a blank bar; its reason is the help line */
+.adv-form input:not([type]):disabled, .adv-form select:disabled { color: var(--faint); background: var(--d3-carbon-rule2); border-color: var(--d3-carbon-rule); cursor: not-allowed; }
+.adv-form select:disabled option { color: var(--faint); }
 .adv-form input:focus-visible, .adv-form select:focus-visible { outline: 2px solid var(--d3-live); outline-offset: 1px; }
 .adv-form .help { font-size: var(--fs-xs); color: var(--faint); line-height: 1.5; }
 .adv-form ul.help { margin: 0; padding-left: 18px; }

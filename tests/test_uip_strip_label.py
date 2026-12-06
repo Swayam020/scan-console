@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from node_timeout import NODE_TIMEOUT
 import test_ui_settings_static as sts
 
 ATLAS = Path(__file__).resolve().parents[1] / "app" / "static" / "ui" / "dash" / "atlas"
@@ -33,7 +34,7 @@ def test_the_label_replace_wraps_only_hyphenated_words_and_keeps_escaping():
     prog = ("const esc = (s) => String(s).replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' })[c]);"
             f"console.log(JSON.stringify(['Remote sign-in', 'Find devices', 'A <b>x-y</b>', 'Known CVEs'].map((s) => esc(s){expr})));")
     path, env = sts.NODE
-    r = subprocess.run([path, "-e", prog], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, "-e", prog], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout) == ['Remote <span class="at-nw">sign-in</span>', "Find devices",
                                     'A <span class="at-nw">&lt;b&gt;x-y&lt;/b&gt;</span>', "Known CVEs"]

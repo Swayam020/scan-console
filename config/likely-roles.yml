@@ -4,8 +4,10 @@
 # General rules, not one office's layout (UNKNOWN-ENV-30N). First match wins: port hints, then the maker, then a private MAC.
 # Conditions (all given must hold): ports_any, ports_all, ports_none (open port numbers, any protocol); ports_only (every open
 # port is in the list; none open also holds); vendor_any (a word of the OUI maker name, whole word, any case); mac_private (every
-# MAC has the locally administered bit set); mac_prefix_none (no MAC starts with one of these; dashes read as colons). Every
-# rule names its source; a source line that is our reading, not a published fact, says "judgement:".
+# MAC has the locally administered bit set); mac_prefix_none (no MAC starts with one of these; dashes read as colons);
+# tls_name_none (no TLS certificate name the scan already read, names.tls, holds any of these whole words, any case);
+# web_server_regex (a regular expression over a web Server header the scan already read, http[].webserver). Every rule
+# names its source; a source line that is our reading, not a published fact, says "judgement:".
 # A port is any port the scan recorded open, "unconfirmed" ones included (a hint, never a finding). A rule that reads only the
 # maker, or anything else with no positive port condition (no ports_any, no ports_all), never labels a device the scanner judged
 # fragile (review dd80035e S4; round 6d0ce384 item 5), unless it lists `fragile_ok` (auto-fragile signature ids) and EVERY address
@@ -17,22 +19,74 @@ likely:
     when: {ports_any: [62078]}
     why: port 62078 is open (Apple's lockdown service, used for Wi-Fi sync with iPhone and iPad)
     source: Apple, "TCP and UDP ports used by Apple software products" (support.apple.com HT202944); IANA lists 62078 as iphone-sync
-  # NEXT 344 (pen 1 Dec): IPP alone no longer makes the printer role (rules.yml); these two say what such a device likely is
+  # NEXT 344 (pen 1 Dec): IPP alone no longer makes the printer role (rules.yml); these two say what such a device likely is.
+  # NEXT 535: an Apple word needs Apple's own card, as 494's AirTunes-header rules do: a non-Apple, missing or private-MAC
+  # card with 631 + 7000 gets no Apple label here; it falls through to the neutral ipp-only guess below.
   - id: apple-mac
     label: Apple computer (Mac)
-    when: {ports_all: [631, 7000]}
-    why: it shares a printer over IPP (port 631) and receives AirPlay (port 7000), as a Mac does; an Apple TV runs no IPP
-    source: "Apple, \"TCP and UDP ports used by Apple software products\" (support.apple.com HT202944): IPP 631, AirPlay 7000; judgement: tvOS shares no printer"
+    when: {ports_all: [631, 7000], vendor_any: [Apple]}
+    why: its card was made by Apple and it shares a printer over IPP (port 631) and receives AirPlay (port 7000), as a Mac does; an Apple TV runs no IPP
+    source: "Apple, \"TCP and UDP ports used by Apple software products\" (support.apple.com HT202944): IPP 631, AirPlay 7000; judgement: tvOS shares no printer, and the Apple card is required"
   - id: ipp-only
     label: Printer or print server (IPP)
     when: {ports_any: [631]}
     why: port 631 is open (IPP, the Internet Printing Protocol), as on a printer or a computer sharing one
     source: IANA port 631 ipp (RFC 8011)
+  # NEXT 494 r1/r2 (D2a, review M2): a web Server header "AirTunes/<version>" is Apple's AirPlay service answering,
+  # evidence the scan already holds (httpx's Server header), so it is a LIKELY label like the port rule and never a firm
+  # role. The Apple label needs Apple's own card, as the port rules do: licensed AirPlay receivers and AirPlay software on
+  # a PC or a TV answer with the same header, so any other card gets the neutral "AirPlay receiver" label instead.
+  - id: apple-airplay-header
+    label: Apple Mac or Apple TV (AirPlay)
+    # The three AirPlay ports (the header was seen on 5000, D2): the port condition is a cheap prefilter only (the header
+    # is the evidence); it keeps the feed's per-device pass from evaluating this rule for every device on every stage.
+    when: {ports_any: [5000, 7000, 7070], vendor_any: [Apple], web_server_regex: '(?i)\bAirTunes/\d'}
+    why: its card was made by Apple and its web server answered with Apple's AirTunes service name and version in the Server header
+    source: "Apple's AirPlay service (AirTunes/<version>) name in the web Server header; judgement: an Apple card with that header is likely a Mac or an Apple TV"
+  - id: airplay-receiver-header
+    label: AirPlay receiver
+    # Any non-Apple card (or none): the same AirTunes header. A licensed AirPlay TV/speaker or AirPlay software (e.g.
+    # shairport-sync, AirServer) answers with it too, so the label names the service, never Apple hardware.
+    # no vendor condition: it is the fallback after the Apple-card rule above (first match wins); an Apple card is
+    # caught there, so this rule only ever sees a non-Apple or unknown card.
+    when: {ports_any: [5000, 7000, 7070], web_server_regex: '(?i)\bAirTunes/\d'}
+    why: its web server answered with Apple's AirTunes service name and version in the Server header, which AirPlay devices and AirPlay receiver software do; its network card does not show Apple as the maker
+    source: "Apple's AirPlay service (AirTunes/<version>) name in the web Server header; judgement: without an Apple card the device is a receiver of some kind, not necessarily Apple hardware"
   - id: apple-airplay
     label: Apple Mac or Apple TV (AirPlay)
+    # The documented AirPlay Receiver pair (Apple HT202944): a likely label, never a firm role (an Apple TV speaks AirPlay
+    # too). NEXT 535: the Apple word needs Apple's own card, as the AirTunes-header rules do; a licensed AirPlay receiver or
+    # AirPlay software on a PC opens the same pair, so any other card gets the neutral label of the next rule instead.
+    when: {ports_all: [5000, 7000], vendor_any: [Apple]}
+    why: its card was made by Apple and ports 5000 and 7000 are both open (AirPlay)
+    source: "Apple, \"TCP and UDP ports used by Apple software products\" (support.apple.com HT202944), AirPlay on 5000 and 7000; judgement: the Apple card is required for the Apple label"
+  - id: airplay-receiver-ports
+    label: AirPlay receiver
+    # NEXT 535: the same documented pair on a non-Apple, missing or private-MAC card (no vendor condition: the fallback
+    # after the Apple-card rule above, first match wins). It names the service, never Apple hardware, as 494's
+    # airplay-receiver-header does for the AirTunes header; a private MAC is no Apple evidence.
     when: {ports_all: [5000, 7000]}
-    why: ports 5000 and 7000 are both open (AirPlay)
-    source: Apple, "TCP and UDP ports used by Apple software products" (support.apple.com HT202944), AirPlay on 5000 and 7000
+    why: ports 5000 and 7000 are both open (AirPlay), which AirPlay devices and AirPlay receiver software answer on; its network card does not show Apple as the maker
+    source: "Apple, \"TCP and UDP ports used by Apple software products\" (support.apple.com HT202944), AirPlay on 5000 and 7000; judgement: without an Apple card the device is a receiver of some kind, not necessarily Apple hardware"
+  - id: apple-airplay-card
+    label: Apple Mac or Apple TV (AirPlay)
+    # NEXT 494 r1 (Q1 revised): 7000 alone on Apple's own card. The card is required: 7000 is also Cassandra's storage
+    # port (nmap-services), and a private MAC is no Apple evidence (Android, Windows and VMs randomise MACs too). Never a
+    # firm role: an Apple TV or HomePod speaks AirPlay too, so this label names the Mac or the Apple TV, never
+    # "Apple computer (Mac)".
+    when: {ports_any: [7000], vendor_any: [Apple]}
+    why: its card was made by Apple and port 7000 is open (AirPlay); the card makes it Apple, and an Apple TV speaks AirPlay too
+    source: "Apple, \"TCP and UDP ports used by Apple software products\" (support.apple.com HT202944), AirPlay on 7000; judgement: the Apple card is required"
+  - id: apple-airplay-7070
+    label: Apple Mac or Apple TV (AirPlay)
+    # NEXT 494 r1 (Q1 revised + D2): 7070 (the item's 4 Dec AirPlay shape, with or without 5000) on Apple's own card, but
+    # NOT when any TLS certificate name the scan already read (names.tls from nmap's ssl-cert, device-wide) names a
+    # remote-desktop product (D2: "AnyDesk Client", often with 6000, is AnyDesk on a PC, not AirPlay; review N1: the
+    # condition reads every certificate name on the device, not only the one on 7070, which errs cautious). The condition
+    # is scoped to the 7070 shape so such a certificate cannot hide a 7000 AirPlay label.
+    when: {ports_any: [7070], vendor_any: [Apple], tls_name_none: ["AnyDesk Client"]}
+    why: its card was made by Apple and port 7070 is open (AirPlay), and no certificate name the scan read names a remote-desktop product
+    source: "the 4 Dec scan's 7070 AirPlay shape; judgement: the Apple card is required, and a device whose certificates name a remote-desktop product is refused"
   - id: google-cast
     label: Google Cast device (Chromecast, TV or speaker)
     when: {ports_all: [8008, 8009]}
@@ -60,12 +114,20 @@ likely:
     source: IEEE OUI registry (the MAC's maker)
   - id: network-gear
     label: Network equipment or IP phone (switch, router, access point or desk phone)
-    when: {vendor_any: [Juniper, Cisco, Aruba, Ruckus, Ubiquiti, Routerboard.com, Fortinet, "Palo Alto", "Extreme Networks", Netgear]}
+    # NEXT 494 (c, pen Q3): NEXT 308's network-device maker names added to the list this rule already had, as whole
+    # words (Cisco and Netgear were already in the list; NEXT 315's firm-role server-port exclusion is a role rule, not
+    # this label). Vendor only: no port condition, so a closed-port or fragile device is named from data the scan
+    # already holds. It is a LIKELY role only (never `role`), and the why says it rests on the maker name alone.
+    when: {vendor_any: [Juniper, Cisco, Aruba, Ruckus, Ubiquiti, Routerboard.com, Fortinet, "Palo Alto", "Extreme Networks", Netgear,
+                        "Cisco Meraki", "Mist Systems", "Cambium Networks", "Mimosa Networks", Sophos, SonicWALL,
+                        "WatchGuard Technologies", "Check Point Software", "Barracuda Networks", "Arista Network",
+                        "Arista Networks", Peplink, Pepwave, DrayTek, Zyxel, CradlePoint, Stormshield,
+                        "Teltonika Networks"]}
     # NEXT 300 (pen 30 Nov): rules.yml's network-maker signature makes every such on-link maker fragile, so without this the
     # rule could never fire; it labels a fragile device only when the scanner's own reason is network-maker (likely_roles.py)
     fragile_ok: [network-maker]
-    why: its network card was made by a maker of network equipment and office phones
-    source: IEEE OUI registry (the MAC's maker)
+    why: "the maker name alone: its network card was made by a maker of network equipment and office phones (no open port is needed)"
+    source: "IEEE OUI registry (the MAC's maker); the NEXT 308 network-device maker list; judgement: the maker name alone, no open port"
   - id: pc-nic
     label: PC, laptop or server
     when: {vendor_any: [Intel, Liteon, Lite-On, "Cloud Network Technology", "Hon Hai", "Foxconn", "Rivet Networks", Killer]}

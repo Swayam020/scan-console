@@ -129,6 +129,6 @@ def extract_zip_single_file(path: Path, dest: Path, *, max_bytes: int) -> None:
                     if not chunk:
                         break
                     out.write(chunk)
-    except Exception:
+    except Exception:  # broad: cleanup of a partial download must run for any failure, then re-raise
         dest.unlink(missing_ok=True)
         raise

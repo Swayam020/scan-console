@@ -122,8 +122,15 @@ export function mount(host, feed, ctx) {
   // One count: the figures come from state.totals (model.totals); no row of a vulnerability list is counted for a total.
   function stats(devices) {
     const t = model.totals(feed.state), rows = t.matches;   // review 3b336c8f MUST-1: sure is model.totals' confirmed, never every match
-    return { n: t.devices, ports: t.ports, c: t.byLevel || { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, rows, sure: t.confirmed, kev: t.kev, fragile: devices.filter((v) => v.fragile).length, cves: t.unique, possible: t.possible, possibleWhy: t.possibleWhy };
+    // NEXT 496: the unknown-role count, one per fixed reason (feed.js UNKNOWN_WHY order), for the report preview's
+    // devices tile. Every unknown role counts, a partially-identified guess too (its role is still unknown).
+    const unknown = {};
+    for (const v of devices) if (v.role === 'unknown' && v.unknown_why) unknown[v.unknown_why] = (unknown[v.unknown_why] || 0) + 1;
+    return { n: t.devices, ports: t.ports, c: t.byLevel || { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, rows, sure: t.confirmed, kev: t.kev, fragile: devices.filter((v) => v.fragile).length, cves: t.unique, possible: t.possible, possibleWhy: t.possibleWhy, unknown };
   }
+  const WHY_ORDER = ['no open ports', 'locally assigned MAC (privacy or virtual)',
+    'locally assigned MAC (virtual)', 'fragile: not probed', 'services seen, no matching rule'];
+  const whyLine = (u) => WHY_ORDER.filter((w) => u[w]).map((w) => `${u[w]} ${w}`).join('; ');
   function levelBar(st, ran, live, none = '', noneHeld = false) {
     if (noneHeld) return '<p class="rp-none">Not checked yet: no device has been checked for known vulnerabilities so far.</p>';
     if (none) return `<p class="rp-none">Not checked: no device was fully checked (${esc(none)}). That is not the same as nothing found.</p>`;   // pen 30 Nov
@@ -206,7 +213,8 @@ export function mount(host, feed, ctx) {
     const eng = feed.meta.engagement || {}, engRead = !!(eng.id && eng.from);
     const free = !eng.id && feed.meta.authorisation ? feed.meta.authorisation : null;
     const auth = live || engRead ? gb(120) : free ? esc(free.sentence) : '<span class="muted">Not read</span>';
-    const tiles = [[live || lan.n == null ? gb(40) : esc(num(lan.n)), `Devices found; ${gb(16)} of unknown role`], [gb(34), 'High and critical findings'], [gb(34), 'Findings, all severities']];
+    const why = whyLine(lan.unknown || {});
+    const tiles = [[live || lan.n == null ? gb(40) : esc(num(lan.n)), `Devices found${why ? `; ${esc(why)}` : ''}`], [gb(34), 'High and critical findings'], [gb(34), 'Findings, all severities']];
     const label = live ? 'Preview · when it finishes' : have.pdf ? 'Preview · page 1 of the PDF' : 'Preview · page 1 of the report';
     return `<div class="rp-prev-l">${label}</div>
       <div class="rp-sheet${live ? ' dim' : ''}" aria-label="A preview of page 1 of this scan's report">

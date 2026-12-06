@@ -30,7 +30,7 @@ const M = await import({json.dumps((UI / "model.js").as_uri())});
 {line}
 const f = createFeed({{ snapshot: {{ events: {json.dumps(events)} }} }});
 console.log(JSON.stringify([...f.state.devices.values()].map(hay)));"""
-    r = subprocess.run([path, "--input-type=module", "-e", src], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, "--input-type=module", "-e", src], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 

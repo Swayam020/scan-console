@@ -117,17 +117,20 @@ def reads_bytes(kwargs) -> bool:
 
 def host(tmp_path, *, scan=SCAN, extra=b"", ends: dict[str, bytes] | None = None, neigh=b""):
     """This machine on 192.0.2.0/24 through `scan`, its gateway 192.0.2.1 in the neighbour table (after `neigh`, more
-    neighbour lines); `extra` more addr lines; `ends` the route-get answers of the two ends of scope.allow (default:
-    both on the scan link's own link)."""
+    neighbour lines); `extra` more addr lines; `ends` the route-get answers of the addresses whose route differs
+    (default: every usable address on the scan link's own link). NEXT 66b asks every usable address, so the fake
+    answers every one."""
     ends = ends or {}
-    return fake_ip(tmp_path, {
+    answers = {
         "-4 -o addr show": addr_line(2, scan, b"192.0.2.10/24") + extra,
         "-4 -o addr": addr_line(2, scan, b"192.0.2.10/24") + extra,
         f"-4 route get {scopeprop.ROUTE_PROBE}": route_line(scopeprop.ROUTE_PROBE.encode(), scan, b"192.0.2.1"),
         "-4 neigh": neigh + b"192.0.2.1 dev " + scan + b" lladdr " + MAC + b" REACHABLE\n",
-        "-4 route get 192.0.2.1": ends.get("192.0.2.1", route_line(b"192.0.2.1", scan)),
-        "-4 route get 192.0.2.254": ends.get("192.0.2.254", route_line(b"192.0.2.254", scan)),
-    })
+    }
+    for i in range(1, 255):                       # every usable address of the /24 (own .10 is never asked)
+        ip = f"192.0.2.{i}"
+        answers[f"-4 route get {ip}"] = ends[ip] if ip in ends else route_line(ip.encode(), scan)
+    return fake_ip(tmp_path, answers)
 
 
 def attached(script):
@@ -233,7 +236,8 @@ def test_the_same_network_on_another_link_still_refuses(tmp_path, other):
 def test_an_end_routed_out_of_another_link_still_refuses(tmp_path, other):
     network, problems = attached(host(tmp_path, ends={"192.0.2.254": route_line(b"192.0.2.254", other)}))
     assert network is None
-    assert problems == [f"part of 192.0.2.0/24 is routed through {esc(other)}, not eth\\xff: {authority.NARROW}"]
+    assert problems == [f"part of 192.0.2.0/24 is routed through {esc(other)}, not eth\\xff: {authority.NARROW}"
+                        f"; first offending address: 192.0.2.254"]
 
 
 def test_the_literal_name_as_the_scan_link_and_the_odd_byte_as_the_other_still_refuses(tmp_path):
@@ -257,7 +261,8 @@ def test_a_separator_in_another_links_name_never_routes_as_the_scan_link(tmp_pat
     other = b"lan" + sep + b"x"
     network, problems = attached(host(tmp_path, scan=b"lan", ends={"192.0.2.254": route_line(b"192.0.2.254", other)}))
     assert network is None
-    assert problems == [f"part of 192.0.2.0/24 is routed through {esc(other)}, not lan: {authority.NARROW}"]
+    assert problems == [f"part of 192.0.2.0/24 is routed through {esc(other)}, not lan: {authority.NARROW}"
+                        f"; first offending address: 192.0.2.254"]
 
 
 def test_the_gateway_mac_is_read_off_the_scan_links_own_entry(tmp_path):

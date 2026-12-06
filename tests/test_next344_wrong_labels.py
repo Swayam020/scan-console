@@ -6,8 +6,11 @@ signature, no probe).
 (b) A Mac read `printer` (631, IPP printer sharing): the printer role now needs 515 or 9100, or 631 on a printer maker's card.
     A Mac is role `apple-computer`, "Apple computer (Mac)", on 631 + 5000 + 7000 (CUPS sharing plus the AirPlay Receiver pair)
     with an Apple card or every MAC private (332's reading); endpoint class, NOT listed host by host (a Mac takes an agent).
-    Likely rules: `apple-mac` "Apple computer (Mac)" on 631 + 7000, `ipp-only` "Printer or print server (IPP)" on 631; 5000 +
-    7000 without 631 stays `apple-airplay` (an Apple TV does AirPlay too).
+    Likely rules: `apple-mac` "Apple computer (Mac)" on 631 + 7000 with an Apple card, `ipp-only` "Printer or print server
+    (IPP)" on 631; 5000 + 7000 without 631 stays `apple-airplay` (an Apple TV does AirPlay too) on an Apple card.
+    NEXT 535: those two Apple likely labels need the Apple card, as NEXT 494's AirTunes-header rules do. Any other card
+    (non-Apple, missing, private MAC) gets no Apple word: 631 + 7000 falls to `ipp-only`, 5000 + 7000 to the neutral
+    `airplay-receiver-ports` "AirPlay receiver".
 Addresses RFC 5737; MACs invented."""
 import re
 from pathlib import Path
@@ -156,14 +159,16 @@ def test_a_mac(kw):
 
 
 @pytest.mark.parametrize("kw, role, likely", [
-    ({"ports": (631, 5000, 7000)}, "unknown", "apple-mac"),                                  # a global card no rule names
-    ({"ports": (631, 5000, 7000), "macs": (PRIVATE, GLOBAL)}, "unknown", "apple-mac"),        # not every MAC private
-    ({"ports": (631, 5000, 7000), "macs": ()}, "unknown", "apple-mac"),                       # no MAC
-    ({"ports": (631, 7000), "macs": (PRIVATE,)}, "unknown", "apple-mac"),                     # no 5000
-    ({"ports": (5000, 7000), "vendor": "Apple, Inc."}, "unknown", "apple-airplay"),           # no 631: Mac or Apple TV
-    ({"ports": (631, 5000, 7000), "vendor": "Applied Materials"}, "unknown", "apple-mac"),
-    ({"ports": (631, 7000), "vendor": "Apple, Inc."}, "unknown", "apple-mac"),                # Apple card, no 5000
-    ({"ports": (631, 5000, 7000), "vendor": "Pineapple Systems"}, "unknown", "apple-mac"),    # name not anchored at the start
+    # NEXT 535: a non-Apple, missing or private-MAC card no longer gets an Apple likely word (494's rule): 631 + 7000 falls
+    # to the neutral ipp-only guess, 5000 + 7000 to the neutral airplay-receiver-ports guess. Apple cards keep the labels.
+    ({"ports": (631, 5000, 7000)}, "unknown", "ipp-only"),                                     # a global card no rule names
+    ({"ports": (631, 5000, 7000), "macs": (PRIVATE, GLOBAL)}, "unknown", "ipp-only"),          # not every MAC private
+    ({"ports": (631, 5000, 7000), "macs": ()}, "unknown", "ipp-only"),                         # no MAC
+    ({"ports": (631, 7000), "macs": (PRIVATE,)}, "unknown", "ipp-only"),                       # no 5000; private MAC is no Apple evidence
+    ({"ports": (5000, 7000), "vendor": "Apple, Inc."}, "unknown", "apple-airplay"),            # no 631: Mac or Apple TV (Apple card)
+    ({"ports": (631, 5000, 7000), "vendor": "Applied Materials"}, "unknown", "ipp-only"),
+    ({"ports": (631, 7000), "vendor": "Apple, Inc."}, "unknown", "apple-mac"),                 # Apple card, no 5000: likely only
+    ({"ports": (631, 5000, 7000), "vendor": "Pineapple Systems"}, "unknown", "ipp-only"),     # name not anchored at the start
 ], ids=["global", "mixed-macs", "no-macs", "no-5000", "no-631", "applied", "apple-card-no-5000", "pineapple"])
 def test_not_confirmed_a_mac(kw, role, likely):
     assert _role(**kw) == role
@@ -174,7 +179,15 @@ def test_the_likely_mac_label():
     rules = {r.id: r for r in likely_roles.load(LIKELY)[0]}
     ids = [r.id for r in likely_roles.load(LIKELY)[0]]
     assert rules["apple-mac"].label == "Apple computer (Mac)"
+    assert rules["airplay-receiver-ports"].label == "AirPlay receiver"
     assert ids.index("apple-mac") + 1 == ids.index("ipp-only") < ids.index("apple-airplay")
+    # NEXT 535: the Apple-card rules sit above the neutral fallbacks they feed (first match wins); the 631 pair falls
+    # to ipp-only, the 5000 + 7000 pair to airplay-receiver-ports.
+    assert ids.index("apple-airplay") + 1 == ids.index("airplay-receiver-ports")
+    assert next(r for r in likely_roles.load(LIKELY)[0] if r.id == "apple-mac").when["vendor_any"] == ["Apple"]
+    assert next(r for r in likely_roles.load(LIKELY)[0] if r.id == "apple-airplay").when["vendor_any"] == ["Apple"]
+    assert "vendor_any" not in next(r for r in likely_roles.load(LIKELY)[0] if r.id == "airplay-receiver-ports").when
+    assert "vendor_any" not in next(r for r in likely_roles.load(LIKELY)[0] if r.id == "ipp-only").when
 
 
 # --- placement and what the roles mean to the rest of the product ---------------------------------------------------------

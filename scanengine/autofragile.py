@@ -124,7 +124,7 @@ def judged_device_records(run_dir: Path, oui_table: dict | None, scope: Scope, r
     _check_oui(macs, oui_table)
     try:
         devices = inventory.build(run_dir, oui_table or {}, scope)
-    except Exception as exc:                  # whatever the build trips on, nothing is judged
+    except Exception as exc:                  # whatever the build trips on, nothing is judged; broad: whatever the inventory build trips on is one domain error
         raise AutoFragileError(f"devices could not be built: {exc!r}") from exc
     out: list[tuple[tuple[str, ...], dict | None, dict]] = []
     for device in devices:
@@ -239,6 +239,6 @@ def extra_ports_or_why(profile: dict, ports_extra, config_dir: Path, site_rules:
     try:
         return extra_ports(profile, ports_extra, load_layers(Path(config_dir) / "rules.yml",
                                                              site_rules), naabu), None
-    except Exception as exc:            # fail closed, never a crash: the caller records the reason
+    except Exception as exc:            # fail closed, never a crash: the caller records the reason; broad: fail closed, never a crash: the caller records the reason
         why = f"{type(exc).__name__}: {exc}"
     return own_extra_ports(profile, ports_extra, naabu), why

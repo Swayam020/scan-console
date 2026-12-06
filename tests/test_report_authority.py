@@ -27,7 +27,7 @@ RECORD = {"id": "ack-0123456789ab", "checksum": "0" * 64, "cidr": "192.0.2.0/24"
           "gateway_mac": "aa:00:00:00:00:01", "no_gateway_reason": None,
           "by_user": "operator", "on_host": "scanbox", "at": AT}
 RANGE_ONLY = {**RECORD, "gateway_mac": None, "no_gateway_reason": "no-default-route"}
-SENTENCE = ("Authorised by a one-time acknowledgement on 2026-11-24 by operator on scanbox "
+SENTENCE = ("Authorised by a one-time acknowledgement on 24 Nov 2026 by operator on scanbox "   # #24: as every page writes a date
             "(free/internal use).")
 RANGE_SENTENCE = " The network was recognised by its address range only (no-default-route)."
 QUICKSTART = "scan quickstart"
@@ -130,7 +130,40 @@ EVIL = {**RECORD, "by_user": "<script>alert(1)</script>", "on_host": "h<img src=
 
 
 def test_the_date_is_the_records_own_offset():
-    assert "on 2026-11-24 by" in acktext.sentence({**RECORD, "at": "2026-11-24T23:30:00-05:00"})
+    assert "on 24 Nov 2026 by" in acktext.sentence({**RECORD, "at": "2026-11-24T23:30:00-05:00"})
+
+
+# -- item 4 #24 (29 Nov): the date reads as every page writes one ("28 Nov 2026"), never ISO ----------------------------------
+
+@pytest.mark.parametrize("at, day", [
+    ("2026-11-05T09:00:00+05:30", "5 Nov 2026"),        # no leading zero, as the console's en-IN dates
+    ("2026-01-31T09:00:00+05:30", "31 Jan 2026"),
+    ("2026-09-01T00:10:00+05:30", "1 Sep 2026"),        # "Sep", not the locale's "Sept"
+    ("2026-12-31", "31 Dec 2026"),                        # a bare date is read too
+])
+def test_the_date_reads_day_month_year_like_the_pages(at, day):
+    s = acktext.sentence({**RECORD, "at": at})
+    assert f"acknowledgement on {day} by operator" in s
+    assert not re.search(r"\d{4}-\d{2}-\d{2}", s)
+
+
+def test_the_date_needs_no_locale():
+    """The month names are the module's own, never the process locale's (a server set to another language)."""
+    import locale
+    before = locale.setlocale(locale.LC_TIME)
+    try:
+        locale.setlocale(locale.LC_TIME, "de_DE.UTF-8")
+    except locale.Error:
+        pytest.skip("no de_DE locale on this machine")
+    try:
+        assert "on 24 Dec 2026 by" in acktext.sentence({**RECORD, "at": "2026-12-24T10:00:00+05:30"})
+    finally:
+        locale.setlocale(locale.LC_TIME, before)
+
+
+def test_an_unreadable_date_is_said_as_it_was_recorded():
+    assert "on sometime by" in acktext.sentence({**RECORD, "at": "sometime"})
+    assert "on an unrecorded date by" in acktext.sentence({**RECORD, "at": ""})
 
 
 def test_host_derived_fields_are_escaped_on_the_cover(tmp_path):

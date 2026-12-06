@@ -38,20 +38,21 @@ from app.manager import STAGE_LOGS, STOP_MARKER, web_log_lines
 from app.rundata import PRODUCT_RULES, run_dir_for
 from app.web_runs import RUN_FILES
 from scanengine import acktext, inventory, likely_roles, oui, samehost
+from scanengine import roles as role_rules
 from scanengine.area_words import (AREA_FILE, AREA_STAGE, BEING, CHECKED, LIVE, NOT_CHECKED,  # noqa: F401 (re-exported)
                                    PARTLY, PLAIN_REASON, RECORDED, TABLE_STATES, WAITING, _FILE_REASONS,
                                    _STAGE_REASONS, _not_checked_reason, _word, area_words, coverage_words)
 from scanengine.authority import FREE_RUN_MAX
 from scanengine.auditlog import audit_files
 from scanengine.engagement import EngagementError, load_engagement
-from scanengine.report import is_plain_file
+from scanengine.report import FALLBACKS, is_plain_file, plain_fragile_reason
 from scanengine.report_plan import kev_list_missing
-from scanengine.roles import likely_role
+from scanengine.roles import likely_role, unknown_reason
 from scanengine.vulnkb.match_banner import parse_cpe
 from scanengine.report_vulns import addr_key, vuln_totals, vulns_context
 from scanengine import rules as rules_mod
 from scanengine.rules import SEVERITIES
-from scanengine.run import StageState
+from scanengine.run import COUNTS_NOT_SHOWN, StageState
 from scanengine.site import SiteError, load_site, sites_dir
 from scanengine.vulns import UNREADABLE, kb_path
 from scanengine.vulnkb.store import VulnStore
@@ -108,8 +109,9 @@ STAGE_CATALOG = {'discover': {'plain': 'Finding devices on the network',
 OUI_PATH = oui.DEFAULT_OUI             # the vendor table the engine's analyse reads (scan update-oui)
 # every file inventory.build reads, and run.json (its `started`, the auto-fragile record): the key a
 # live build is memoised on
-LIVE_INPUTS = ("run.json", "hosts.json", "ports.json", "versions.json", "smb.json", "tls.json", "ssh.json",
-               "nuclei.jsonl", "httpx.json", inventory.AGENTS_JSON, inventory.AGENTS_TXT)
+LIVE_INPUTS = ("run.json", "hosts.json", "ports.json", "filtered.json", "versions.json", "smb.json",
+               "tls.json", "ssh.json", "nuclei.jsonl", "httpx.json", inventory.AGENTS_JSON,
+               inventory.AGENTS_TXT)
 SCOPE_FILES = ("site.yml", "scope.allow", "scope.deny", "scope.fragile")
 # what inventory.build raises on a stage file that is half written or not the shape it reads
 LIVE_BUILD_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError)
@@ -279,7 +281,11 @@ class FileMemo:
                                                     parse_constant=_no_constant, parse_float=_finite)
                             except (ValueError, RecursionError):
                                 continue
-                            if isinstance(record, dict) and record.get("run") == run_id:
+                            # NEXT 443: keep lines where result is present (every guard call has one). An engine
+                            # line such as report_remade also carries a result, so an `event` key still marks a
+                            # non-guard record and is skipped: the Pipeline view counts every non-ALLOWED line refused.
+                            if (isinstance(record, dict) and record.get("run") == run_id
+                                    and "result" in record and "event" not in record):
                                 state.lines.append(record)
                 except OSError:
                     pass
@@ -350,7 +356,7 @@ class FileMemo:
         else:
             try:
                 events = compute()
-            except Exception:                    # never a feed failure: the Stop UI reads this feed
+            except Exception:                    # never a feed failure: the Stop UI reads this feed; broad: a feed view degrades per source, never breaks the feed
                 events = hit[1] if hit is not None else []
             else:
                 with self._lock:
@@ -377,7 +383,8 @@ _MEMO = FileMemo()
 
 def audit_lines(site_dir: Path, run_id: str, memo: FileMemo) -> list[dict]:
     """This run's guard lines (ALLOWED, REFUSED, ...) from the site's live and rotated audit logs,
-    each file read by byte offset and filtered on `record["run"]`. Oldest file first."""
+    each file read by byte offset and filtered on `record["run"]`, without the engine's own `event` lines
+    (NEXT 438: a re-made report is no guard call). Oldest file first."""
     out: list[dict] = []
     for path in audit_files(Path(site_dir)):
         out.extend(memo.audit_tail(path, run_id))
@@ -539,7 +546,13 @@ def _site_meta(sites_root: Path, site: str, status: dict | None, lan: bool = Fal
     # analyst view's Scope page shows it. Not in LAN_SCOPE: the client view gets nothing new
     # (review 44de95f1 SHOULD 1) only when every entry has one: else None, and the page draws no column, so a device the
     # scanner judged is never said to be on the site's list. No record: no auto-fragile host, an empty map is true
-    why = {ip: r.get("why") if isinstance(r, dict) else None for ip, r in record.items()} \
+    # NEXT 511: the analyst views read the same plain words the report prints (report.plain_fragile_reason);
+    # no new field: the map keeps its shape and its validation, only the wording is rendered.
+    # A fallback's why is the classifier's own failure text, not rule text (report.auto_rows keeps it
+    # raw for Appendix J): it is carried verbatim, never re-worded (r1 minor 4).
+    why = {ip: (r.get("why") if r.get("signature") in FALLBACKS
+                else plain_fragile_reason(r.get("why"))) if isinstance(r, dict) else None
+           for ip, r in record.items()} \
         if isinstance(record, dict) else ({} if record is None else None)
     if why and not all(isinstance(ip, str) and isinstance(w, str) and w.strip() for ip, w in why.items()):
         why = None
@@ -619,6 +632,18 @@ def _plain(value) -> bool:
     return isinstance(value, (str, int)) and not isinstance(value, bool)
 
 
+def _entry_order(entry: dict) -> tuple:
+    """NEXT 512 r3: a total order for LAN diff entries, whatever `_plain` let through.
+
+    The engine writes int ports, but a hand-edited diff.json can hold a string port beside an int
+    one; sorting those with a bare `(port, proto)` raises TypeError and the LAN feed answers 500.
+    Ints sort first (in numeric order), then anything else by its text; proto is text for the same
+    reason. For an engine-written row the order is exactly the base `(port, proto)` order."""
+    port = entry.get("port")
+    return (not isinstance(port, int), port if isinstance(port, int) else 0,
+            str(port), str(entry.get("proto") or ""))
+
+
 def _http_rows(value) -> list:
     """The device's httpx rows, `status_code` filled from the engine's `status` (an int only) when
     the row has none (scanengine/inventory.py:262). New dicts: the memo's rows stay as read."""
@@ -636,13 +661,18 @@ def _lst(value) -> list:
     return value if isinstance(value, list) else []
 
 
-def _diff_event(diff: dict, devices: list[dict], named=None) -> dict:
+def _diff_event(diff: dict, devices: list[dict], named=None, lan: bool = False) -> dict:
     """diff.json in the feed's shape: `changes[]` are `{id, opened, closed}` with `{port, proto,
     product}` entries (the engine writes `device` and bare port numbers; proto and product come from
     the inventory when it still lists the port, else None). `named` (review fb8f15f0 MUST-B): when not
     None, only these devices' entries name a product or service (both are -sV's): with versions
     stopped, the devices that get their services patch (none while the Stop is held). Accepted (pen, r4 NIT 4): after a
-    confirmed Stop an unfinished or fragile device's entry also drops the port listing's -sT name (fails closed)."""
+    confirmed Stop an unfinished or fragile device's entry also drops the port listing's -sT name (fails closed).
+
+    NEXT 512: the analyst sees a port that became filtered under its own `filtered` key, added only
+    when non-empty. The LAN shape gains no key: `lan=True` folds those ports into `closed`, which is
+    exactly the base "no longer seen open" reading and makes LAN JSON equal the base for the same
+    diff (MF1)."""
     ports = {(d["id"], p.get("port")): p for d in devices if _plain(d["id"])
              for p in d.get("ports") or [] if isinstance(p, dict) and _plain(p.get("port"))}
 
@@ -659,9 +689,23 @@ def _diff_event(diff: dict, devices: list[dict], named=None) -> dict:
         dev = c.get("device", c.get("id"))
         if not _plain(dev):
             continue
+        # NEXT 512: a port that became filtered: the host answered, a filter gave no reply. It is
+        # not closed; the analyst key stays out when empty so an unchanged diff reads as it did
+        # before.
+        filtered = [entry(dev, p) for p in _lst(c.get("filtered")) if _plain(p)]
+        closed = [entry(dev, p) for p in _lst(c.get("closed")) if _plain(p)]
+        if lan and filtered:
+            # MF1: the LAN allow-list stays exactly the base shape. Fold the filtered ports into
+            # closed ("no longer seen open", true) in the base diff's (port, proto) order, so the
+            # LAN JSON equals what base produced when every lost port read as closed. A row with
+            # nothing filtered is not touched at all: a hand-edited unsorted closed list keeps the
+            # base order, and a mixed str/int port cannot be sorted into a TypeError (r3 MINOR 1).
+            closed = sorted([*closed, *filtered], key=_entry_order)
+            filtered = []
         changes.append({"id": dev,
                         "opened": [entry(dev, p) for p in _lst(c.get("opened")) if _plain(p)],
-                        "closed": [entry(dev, p) for p in _lst(c.get("closed")) if _plain(p)]})
+                        "closed": closed,
+                        **({"filtered": filtered} if filtered else {})})
     return {"previous": diff.get("previous"), "new": diff.get("new") or [],
             "gone": diff.get("gone") or [], "agents": diff.get("agents"), "changes": changes}
 
@@ -677,8 +721,11 @@ def _diff_event(diff: dict, devices: list[dict], named=None) -> dict:
 # collected before versions (the ports listing, as ports_any/ports_none do; discover's MACs, as vendor_regex does), so they
 # change what is shown after a Stop and never what is probed. Held, a confirmed iPhone would read "Not identified yet" after a
 # Stop where main showed its likely label.
-SAFE_CONDITIONS = frozenset({"ports_all", "ports_any", "ports_none", "ports_only", "mac_private", "vendor_regex", "wazuh",
-                             "wazuh_status", "smbv1", "smb_dc", "tls_ids_any", "tls_severity_at_least", "ssh_fail"})
+# NEXT 494 r1: vendor_not_regex (a role's maker exclusion) reads the same discover-time OUI maker as vendor_regex, so it
+# is safe too: it changes what is shown after a Stop in versions, never what is probed.
+SAFE_CONDITIONS = frozenset({"ports_all", "ports_any", "ports_none", "ports_only", "mac_private", "vendor_regex",
+                             "vendor_not_regex", "wazuh", "wazuh_status", "smbv1", "smb_dc", "tls_ids_any",
+                             "tls_severity_at_least", "ssh_fail"})
 # every condition a role or finding rule may carry (ROLE_CONDITIONS: the role-only ones too, NEXT 332 review 892f29da MUST 1)
 HELD_CONDITIONS = frozenset(rules_mod.ROLE_CONDITIONS) - SAFE_CONDITIONS - {"role_in"}
 
@@ -704,7 +751,7 @@ def _rules_without_products(sites_path: Path, site: str) -> tuple[frozenset, fro
     own = Path(sites_path) / site / "rules.yml"
     try:
         rs = rules_mod.load_layers(PRODUCT_RULES, own if own.is_file() else None)
-    except Exception:
+    except Exception:  # broad: an unreadable rules file gives no held roles, never breaks the feed
         return frozenset(), frozenset()
     if rs.errors:
         return frozenset(), frozenset()
@@ -744,11 +791,11 @@ def _role_hint_events(memo: FileMemo, run_dir: Path, status: dict, stages: dict,
     def load():
         try:
             table, _ = likely_roles.load(LIKELY_TABLE)        # the entries analyse would use
-        except Exception:
+        except Exception:  # broad: an unreadable table gives no hints, never breaks the feed
             table = []
         try:
             role_rules = rules_mod.load_layers(PRODUCT_RULES, own if own.is_file() else None).roles
-        except Exception:
+        except Exception:  # broad: an unreadable rules file gives no T3, never breaks the feed
             role_rules = None                                  # no T3; the T2 hint stays
         return table, role_rules
 
@@ -759,13 +806,13 @@ def _role_hint_events(memo: FileMemo, run_dir: Path, status: dict, stages: dict,
         to it, so equal views give equal hints (r3, review 4dd79ada SHOULD-1). One that will not strip is compared whole."""
         try:
             return likely_roles.strip(d, done)
-        except Exception:
+        except (TypeError, ValueError, AttributeError):  # a device that will not strip is compared whole
             return d
 
     def site_fragile():
         try:
             return load_site(site, Path(sites_path)).scope().fragile
-        except Exception:
+        except Exception:  # broad: an unreadable site gives no fragile list, never breaks the feed
             return None
 
     def compute():
@@ -903,6 +950,15 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
     if v_stopped and not v_settled and coverage["vulns"]["word"] in (CHECKED, PARTLY):
         coverage["vulns"] = dict(coverage["services"])
 
+    # NEXT 496 r1 (product review must-fix 1) + r2 (safety review minor 1): one ports-stage
+    # answer per snapshot, for the unknown-role reason, from the very same predicate the report,
+    # the unknowns page and feed.js use — roles.ports_were_checked on this run's state and stages
+    # (area_words' own "Open ports" word, so a partial ports stage and a live run agree here).
+    # Fail closed: a failed/stopped/interrupted/skipped/absent ports stage — and an imported run,
+    # which records another tool's findings rather than a scan of each device — proves nothing
+    # about an empty port list, so "no open ports" is never claimed there.
+    ports_checked = role_rules.ports_were_checked(state, stages)
+
     # events
     def at(stage):
         entry = stages.get(stage)
@@ -942,6 +998,12 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         events.append({"t": at("discover"), "type": "device", "id": did, "record": {
             "id": did, "ips": d.get("ips") or [], "macs": d.get("macs") or [],
             "vendor": d.get("vendor") or "", "fragile": fragile, "service": "lan",
+            # NEXT 496 r2 (safety review M1): the record is sent from the live build too, before
+            # analyse has run any role rule; a reason computed here claimed "services seen, no
+            # matching rule" on every device with an open port mid-scan. Explicit null (the key
+            # stays, minor 6): only the role patch below carries the reason, and it is gated on
+            # analyse having run (shown("analyse") + the hold).
+            "unknown_why": None,
             "seen_by": (seen_by.get(next((i for i in (did, *_lst(d.get("ips"))) if isinstance(i, str)
                                and i in seen_by), None)) or None)}})
         ports = [p for p in d.get("ports") or [] if isinstance(p, dict)]
@@ -976,6 +1038,8 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             # NEXT 275 (RED 8): always carried, None when analyse gave none, so the record clears a mid-scan hint
             ("role", "analyse", bool(d.get("role")),
              {"role": d.get("role"), "role_provisional": False, "role_likely": likely_role(d),
+              # NEXT 496: the fixed reason the role is unknown (None for a named role); LAN may show it
+              "unknown_why": unknown_reason(d, ports_checked),
               # NEXT 395/406 (report/UI batch): devicewords' display words, analyst view only (LAN_PATCH lists neither)
               "gateway": _words(d.get("gateway"), 160), "brand": _words(d.get("brand"), 40)}))
         v_finished = did in v_patched
@@ -1002,7 +1066,8 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
                        "finding": {**f, "severity": _severity(f.get("severity"))}})
     if isinstance(ddata, dict):
         events.append({"t": at("analyse"), "type": "diff",
-                       "diff": _diff_event(ddata, devices or [], v_patched if v_stopped else None)})
+                       "diff": _diff_event(ddata, devices or [], v_patched if v_stopped else None,
+                                            lan=lan)})
 
     audit, logs = [], {}
     if not lan:
@@ -1035,7 +1100,11 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             "sample": False, "site": site_out, "engagement": engagement, "scope": scope, "run": run,
             "knowledge_base": kb if reads else None, "external": None, "duration": duration,
             "events": events, "totals": totals, "coverage": coverage, "shape": "analyst",
-            "meta": {"stages": STAGE_CATALOG}, "stages": stages, "logs": logs,
+            # NEXT 466(a): the counts no reader prints (scanengine.run.COUNTS_NOT_SHOWN: one tuple), so the Analyst
+            # pipeline view can leave them out as the run page and the report do. Loopback only, like the catalogue
+            # beside it: `meta` is not in LAN_TOP.
+            "meta": {"stages": STAGE_CATALOG, "counts_not_shown": list(COUNTS_NOT_SHOWN)},
+            "stages": stages, "logs": logs,
             "files": [n for n in RUN_FILES if (run_dir / n).is_file()],
             "audit_note": None if (lan or audit) else NO_AUDIT_NOTE,
             "authorisation": free_authorisation(status, engagement),       # SAFETY UI polish #16; not in LAN_TOP
@@ -1140,9 +1209,9 @@ LAN_EVENTS = {"run": ("t", "type", "state", "finished"), "sweep": ("t", "type", 
               "device": ("t", "type", "id", "record"), "update": ("t", "type", "id", "what", "port", "patch"),
               "vuln": ("t", "type", "row"), "finding": ("t", "type", "finding"), "diff": ("t", "type", "diff"),
               "done": ("t", "type")}
-LAN_RECORD = ("id", "ips", "macs", "vendor", "seen_by", "fragile", "service")
-LAN_PATCH = ("role", "role_provisional", "ports", "names", "smb", "smb_signing", "http", "web", "tls_issues",
-             "ssh", "wazuh", "wazuh_checked")
+LAN_RECORD = ("id", "ips", "macs", "vendor", "seen_by", "fragile", "service", "unknown_why")
+LAN_PATCH = ("role", "role_provisional", "unknown_why", "ports", "names", "smb", "smb_signing", "http", "web",
+             "tls_issues", "ssh", "wazuh", "wazuh_checked")
 # NEXT 275 (spec R-3): the update events LAN keeps, by `what`, an allow-list (exact str match, no folding): the `what` values
 # of the base (snapshot `wanted`); any other (role_hint, a future analyst-only update, a near-miss) never reaches LAN
 LAN_UPDATE_WHAT = ("ports", "services", "smb", "web", "tls", "ssh", "agent", "role")

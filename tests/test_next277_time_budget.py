@@ -741,10 +741,6 @@ def test_r3_should3_the_report_says_why_versions_were_not_checked(tmp_path):
 from scanengine.diff import _comparable  # noqa: E402
 from scanengine.run import BLOCKED_MARK, budget_skipped  # noqa: E402
 # Q2c: the real pipeline paths. A block and a budget skip together: what does _comparable say?
-from helpers import make_ctx                             # noqa: E402
-from scanengine.pipeline import run_pipeline             # noqa: E402
-from scanengine.stages import StageResult                # noqa: E402
-from test_pipeline import new_state, setup               # noqa: E402
 
 
 class _TickClock:

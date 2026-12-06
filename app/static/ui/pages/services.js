@@ -25,7 +25,7 @@ export function mount(host, feed, ctx) {
   // AI1 list (scanengine/stages/web.py WEB_PORTS: a port number is a hint, not proof, so it is said so) and the web check's
   // findings that name such a service. Ports not checked: "not checked", never "none".
   const AI_PORTS = { 11434: 'Ollama', 7860: 'Gradio or Langflow', 8188: 'ComfyUI', 6274: 'MCP Inspector', 6333: 'Qdrant' };
-  const AI_WORDS = /\b(mcp|ollama|gradio|langflow|comfyui|qdrant|litellm)\b/i;
+  const AI_WORDS = /\b(mcp|ollama|gradio|langflow|comfyui|qdrant|litellm|vllm|llama\.cpp|tgi|tei|huggingface|openai|anythingllm|fooocus)\b/i;
   function aiHTML() {
     const ran = ctx.model.portsChecked(feed.state), { nameOf } = ctx.ui;
     const webRan = ['checked', 'partly checked'].includes(feed.state.coverage?.web?.word);   // the web check's own tests ran in this scan

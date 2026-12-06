@@ -188,6 +188,49 @@ def test_update_kb_ubuntu_releases_passed_through(tmp_path, monkeypatch):
     assert seen["releases"] == ("noble",)
 
 
+def test_next485_an_empty_epss_file_is_refused_and_keeps_the_old_feed(tmp_path):
+    """NEXT 485 (452's twin at the EPSS feed): a header-only file is a failed feed, not a fresh one.
+    The old rows, meta and score date stay; no new score date, no stamp, no validator; the note says so."""
+    first = _run(tmp_path, [], feeds=["epss"])
+    assert first.ok, first.notes
+    path = tmp_path / "kb" / "vulnkb.sqlite"
+    store = VulnStore.open_readonly(path)
+    try:
+        old_meta = store.get_meta("epss")
+        old_row = store.get_epss("CVE-0000-3001")
+        old_stamp = store.feed_checks()["epss"]
+        assert old_meta is not None and old_meta.last_modified == "0000-01-01T00:00:00Z"
+        assert old_row is not None and old_row.score_date == "0000-01-01T00:00:00Z"
+        assert old_stamp
+    finally:
+        store.close()
+
+    files = _files()
+    files[EPSS_CURRENT] = gzip.compress(
+        b"#model_version:v9999.99.99,score_date:9999-01-01T00:00:00Z\ncve,epss,percentile\n")
+    result = _run(tmp_path, [], feeds=["epss"], files=files)
+    assert result.failed == ["epss"] and not result.ok
+    failure = [n for n in result.notes if n.startswith("epss failed:")]
+    assert len(failure) == 1, result.notes
+    assert "usable score rows" in failure[0]
+    text = result.attribution_path.read_text(encoding="utf-8")
+    assert text.startswith("PARTIAL") and "epss" in text.splitlines()[0]
+    assert {m.feed for m in result.feeds} == {"epss"}      # the old meta is still the feed's meta
+
+    store = VulnStore.open_readonly(path)
+    try:
+        assert store.get_epss("CVE-0000-3001") == old_row
+        new_meta = store.get_meta("epss")
+        assert new_meta is not None
+        for field in ("feed", "source_url", "retrieved_at", "last_modified", "content_sha256",
+                      "byte_size", "license_name", "attribution"):
+            assert getattr(new_meta, field) == getattr(old_meta, field), field
+        assert new_meta.last_modified == "0000-01-01T00:00:00Z"
+        assert store.feed_checks()["epss"] == old_stamp
+    finally:
+        store.close()
+
+
 def test_one_failing_feed_marks_attribution_partial(tmp_path):
     files = _files()
     del files[EPSS_CURRENT]
@@ -320,6 +363,38 @@ def test_wave3_item9_oval_import_stats_are_in_the_notes_per_release(tmp_path):
     assert "0 unverified rows" in cve[0] and "0 skipped (class/status)" in cve[0]
     assert "peak RSS" in cve[0]
     assert any(n.startswith("oval-jammy-usn:") for n in result.notes)
+
+
+def _refused_cve_files() -> dict[str, bytes]:
+    """The normal fixture set, with an empty (definition-less) jammy cve feed."""
+    files = _files()
+    files[OVAL_CVE_BZ2.format(release="jammy")] = bz2.compress(
+        b'<oval_definitions xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5"/>')
+    return files
+
+
+def test_next479_a_refused_oval_feed_still_adds_its_import_note(tmp_path):
+    """NEXT 479 (452 nits 1 and 2): a refused feed still reports its import ("0 rows
+    (refused: ...)") and the refusal reaches update_kb as failed == ["oval"], a PARTIAL
+    attribution file and ok False; the good feed in the same run still lands."""
+    result = _run(tmp_path, [], feeds=["oval"], files=_refused_cve_files())
+    assert result.failed == ["oval"] and not result.ok
+    import_notes = [n for n in result.notes if n.startswith("oval-jammy-cve:")]
+    assert len(import_notes) == 1, result.notes
+    assert "0 rows (refused:" in import_notes[0], import_notes[0]
+    assert any(n.startswith("oval-jammy-usn:") and " rows," in n for n in result.notes), result.notes
+    assert any(n.startswith("oval failed: OvalFormatError") for n in result.notes), result.notes
+    text = result.attribution_path.read_text(encoding="utf-8")
+    assert text.startswith("PARTIAL") and "oval" in text.splitlines()[0]
+
+
+def test_next479_the_oval_failure_note_names_the_legitimately_empty_case(tmp_path):
+    """NEXT 479 (452 nit 4): a brand-new release's feed may be legitimately empty; the failure
+    note has to say so, so an expected empty feed does not look like a broken download."""
+    result = _run(tmp_path, [], feeds=["oval"], files=_refused_cve_files())
+    failure = [n for n in result.notes if n.startswith("oval failed:")]
+    assert len(failure) == 1, result.notes
+    assert "a brand-new release's feed may be legitimately empty" in failure[0]
 
 
 def test_item19_the_nvd_note_counts_the_items_it_walked_past(tmp_path):

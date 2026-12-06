@@ -17,6 +17,11 @@ entirely").
   are lost: a ping not sent because the baseline ping got no answer, or because the address was never pinged at
   baseline, reads exactly as a lost one). ports must be a non-empty dict, else ENTIRELY.
 
+- slow_cutoff(wall_s) (T7b, v6.1 B6): the slowest baseline a check inside a wall of `wall_s` seconds can still judge as
+  slow, wall_s / SLOW_FACTOR, derived, never a literal (the guard passes lightwire's own walls: WALL_S for ssh and
+  http(s), HANDSHAKE_S for tls); None for a wall that is not a finite number > 0 (the guard then reads the baseline as
+  slow: fail closed).
+
 The constants FINAL_DELAY_S, FINAL_WALL_S (the final check) and CHECK_MAX_AGE_S (T7b's precondition on deep calls) are
 the guard's; they live here so every number of §3 is in one place."""
 import math
@@ -33,7 +38,8 @@ NOT_CHECKED = "not checked: time"
 ANSWERED, LOST = "answered", "lost"
 PING_NOT_SENT = "ping not sent: no answer at baseline"
 PING_NO_BASELINE = "ping not sent: no baseline ping"    # the address was never pinged at baseline (r1 N5)
-NOT_CHECKED_ERROR = "not checked: error"                # cut by an error, e.g. a failed audit write (r1 S1)
+NOT_CHECKED_ERROR = "not checked: internal error"       # cut by an error, e.g. a failed audit write (r1 S1); T7b B4:
+#                                                         also the record's verdict, counted as "stopped answering entirely"
 ANSWERING, ENTIRELY = "answering", "stopped answering entirely"
 VERDICTS = (PASS, SLOW, FAILED)
 
@@ -49,7 +55,7 @@ def clean_seconds(check):
             return None
         seconds = getattr(check, "seconds", None)
         return seconds if _number(seconds) else None
-    except Exception:
+    except Exception:  # broad: never raises: an unreadable check gives no seconds
         return None
 
 
@@ -62,7 +68,7 @@ def baseline(samples):
         if any(s is None for s in seconds):
             return None
         return max(seconds)
-    except Exception:
+    except (TypeError, ValueError):  # the shapes above are checked; a broken sample stays None
         return None
 
 
@@ -77,7 +83,7 @@ def verdict(base, check) -> str:
         if seconds > max(SLOW_FACTOR * base, base + SLOW_FLOOR_S):
             return SLOW
         return PASS
-    except Exception:
+    except (TypeError, ValueError, OverflowError):  # the shapes are checked; a broken comparison is FAILED
         return FAILED
 
 
@@ -89,5 +95,15 @@ def final_verdict(ports, ping) -> str:
         port_answered = any(type(v) is str and v in (PASS, SLOW) for v in ports.values())
         ping_answered = type(ping) is str and ping == ANSWERED
         return ANSWERING if port_answered or ping_answered else ENTIRELY
-    except Exception:
+    except (TypeError, ValueError):  # ports is a plain dict here; a broken value is ENTIRELY
         return ENTIRELY
+
+
+def slow_cutoff(wall_s):
+    """v6.1 B6: wall_s / SLOW_FACTOR, or None (module doc). A baseline at or above it gets no deep step."""
+    try:
+        if type(wall_s) not in (int, float) or not math.isfinite(wall_s) or wall_s <= 0:
+            return None
+        return wall_s / SLOW_FACTOR
+    except (TypeError, ValueError, OverflowError):  # a non-number is checked above; a broken cutoff is None
+        return None

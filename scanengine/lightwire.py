@@ -118,7 +118,7 @@ def _build_pin(ssl_mod):
                 or ctx.minimum_version != floor or ctx.maximum_version != ceiling):
             return None
         return ctx
-    except Exception:
+    except Exception:  # broad: an unpinnable context is refused, never a crash
         return None
 
 
@@ -226,7 +226,7 @@ def read(ip, port, kind, *, https=False, connect_s: float = CONNECT_S, handshake
             return done(None, protocol=sock.version(), cipher=sock.cipher(),
                         cert_der=sock.getpeercert(binary_form=True) or b"")
         return _http(sock, ip, deadline, cap, st, done, scheme)
-    except Exception:                      # never raises: an unforeseen failure is named
+    except Exception:                      # never raises: an unforeseen failure is named; broad: never raises: an unforeseen failure is one error answer
         return done("error")
     finally:
         for s in reversed(socks):
@@ -440,7 +440,7 @@ def check(ip, port, kind, *, https=False, connect_s: float = CONNECT_S, handshak
             st["at"] = st["handshake_at"]
             return done(None)
         return _check_http(sock, ip, deadline, st, done, scheme)
-    except Exception:                      # never raises: an unforeseen failure is named
+    except Exception:                      # never raises: an unforeseen failure is named; broad: never raises: an unforeseen failure is one error answer
         return done("error")
     finally:
         for s in reversed(socks):

@@ -474,7 +474,8 @@ def test_the_cve_section_cards_and_tables_from_a_synthetic_run(tmp_path, no_netw
     assert c["worst_device"] == {"id": "192.0.2.21", "name": "192.0.2.21", "cvss_sum": 20.6,
                                  "count": 3}
     # 0202 joins the ssh service: 3 CVEs there against Acme's 2, so ssh is the top product now
-    assert c["top_product"] == {"product": "OpenSSH 9.9p9 Ubuntu 1ubuntu0.5", "devices": 1, "cves": 3}
+    # NEXT 506: the card is a headline (product + version once); the package string stays in the annex
+    assert c["top_product"] == {"product": "OpenSSH 9.9p9", "devices": 1, "cves": 3}
     assert c["worst_cve"] == {"cve": "CVE-0000-0203", "cvss": 8.1, "epss": None, "kev": False,
                               "confidence": ["distro, no fix released"], "cvss_text": "CVSS 8.1"}
     dev = v["by_device"]
@@ -565,7 +566,7 @@ def test_the_summary_counts_the_cves_and_the_banner_only_ones(tmp_path, no_netwo
     # VULN-ACCURACY-29N: the 2 banner rows are possible (0101 the known-exploited one, first)
     assert ("Checked 7 CVEs against the services found: 3 confirmed, "
             "3 possible (listed apart, not counted), 1 ruled out by distro fixes; "
-            "3 CVEs matched on 1 device (0 known-exploited); 3 possible, listed apart in "
+            "3 CVEs matched on 1 device (0 known-exploited matches); 3 possible, listed apart in "
             "Appendix H (1 known exploited, version banner only; 1 version banner only; "
             "1 distro-patched, unverified)") in points
 
