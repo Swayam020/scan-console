@@ -193,9 +193,9 @@ def make_report(request: Request, site: str, run_id: str, token: str = Form(defa
             except OSError as exc:
                 LOG.warning("report made, run.json not updated (%s): site %s run %s", type(exc).__name__, site, run_id)
         except report.PrintError as exc:
-            raise HTTPException(status_code=503, detail=str(exc))
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except report.ReportError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         finally:
             printing.release()                     # freed whichever way the print went
     finally:

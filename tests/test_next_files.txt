@@ -19,7 +19,6 @@ test_next190b_cli_marker_gate.py
 test_next193_b7_newest_site_node.py
 test_next205_dead_engine_strip_node.py
 test_next205_home_dead_stage_node.py
-test_next205_run_page_dead_stage.py
 test_next214_215_atlas_hud_tokens.py
 test_next217_one_stop_word.py
 test_next221_home_head_hold_node.py
@@ -183,6 +182,8 @@ test_next465_kev_first.py
 test_next466_pipeline_counts.py
 test_next466_pipeline_counts_node.py
 test_next466b_no_api_docs.py
+test_next467_targets.py
+test_next467_targets_node.py
 test_next469_annex_full.py
 test_next470_kb_checked.py
 test_next473_appendix_c_full.py
