@@ -264,6 +264,17 @@ def test_report_filtered_sentence_agrees_for_one_port(tmp_path):
     assert "80 no longer answers (filtered)" in section
 
 
+def test_the_console_does_not_invent_a_filtered_count():
+    """R1 removed the not_rechecked count key entirely, so no reader shows such a count (the run page
+    went with NEXT 458a); the CLI's stage line is the console's remaining reader here."""
+    from app import views
+    from scanengine import cli
+    from scanengine.run import StageState
+    assert not hasattr(views, "COUNT_WORDS") or "not_rechecked" not in views.COUNT_WORDS
+    line = cli.stage_line("ports", StageState("done", counts={"gave_up": 0}))
+    assert "not_rechecked" not in line and "not rechecked" not in line
+
+
 # --- purge ----------------------------------------------------------------------------------------
 
 def test_filtered_json_is_derived_not_unclassified():

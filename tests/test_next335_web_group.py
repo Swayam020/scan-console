@@ -157,6 +157,16 @@ def test_the_web_stage_counts_checks(tmp_path):
     assert counts["findings"] == 3 and counts["checks"] == 2
 
 
+def test_the_role_pass_strips_it_until_web_is_done():
+    """likely_roles.strip: every not-done stage's fields read empty (spec §1), so nuclei lines streaming in during the web
+    stage never change the as-of device (the feed's memo stays a hit, test_next275 r3); a device without the key gets none."""
+    from scanengine import likely_roles
+    d = dict(t.DEVICES[0], web=[HDR], web_services={HDR: [{"ip": t.DEVICES[0]["id"], "port": 80, "results": 2}]})
+    assert likely_roles.strip(d, {"discover", "ports"})["web_services"] == {}
+    assert likely_roles.strip(d, {"discover", "ports", "web"})["web_services"] == d["web_services"]
+    assert "web_services" not in likely_roles.strip(dict(t.DEVICES[0]), {"discover"})
+
+
 # ---- r1 (pen 3 Dec, C6: what a client view may show) ----
 
 PLANT = {"x-check": [{"ip": "192.0.2.99", "port": 4433, "results": 7}]}   # values no other fixture field holds

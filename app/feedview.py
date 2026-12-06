@@ -1101,7 +1101,7 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             "knowledge_base": kb if reads else None, "external": None, "duration": duration,
             "events": events, "totals": totals, "coverage": coverage, "shape": "analyst",
             # NEXT 466(a): the counts no reader prints (scanengine.run.COUNTS_NOT_SHOWN: one tuple), so the Analyst
-            # pipeline view can leave them out as the run page and the report do. Loopback only, like the catalogue
+            # pipeline view can leave them out as the report does. Loopback only, like the catalogue
             # beside it: `meta` is not in LAN_TOP.
             "meta": {"stages": STAGE_CATALOG, "counts_not_shown": list(COUNTS_NOT_SHOWN)},
             "stages": stages, "logs": logs,
