@@ -1,0 +1,9 @@
+{
+ "service": {"state": "running", "start_type": "auto"},
+ "keys": {
+  "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion": {"values": {"ProductName": "Windows 10 Pro", "CurrentBuild": "19042", "UBR": 906, "EditionID": "Professional", "ReleaseId": "2004"}},
+  "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment": {"values": {"PROCESSOR_ARCHITECTURE": "AMD64"}},
+  "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall": {"subkeys": ["acme-sync"]},
+  "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\acme-sync": {"values": {"DisplayName": "acme file sync", "DisplayVersion": "2.0.1", "Publisher": "Acme Tools"}}
+ }
+}

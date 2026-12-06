@@ -86,3 +86,80 @@ def test_a_wildcard_in_the_hosts_input_is_refused_as_input():
         ["app.example.com"],
         ["*.example.com: a *. entry approves subdomains in scope.hosts; "
          "name the host itself to scan it"])
+
+
+# --- NEXT 90(b): a wildcard over a public suffix is refused (scope safety) ---------------------
+
+def test_a_wildcard_over_a_public_suffix_is_refused():
+    with pytest.raises(ValueError) as got:
+        parse_host_line("*.co.uk")
+    msg = str(got.value)
+    assert msg.startswith("'*.co.uk': ")
+    assert "co.uk is a public suffix" in msg and "every name under it" in msg
+
+
+def test_a_wildcard_over_a_wildcard_rule_is_refused_and_its_exception_is_allowed():
+    """`ck` is refused as one label; `co.ck` is a public suffix through the `*.ck` rule, while
+    `www.ck` is the list's exception rule and is a registrable domain someone may own."""
+    with pytest.raises(ValueError, match="public suffix"):
+        parse_host_line("*.co.ck")
+    assert parse_host_line("*.www.ck").suffix == "www.ck"
+
+
+def test_a_wildcard_over_an_ancestor_of_public_suffixes_is_refused():
+    """`*.amazonaws.com` matches at any depth, so it covers every S3 tenant just as
+    `*.s3.amazonaws.com` would."""
+    with pytest.raises(ValueError, match="public suffixes sit under amazonaws.com"):
+        parse_host_line("*.amazonaws.com")
+
+
+def test_exact_entries_and_non_suffix_wildcards_still_load():
+    assert parse_host_line("co.uk") == HostPattern(text="co.uk", wildcard=False, suffix="co.uk")
+    pat = parse_host_line("*.example.com")
+    assert pat.wildcard and pat.suffix == "example.com"
+
+
+def test_a_single_label_wildcard_keeps_the_one_label_reason():
+    with pytest.raises(ValueError, match="one label"):
+        parse_host_line("*.com")
+
+
+def test_a_public_suffix_wildcard_in_scope_hosts_names_file_and_line(tmp_path):
+    path = tmp_path / HOSTS_FILE
+    path.write_text("# c\n*.co.uk\n", encoding="utf-8")
+    with pytest.raises(ValueError) as got:
+        load_host_patterns(path)
+    assert str(got.value).startswith(f"{path}:2: ")
+    assert "co.uk is a public suffix" in str(got.value)
+
+
+def test_a_wildcard_cannot_be_judged_when_the_list_is_missing(tmp_path, monkeypatch):
+    from scanengine import publicsuffix            # the module this item adds; imported here so the
+    monkeypatch.setattr(publicsuffix, "PSL", tmp_path / "gone.dat")   # rest of the file still collects on base
+    publicsuffix._rules.cache_clear()
+    with pytest.raises(ValueError) as got:
+        parse_host_line("*.example.com")
+    msg = str(got.value)
+    assert "public suffix list cannot be read" in msg
+    assert "2024-01-07" in msg and "refusing the wildcard" in msg
+    assert parse_host_line("app.example.com").text == "app.example.com"   # exact names are unchanged
+
+
+def test_a_wildcard_is_refused_when_the_list_sha_differs(tmp_path, monkeypatch):
+    from scanengine import publicsuffix
+    fake = tmp_path / "psl.dat"
+    fake.write_text("com\n", encoding="utf-8")
+    monkeypatch.setattr(publicsuffix, "PSL", fake)
+    monkeypatch.setattr(publicsuffix, "PSL_SHA256", "0" * 64)
+    publicsuffix._rules.cache_clear()
+    with pytest.raises(ValueError, match="not the pinned copy"):
+        parse_host_line("*.example.com")
+
+
+def test_split_hosts_gives_a_public_suffix_wildcard_the_suffix_reason():
+    names, problems = split_hosts("app.example.com *.co.uk")
+    assert names == ["app.example.com"]
+    assert len(problems) == 1 and "co.uk is a public suffix" in problems[0]
+    # the ordinary wildcard keeps today's input reason (parse passes, split refuses after)
+    assert split_hosts("*.example.com")[1] == [
+        "*.example.com: a *. entry approves subdomains in scope.hosts; name the host itself to scan it"]

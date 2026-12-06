@@ -71,7 +71,11 @@ def test_progress_never_raises():
               {"stages": {"ports": {"state": "running", "started": T0.isoformat(), "counts": []}}},
               {"stages": {"ports": {"state": "running", "started": "garbage", "counts": {"estimate_s": 100}}}},
               {"stages": {"ports": {"state": "running", "started": 12, "counts": {"estimate_s": 100}}}},
-              {"stages": {7: {"state": "running"}}}, [], "x"]
+              {"stages": {7: {"state": "running"}}}, [], "x",
+              # MF1: math.isfinite raises OverflowError for an int above float range (a junk run.json)
+              {"stages": {"ports": {"state": "running", "started": T0.isoformat(), "counts": {"estimate_s": 10 ** 400}}}},
+              # MF1: elapsed * 100 // a positive subnormal float gives inf, and int(inf) raises OverflowError
+              {"stages": {"ports": {"state": "running", "started": T0.isoformat(), "counts": {"estimate_s": 1e-320}}}}]
     for shape in shapes:
         body = progress_fields(shape, run_dir(), now=at(40))
         assert body["step_pct"] is None and body["step_over"] is False, shape

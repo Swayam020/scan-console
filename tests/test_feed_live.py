@@ -562,7 +562,7 @@ def test_the_live_feed_on_the_fake_engine_ends_equal_to_the_finished_snapshot(tm
         url = f"/api/runs/{site}/{run_id}/feed"
         cursor, seen = None, []
         for k, stage in enumerate(live_fixture.ORDER):
-            assert wait_on(proc, lambda: stage_state(stage) == "running"), stage
+            assert wait_on(proc, lambda stage=stage: stage_state(stage) == "running"), stage
             r = rig.client.get(url + (f"?since={cursor}" if cursor else ""))
             assert r.status_code == 200, r.text
             body = r.json()
@@ -575,7 +575,7 @@ def test_the_live_feed_on_the_fake_engine_ends_equal_to_the_finished_snapshot(tm
             seen.append((len(of(body, "device")), len(of(body, "update", what="ports")),
                          len(of(body, "update", what="services"))))
             gate.write_text(str(k + 1))
-            assert wait_on(proc, lambda: stage_state(stage) == "done"), stage
+            assert wait_on(proc, lambda stage=stage: stage_state(stage) == "done"), stage
         assert seen == [(0, 0, 0), (6, 0, 0), (6, 6, 0), (6, 6, 6), (6, 6, 6)]
         assert wait_until(lambda: proc.poll() is not None, WAIT) and proc.returncode == 0
         assert wait_until(lambda: rig.manager._active is None, WAIT)

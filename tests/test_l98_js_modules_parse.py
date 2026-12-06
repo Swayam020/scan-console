@@ -13,12 +13,13 @@ from pathlib import Path
 
 import pytest
 
+from node_timeout import NODE_TIMEOUT
+
 APP = Path(__file__).resolve().parent.parent / "app"
 ROOTS = (APP / "static", APP / "static_analyst")
 TOOLS = Path("/data/agentic/ui-rework-tools")
 PLAYWRIGHT_NODE = TOOLS / ".venv" / "lib" / "python3.13" / "site-packages" / "playwright" / "driver" / "node"
 WORKERS = 8
-TIMEOUT = 30          # s for one file's check
 
 
 def _node() -> tuple[tuple[str, dict] | None, str | None]:
@@ -34,7 +35,7 @@ def _node() -> tuple[tuple[str, dict] | None, str | None]:
     why = []
     for path, env in tries:
         try:
-            r = subprocess.run([path, "--version"], env=env, capture_output=True, text=True, timeout=TIMEOUT)
+            r = subprocess.run([path, "--version"], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
         except (OSError, subprocess.SubprocessError) as exc:
             why.append(f"{path}: {exc!r}")
             continue
@@ -65,7 +66,7 @@ def _check(src: Path, tmp: Path, i: int) -> tuple[Path, int, str]:
     copy = tmp / f"{i:04d}-{src.stem}.mjs"
     shutil.copyfile(src, copy)
     path, env = NODE
-    r = subprocess.run([path, "--check", str(copy)], env=env, capture_output=True, text=True, timeout=TIMEOUT)
+    r = subprocess.run([path, "--check", str(copy)], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     return src, r.returncode, (r.stderr or r.stdout).strip()
 
 

@@ -4,18 +4,40 @@ tests/fake_quickstart.py), through tests/test_p2_stop_end_to_end.py's `Rig`; sig
 the sender, one layer (tests/test_manager_stop_own.py's `sent`). Synthetic data only (RFC 5737), no
 network, no real scan."""
 import json
+import signal
+from contextlib import contextmanager
 from datetime import datetime
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
+from app import manager as manager_module
 from app.feedview import AREA_STAGE, NOT_CHECKED
 from test_manager import runs_root, wait_until  # noqa: F401
-from test_manager_stop_own import sent, sigints  # noqa: F401
-from test_p2_stop_end_to_end import WAIT, rig_of, run_state  # noqa: F401
+from test_manager_stop_own import FakeClock, in_thread, sent, sigints  # noqa: F401
+from test_p2_stop_end_to_end import WAIT, rig_of, run_state, stop_click  # noqa: F401
 
 KINDS = ("classic", "quickstart")
 STOP_FIELDS = {"kind", "stoppable", "stopping", "stop_failed", "stop_phase"}
+
+
+@contextmanager
+def frozen_stop_clock():
+    """The manager's own clock (tests/test_manager_stop_own.py's FakeClock, NEXT 375) frozen for the
+    stop window only, `patch.object` restoring the real one on every path: a stop's stop_grace and
+    post_grace never run out on the wall clock, so the one stop sequence ends when the child itself
+    exits - the event - never in a SIGKILL because a loaded machine did not schedule the fake inside
+    stop_grace (the 5 Dec suite: killpg SIGKILL of the engine, then state idle, the wait for the
+    held answer timed out).
+    Two other reads of app.manager.time during the window are harmless: `_slot_flock`'s retry
+    deadline (the stop never holds that lock - a start, a prune and the watcher itself take it), and
+    the watcher's `_sweep_died_alone` -> `_tools_gone` deadline (manager.py:1142,1173,1688-1692)
+    once the child exits. The answered fake saves `stopped` before it exits
+    (fake_quickstart.py:513), so the sweep returns at its state check; and a deadline set under the
+    freeze is past the moment the clock is restored, so neither read can wait on the freeze."""
+    with patch.object(manager_module, "time", FakeClock()):
+        yield
 
 
 def run_page_status(rig, run) -> dict:
@@ -24,19 +46,37 @@ def run_page_status(rig, run) -> dict:
     return r.json()
 
 
-def stop_from_the_run_page(kind, rig_of, sent):  # noqa: F811
+def stop_from_the_run_page(kind, rig_of, sent, *, knobs=None, phase=None):  # noqa: F811
     """Start a run of `kind`, read Stop's source the way the run page does (its `/status` `own`),
-    and POST the stop with that page's run id."""
+    and POST the stop with that page's run id. `knobs` go to the fake's start. `phase` is where the
+    console must end: `answered` (a quickstart whose child printed its honest `ran` on the SIGINT)
+    or `idle` (a quickstart that printed nothing; a classic run idles either way). Every click runs
+    in a thread joined on WAIT, so a stop that never returns fails closed with the state it was in,
+    never hanging the suite (NEXT 563). Only `answered` freezes the manager's clock
+    (frozen_stop_clock): it ends on the child's own exit; `no-answer` is the console's own forced
+    stop, on the real clock, and its click pins the SIGKILL that is its only end."""
     rig = rig_of(kind)
-    run = rig.start()
+    run = rig.start(knobs)
     own = run_page_status(rig, run)["own"]
     assert set(own) == STOP_FIELDS
     assert own["kind"] == kind and own["stoppable"] is True
     assert own["stopping"] is False and own["stop_failed"] is False
-    r = rig.post(action="stop", run=run.run_id)              # the id the run page was opened on
+    # every click posts the id the run page was opened on
+    if phase == "answered":
+        with frozen_stop_clock():
+            t, out = in_thread(lambda: rig.post(action="stop", run=run.run_id))
+            t.join(WAIT)
+    else:
+        t, out = in_thread(lambda: rig.post(action="stop", run=run.run_id))
+        t.join(WAIT)
+    assert not t.is_alive(), f"the stop never came back: state {rig.state()}"
+    assert out, f"the stop raised, no reply: {out.error!r}; state {rig.state()}"
+    r = out[0]
     assert r.status_code == 202, r.text
     assert r.json() == {"stopped": run.run_id, "status": "stopped"}
     assert len(sigints(sent)) == 1
+    if phase == "idle":                    # FAKE_IGNORE_SIGINT: the console's SIGKILL is the only end
+        assert ("killpg", rig.qs.procs[-1].pid, signal.SIGKILL) in sent
     assert run_state(run.run_dir) == "stopped"
     # the P1 feed of that run: every area whose step did not finish reads "not checked in this scan"
     feed = rig.client.get(f"/api/runs/{run.site}/{run.run_id}/feed")
@@ -47,16 +87,18 @@ def stop_from_the_run_page(kind, rig_of, sent):  # noqa: F811
     assert unfinished, stages
     coverage = feed.json()["coverage"]
     assert {area: coverage[area]["word"] for area in unfinished} == dict.fromkeys(unfinished, NOT_CHECKED)
-    # the console holds no live run again and no stop flag is set. A classic run leaves the state
-    # idle; a quickstart call's answer, printed before the stop, is held (`answered`, `ran`: spec S10,
-    # R4), never the "stopped before answering" screen
-    if kind == "classic":
-        assert wait_until(lambda: rig.state()["phase"] == "idle", WAIT), rig.state()
-        assert rig.state()["here"] is False
-    else:
+    # the console holds no live run again and no stop flag is set. A console whose stop was
+    # confirmed holds the child's own answer (`answered`, `ran`: spec S10, R4); one whose call
+    # printed nothing ends idle, not answered: no "stopped before answering" screen. A classic
+    # run idles either way.
+    if phase == "answered":
         assert wait_until(lambda: rig.state()["phase"] == "answered", WAIT), rig.state()
         after = rig.state()
         assert after["answer"]["status"] == "ran" and after["run"]["state"] == "stopped"
+    else:
+        assert wait_until(lambda: rig.state()["phase"] == "idle", WAIT), rig.state()
+        assert rig.state()["here"] is False
+        assert rig.state()["answer"] is None                 # ends idle, not answered with nothing
     after = rig.state()
     assert after["kind"] is None and after["stop_phase"] is None
     assert {k: after[k] for k in ("stoppable", "stopping", "stop_failed")} == dict.fromkeys(
@@ -68,8 +110,20 @@ def test_stop_a_classic_run_from_its_run_page(rig_of, sent):  # noqa: F811
     stop_from_the_run_page("classic", rig_of, sent)
 
 
-def test_stop_a_quickstart_run_from_its_run_page(rig_of, sent):  # noqa: F811
-    stop_from_the_run_page("quickstart", rig_of, sent)
+@pytest.mark.parametrize("knobs, phase", [
+    ({}, "answered"),                                    # the child prints its honest `ran` on the SIGINT
+    ({"FAKE_IGNORE_SIGINT": "1"}, "idle"),               # it prints nothing: the console's forced stop
+], ids=["answer-held", "no-answer"])
+def test_stop_a_quickstart_run_from_its_run_page(knobs, phase, rig_of, sent):  # noqa: F811
+    """A quickstart run stopped from its run page, at both ends spec S10 allows, each proved
+    deterministically: the child's own answer to the SIGINT is held (`answered`, `ran`, the run
+    `stopped`; S10, R4), or the call printed nothing and the console ends idle, not answered - the
+    stop recorded in run.json either way. `answer-held` freezes the manager's clock for the stop
+    (NEXT 563), so stop_grace never force-kills a child the loaded machine did not schedule inside
+    it; `no-answer` is the forced stop itself: FAKE_IGNORE_SIGINT makes the fake ignore the SIGINT,
+    so only the console's own SIGKILL after stop_grace ends it, independent of load (asserted at
+    the sender)."""
+    stop_from_the_run_page("quickstart", rig_of, sent, knobs=knobs, phase=phase)
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -152,7 +206,7 @@ def test_the_kit_stop_fails_gives_not_stopped_and_stop_failed(kind, rig_of, sent
     try:
         run = rig.start()
         engine = rig.manager._active["proc"]
-        r = rig.post(action="stop", run=run.run_id)
+        r = stop_click(rig, run.run_id)
         assert r.status_code == 409 and r.json()["error"] == "not_stopped", r.text
         own = run_page_status(rig, run)["own"]
         assert own is not None and own["stop_failed"] is True and own["stoppable"] is False

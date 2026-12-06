@@ -614,11 +614,32 @@ def test_the_host_counts_agree_with_the_tiles_for_a_low_no_fix_kev_row():
     assert len([r for s in web["services"] for r in s["rows"]]) == 1
 
 
+_LIKELY_RE = re.compile(r"likely\s+(?:patched|backported)", re.IGNORECASE)
+
+
 def unmodified_likely(text):
-    """Every `likely patched|backported` not directly preceded by `most` (any case, any whitespace)."""
-    import re
-    return [m.group(0) for m in re.finditer(r"(?:(\w+)\s+)?likely\s+(?:patched|backported)", text, re.I)
-            if not (m.group(1) and m.group(1).lower() == "most")]
+    r"""Every `likely patched|backported` not directly preceded by `most` (any case, any whitespace).
+
+    NEXT 614: search for the phrase itself and read the one word before it; do not regex a
+    `(?:(\w+)\s+)?` prefix. On the rendered page that prefix made the engine try every start
+    position of every word run, and the report carries an 11,899-char unbroken run: 14 s on the
+    main page and 13 s on the annex, versus 0.012 s here. Whether anything matches is the same
+    either way (differential fuzz over 300,000 random token strings: 0 differences in emptiness),
+    and every caller compares to [] or tests truthiness, so the asserts are no weaker. What comes
+    back can differ: this helper returns the phrase without a preceding word, and its boundary
+    check is stricter, so a word glued to a preceding one no longer counts as `most` ("likely
+    backportedmost likely patched": 2 hits here, 1 with the old pattern)."""
+    out = []
+    for m in _LIKELY_RE.finditer(text):
+        i = m.start()
+        j = i
+        while j > 0 and text[j - 1].isspace():        # the whitespace between the phrase and a preceding word
+            j -= 1
+        most = (j < i and j >= 4 and text[j - 4:j].lower() == "most"
+                and (j == 4 or not (text[j - 5].isalnum() or text[j - 5] == "_")))
+        if not most:
+            out.append(m.group(0))
+    return out
 
 
 def test_next95_c1_the_most_likely_pin_is_case_insensitive_and_allows_any_whitespace():

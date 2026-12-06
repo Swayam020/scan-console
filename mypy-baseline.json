@@ -1,0 +1,11 @@
+{
+ "files": {},
+ "follow_imports": "silent",
+ "python_version": "3.13",
+ "targets": [
+  "scanengine/guard.py",
+  "scanengine/pipeline.py",
+  "scanengine/cli.py",
+  "app/manager.py"
+ ]
+}

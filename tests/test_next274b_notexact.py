@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from scanengine import report, vulns
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -103,7 +104,7 @@ def run(cases, tmp_path):
     (tmp_path / "h.mjs").write_text(HARNESS)
     path, env = NODE
     r = subprocess.run([path, str(tmp_path / "h.mjs"), UI.as_uri(), json.dumps(cases)], env=env, capture_output=True,
-                       text=True, timeout=60)
+                       text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 

@@ -3,7 +3,8 @@
 An engagement records who approved which ranges and hostnames, under which profiles, for how long,
 and the hash of the site's scope files at approval time (spec §8b). The file carries a `checksum:`
 over that whole approval, so an edit to anything in it — the window, a range, a host, a profile,
-the intensity cap, the approver — is a refusal, not a widening. Both hashes are checksums, not
+the intensity cap, the approver, the optional `credentialed:` clause — is a refusal, not a
+widening. Both hashes are checksums, not
 signatures: any edit to a scope file, or to this file, makes the engagement stale until a new one
 is written. Every refusal is an EngagementError naming the file and the field.
 """
@@ -18,9 +19,10 @@ from pathlib import Path
 
 import yaml
 
+from scanengine.cloudgate import CloudBlock, CloudRefusal, parse_engagement_cloud
 from scanengine.hostscope import matches_any, normalise
 from scanengine.intensity import KEYS, Intensity, parse_intensity
-from scanengine.scope import Scope
+from scanengine.scope import Scope, ip_key
 from scanengine.site import (FRAGILE_BUDGET_MAX, FRAGILE_BUDGET_MIN, FRAGILE_DEEP_MAX, FRAGILE_MODES, FragileSettings,
                              Site, SiteError, fragile_net, scope_sha256)
 
@@ -28,10 +30,31 @@ EID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$")
 SHA_RE = re.compile(r"[0-9a-f]{64}")
 PROFILES = ("quick", "standard", "full")
 APPROVER_KEYS = ("name", "role", "email")
+# the `credentialed:` clause's keys, and the closed method list: the Linux plan adds "ssh" later
+CRED_KEYS = ("hosts", "methods", "timeout_s", "max_hosts")
+CRED_METHODS = ("smb-registry",)
+CRED_TIMEOUT_MIN, CRED_TIMEOUT_MAX = 10, 300      # per host, seconds
+CRED_MAX_HOSTS_MIN, CRED_MAX_HOSTS_MAX = 1, 200
+CRED_TIMEOUT_DEFAULT, CRED_MAX_HOSTS_DEFAULT = 60, 20
+CRED_HOST_CAP = 1024                # a clause's total addresses, before any per-host expansion:
+                                    # four /24s, and the largest thing `cred_hosts` may walk
 
 
 class EngagementError(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class Credentialed:
+    """The `credentialed:` clause: which hosts of this approval may be logged into, and how.
+
+    `hosts` holds what the file said, normalised: an address becomes `<ip>/32` and a CIDR keeps its
+    network spelling, so a host written two ways is one host. The clause is an approval and nothing
+    more — the run-time drop of denied, fragile and out-of-range addresses is `cred_hosts`."""
+    hosts: tuple[str, ...]               # normalised <ip>/32 or CIDR
+    methods: tuple[str, ...]             # every entry in CRED_METHODS, no duplicates
+    timeout_s: int = CRED_TIMEOUT_DEFAULT
+    max_hosts: int = CRED_MAX_HOSTS_DEFAULT
 
 
 @dataclass(frozen=True)
@@ -62,6 +85,12 @@ class Engagement:
     fragile_mode: str | None = None
     fragile_deep: tuple[str, ...] | None = None
     fragile_ot_light: bool | None = None
+    # NEXT 464a (spec §2): optional `cloud:` block, the AWS accounts and regions this approval covers.
+    # Present, it joins the checksum; absent, the approval hashes exactly as before.
+    cloud: CloudBlock | None = None
+    # site.yml's sibling in this file: the credentialed hosts this approval covers, None when the
+    # file has no `credentialed:` clause (every approval written before M6b-win, and most after)
+    credentialed: Credentialed | None = None
 
 
 def _require(doc: dict, key: str, where: str):
@@ -197,6 +226,130 @@ def _net(text) -> ipaddress.IPv4Network | None:
     return net if isinstance(net, ipaddress.IPv4Network) else None
 
 
+def _cred_hosts_value(value, where: str) -> tuple[str, ...]:
+    """`credentialed.hosts`: a non-empty list of strict IPv4 addresses and CIDRs, normalised — an
+    address becomes `<ip>/32`, a CIDR keeps its network spelling. A dash range, a hostname, an IPv6
+    address and host bits in a prefix are all refusals: the clause names hosts to log into."""
+    if not isinstance(value, (list, tuple)) or not value:
+        raise EngagementError(f"{where}: credentialed.hosts: must be a non-empty list of IPv4 "
+                              "addresses or CIDRs")
+    hosts, total = [], 0
+    for item in value:
+        net = _net(item) if isinstance(item, str) else None
+        if net is None:
+            raise EngagementError(f"{where}: credentialed.hosts: {item!r} is not an IPv4 address "
+                                  "or a strict IPv4 CIDR")
+        total += net.num_addresses
+        hosts.append(str(net))
+    if total > CRED_HOST_CAP:
+        raise EngagementError(f"{where}: credentialed.hosts: names {total} addresses, over the "
+                              f"cap of {CRED_HOST_CAP} (NEXT 623a minor 5)")
+    return tuple(hosts)
+
+
+def _cred_methods_value(value, where: str) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)) or not value:
+        raise EngagementError(
+            f"{where}: credentialed.methods: must be a non-empty list of "
+            f"{' or '.join(CRED_METHODS)}")
+    methods = []
+    for item in value:
+        if item not in CRED_METHODS:
+            raise EngagementError(
+                f"{where}: credentialed.methods: {item!r} is not one of {', '.join(CRED_METHODS)}")
+        if item in methods:
+            raise EngagementError(f"{where}: credentialed.methods: {item} is listed twice")
+        methods.append(item)
+    return tuple(methods)
+
+
+def _cred_int(value, field: str, where: str, low: int, high: int) -> int:
+    """An optional bounded int; absent yields its default. bool is an int in Python, so `True` for a
+    timeout is a refusal rather than a 1-second login budget."""
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise EngagementError(f"{where}: credentialed.{field}: must be an integer from {low} to "
+                              f"{high}, got {value!r}")
+    return value
+
+
+def parse_credentialed(doc, where: str) -> Credentialed | None:
+    """The engagement document's optional `credentialed:` clause, checked the way every other block
+    in this file is: an EngagementError naming the file and the field. No clause, or one written as
+    `credentialed:` with nothing under it, is no clause at all — an approval that never asked for a
+    credentialed check reads exactly as it did before this clause existed."""
+    if not isinstance(doc, dict) or doc.get("credentialed") is None:
+        return None
+    block = doc["credentialed"]
+    if not isinstance(block, dict):
+        raise EngagementError(f"{where}: credentialed: must be a mapping of hosts and methods")
+    unknown = sorted(str(k) for k in block if k not in CRED_KEYS)
+    if unknown:
+        raise EngagementError(f"{where}: credentialed: unknown key(s) {', '.join(unknown)} "
+                              f"(known: {', '.join(CRED_KEYS)})")
+    for key in ("hosts", "methods"):
+        if key not in block:
+            raise EngagementError(f"{where}: credentialed.{key}: missing required key")
+    timeout = block.get("timeout_s", CRED_TIMEOUT_DEFAULT)
+    max_hosts = block.get("max_hosts", CRED_MAX_HOSTS_DEFAULT)
+    return Credentialed(hosts=_cred_hosts_value(block["hosts"], where),
+                        methods=_cred_methods_value(block["methods"], where),
+                        timeout_s=_cred_int(timeout, "timeout_s", where,
+                                            CRED_TIMEOUT_MIN, CRED_TIMEOUT_MAX),
+                        max_hosts=_cred_int(max_hosts, "max_hosts", where,
+                                            CRED_MAX_HOSTS_MIN, CRED_MAX_HOSTS_MAX))
+
+
+def _credentialed_doc(cred: Credentialed) -> dict:
+    """The clause as written and as hashed: all four keys always, since `hosts` and `methods` are
+    required and the other two always carry a value (their default when the file gave none), so one
+    clause hashes one way however it was spelled."""
+    return {"hosts": list(cred.hosts), "methods": list(cred.methods),
+            "timeout_s": cred.timeout_s, "max_hosts": cred.max_hosts}
+
+
+def _hosts_in_ranges(hosts, ranges, where: str) -> None:
+    """Every credentialed host inside an approved range: the clause narrows the approval, never
+    widens it, so the walk is `_in_scope`'s with the engagement's own ranges on the allow side."""
+    allowed = [n for n in map(_net, ranges) if n is not None]
+    for text in hosts:
+        net = _net(text)
+        if net is None or not any(net.subnet_of(a) for a in allowed):
+            raise EngagementError(f"{where}: credentialed.hosts: {text} is not inside this "
+                                  "engagement's ranges")
+
+
+def _cred_hosts_clean(hosts, scope: Scope, where: str) -> None:
+    """Spec §3.3: a host the site denies or calls fragile may not be signed into, even though it is
+    inside the approved ranges. Checked at write time on the clause's networks; `cred_hosts` checks
+    again at run time, because both sets can change after approval."""
+    for text in hosts:
+        net = _net(text)
+        if net is None:
+            continue                      # already refused by _cred_hosts_value
+        if any(net.overlaps(d) for d in scope.deny):
+            raise EngagementError(f"{where}: credentialed.hosts: {text} overlaps a scope.deny "
+                                  "network")
+        if any(net.overlaps(f) for f in scope.fragile_nets()):
+            raise EngagementError(f"{where}: credentialed.hosts: {text} overlaps a scope.fragile "
+                                  "network")
+
+
+def cred_hosts(eng: Engagement, scope: Scope, method: str) -> list[str] | None:
+    """The checksum makes an edited clause refuse at load; this re-check is the run-time
+    brake, because scope.deny and scope.fragile can change after approval."""
+    clause = eng.credentialed
+    if clause is None or method not in clause.methods:
+        return None
+    ranges = [n for n in map(_net, eng.ranges) if n is not None]
+    out: set[str] = set()
+    for text in clause.hosts:
+        for addr in _net(text).hosts():       # a /32 yields its one address, a /30 its two usable
+            ip = str(addr)
+            if any(addr in r for r in ranges) and scope.allows(ip) and not scope.is_fragile(ip):
+                out.add(ip)
+    return sorted(out, key=ip_key)
+
+
 def _engagement(where: str, eid: str, site_name: str, doc) -> Engagement:
     """Validate an engagement document, read from a file or built in memory, into an Engagement."""
     if not isinstance(doc, dict):
@@ -240,11 +393,20 @@ def _engagement(where: str, eid: str, site_name: str, doc) -> Engagement:
     fragile_mode = _fragile_mode(doc["fragile_mode"], where) if "fragile_mode" in doc else None
     fragile_deep = _fragile_deep(doc["fragile_deep"], where) if "fragile_deep" in doc else None
     fragile_ot_light = _fragile_ot_light(doc["fragile_ot_light"], where) if "fragile_ot_light" in doc else None
+    # NEXT 464a: the optional cloud block is parsed strictly, and present-but-null is refused like
+    # every other "present must say something" key (sector:). A CloudRefusal becomes the loader's
+    # EngagementError, naming the field and never a value.
+    try:
+        cloud = parse_engagement_cloud(doc["cloud"]) if "cloud" in doc else None
+    except CloudRefusal as exc:
+        raise EngagementError(f"{where}: {exc}") from None
+    credentialed = parse_credentialed(doc, where)
     return Engagement(id=eid, site=site_name, approver_name=name, approver_role=role,
                       approver_email=email, approved_on=approved_on, start=start, end=end,
                       ranges=ranges, profiles=profiles, scope_sha256=sha, intensity=intensity,
                       hosts=hosts, sector=sector, frameworks=frameworks, time_budget_s=time_budget_s,
-                      fragile_mode=fragile_mode, fragile_deep=fragile_deep, fragile_ot_light=fragile_ot_light)
+                      fragile_mode=fragile_mode, fragile_deep=fragile_deep, fragile_ot_light=fragile_ot_light,
+                      cloud=cloud, credentialed=credentialed)
 
 
 def _fragile_mode(value, where: str) -> str:
@@ -419,6 +581,10 @@ def engagement_checksum(eng: Engagement) -> str:
     `load_engagement` refusing the file. It is a checksum, not a signature: it catches an edit of a
     file somebody could as easily re-hash — it does not prove who approved, and someone with write
     access to the file who forges both the change and the line is not stopped by it.
+
+    The `credentialed:` clause joins the payload only when the engagement has one, as an optional
+    intensity block always did: an approval that never asked for a credentialed check keeps the hash
+    it was written with, so this changes nothing for it.
     """
     intensity = None if eng.intensity is None else _intensity_doc(eng.intensity)
     payload = {"id": eng.id, "site": eng.site,
@@ -445,6 +611,11 @@ def engagement_checksum(eng: Engagement) -> str:
         payload["fragile_deep"] = list(eng.fragile_deep) if eng.fragile_deep else "none"
     if eng.fragile_ot_light is not None:
         payload["fragile_ot_light"] = eng.fragile_ot_light
+    if eng.cloud is not None:              # NEXT 464a: absent keeps the old hash byte for byte; present is bound
+        payload["cloud"] = {"aws": {"accounts": list(eng.cloud.accounts),
+                                    "regions": list(eng.cloud.regions)}}
+    if eng.credentialed is not None:       # M6b-win: absent keeps the old hash byte for byte
+        payload["credentialed"] = _credentialed_doc(eng.credentialed)
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -459,10 +630,13 @@ def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
                    start: datetime, end: datetime, approved_on: date,
                    intensity: Intensity | None = None,
                    hosts: tuple[str, ...] | list[str] = (), sector: str | None = None,
-                   frameworks: tuple[str, ...] | list[str] = ()) -> Path:
+                   frameworks: tuple[str, ...] | list[str] = (), *,
+                   credentialed: Credentialed | None = None) -> Path:
     """Write engagements/<eid>.yml for an approved window, with a `checksum:` over the whole
     approval; refuses to overwrite an existing one. Approval is of ranges, of hostnames, or of
-    both — one of the two has to name something to scan."""
+    both — one of the two has to name something to scan. A `credentialed:` clause joins the
+    approval, the checksum and the file, and every host in it must sit inside the ranges this file
+    already approves: the clause narrows what was signed, it never widens it."""
     f = _engagement_path(site, eid)
     where = str(f)
     try:
@@ -481,10 +655,16 @@ def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
                        **({"sector": sector} if sector is not None else {}),
                        **({"frameworks": list(frameworks)} if frameworks else {}),
                        **({"intensity": _intensity_doc(intensity)}
-                          if intensity is not None else {})})
-    _in_scope(site.scope(), eng.ranges, site, where)
+                          if intensity is not None else {}),
+                       **({"credentialed": _credentialed_doc(credentialed)}
+                          if credentialed is not None else {})})
+    scope = site.scope()
+    _in_scope(scope, eng.ranges, site, where)
     if eng.hosts:
         _hosts_approved(eng.hosts, site, where)
+    if eng.credentialed is not None:
+        _hosts_in_ranges(eng.credentialed.hosts, eng.ranges, where)
+        _cred_hosts_clean(eng.credentialed.hosts, scope, where)
     if f.exists():
         raise EngagementError(f"{f}: engagement already exists; write a new id rather than "
                               "overwrite an approval")
@@ -504,6 +684,8 @@ def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
         doc["sector"] = eng.sector
     if eng.frameworks:
         doc["frameworks"] = list(eng.frameworks)
+    if eng.credentialed is not None:
+        doc["credentialed"] = _credentialed_doc(eng.credentialed)   # the block, before the checksum
     doc["checksum"] = engagement_checksum(eng)     # what load_engagement recomputes on every read
     f.parent.mkdir(parents=True, exist_ok=True)        # nothing is written until every check passes
     f.write_text("# Written approval to scan (spec §8b). Holds no secrets.\n"
@@ -513,7 +695,7 @@ def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
 
 def check(eng: Engagement, site: Site, target_range: str | None, profile: str,
           now: datetime, current_sha256: str | None = None,
-          host: str | None = None) -> list[str]:
+          host: str | None = None, *, needs_credentialed: str | None = None) -> list[str]:
     """Every reason this run may not go ahead now; empty means OK. Problems are lines, not raises.
 
     `current_sha256`: the site's scope files as they hash now, when the caller has already read them
@@ -525,6 +707,10 @@ def check(eng: Engagement, site: Site, target_range: str | None, profile: str,
     tests: the name must be one this engagement carries, and still one the site's `scope.hosts`
     allows as that file reads now. `target_range` None skips the range test altogether — judge the
     approval itself, which is what a caller whose engagement may approve names only has to do.
+
+    `needs_credentialed`: the method a stage the caller was ASKED for by name logs in with, so an
+    approval covering no such host is a refusal rather than a stage skipping twenty minutes in. A
+    caller running a profile's own stage list passes nothing: a stage nobody named skips itself.
     """
     if not isinstance(now, datetime) or now.tzinfo is None or now.tzinfo.utcoffset(now) is None:
         raise EngagementError("check: now must be an offset-aware datetime")
@@ -547,6 +733,10 @@ def check(eng: Engagement, site: Site, target_range: str | None, profile: str,
     if profile not in eng.profiles:
         problems.append(f"profile {profile!r} is not in engagement {eng.id} "
                         f"(covers {', '.join(eng.profiles)})")
+    if needs_credentialed is not None and (eng.credentialed is None
+                                           or needs_credentialed not in eng.credentialed.methods):
+        problems.append(f"engagement {eng.id} has no credentialed clause with "
+                        f"{needs_credentialed}; the winreg stage cannot run")
     try:
         current = current_sha256 if current_sha256 is not None else scope_sha256(site.dir)
     except SiteError as exc:                  # a missing scope file is stale scope, same refusal

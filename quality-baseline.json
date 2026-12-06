@@ -1,0 +1,168 @@
+{
+ "files": {
+  "app/feedview.py": {
+   "C901": 2,
+   "LONG-FUNC": 1
+  },
+  "app/quickstart_launch.py": {
+   "C901": 1
+  },
+  "app/web_analyst.py": {
+   "B904": 3
+  },
+  "app/web_brand.py": {
+   "B904": 1
+  },
+  "app/web_runs.py": {
+   "B904": 3
+  },
+  "app/web_scans.py": {
+   "B008": 1,
+   "C901": 1,
+   "LONG-FUNC": 1
+  },
+  "scanengine/accuracy.py": {
+   "C901": 1
+  },
+  "scanengine/ai_cited.py": {
+   "C901": 1
+  },
+  "scanengine/analyst_validate.py": {
+   "C901": 1
+  },
+  "scanengine/autofragile.py": {
+   "B023": 4
+  },
+  "scanengine/certs.py": {
+   "C901": 1
+  },
+  "scanengine/cli.py": {
+   "C901": 5,
+   "LONG-FUNC": 4
+  },
+  "scanengine/client_words.py": {
+   "B905": 1
+  },
+  "scanengine/engagement.py": {
+   "B905": 1,
+   "C901": 1
+  },
+  "scanengine/estimate.py": {
+   "B905": 3
+  },
+  "scanengine/giveups.py": {
+   "B007": 1,
+   "B905": 1,
+   "C901": 1
+  },
+  "scanengine/grammar.py": {
+   "C901": 2
+  },
+  "scanengine/guard.py": {
+   "B904": 2,
+   "B905": 1,
+   "C901": 4,
+   "LONG-FUNC": 1
+  },
+  "scanengine/hvwire.py": {
+   "C901": 1,
+   "LONG-FUNC": 1
+  },
+  "scanengine/hvwords.py": {
+   "C901": 1
+  },
+  "scanengine/inventory.py": {
+   "C901": 1
+  },
+  "scanengine/likely_roles.py": {
+   "C901": 1
+  },
+  "scanengine/loginwire.py": {
+   "C901": 1
+  },
+  "scanengine/nuclei_pass_a.py": {
+   "C901": 2,
+   "LONG-FUNC": 1
+  },
+  "scanengine/outside_fetch.py": {
+   "B905": 1
+  },
+  "scanengine/pipeline.py": {
+   "B023": 1,
+   "C901": 5,
+   "LONG-FUNC": 2
+  },
+  "scanengine/report.py": {
+   "C901": 1
+  },
+  "scanengine/report_vulns.py": {
+   "C901": 1,
+   "F401": 1,
+   "LONG-FUNC": 1
+  },
+  "scanengine/rules.py": {
+   "B023": 18,
+   "C901": 2
+  },
+  "scanengine/scopeprop.py": {
+   "C901": 1
+  },
+  "scanengine/site.py": {
+   "C901": 1,
+   "LONG-FUNC": 1
+  },
+  "scanengine/sitecover.py": {
+   "C901": 1
+  },
+  "scanengine/sitelock.py": {
+   "B904": 1
+  },
+  "scanengine/stages/ports.py": {
+   "B905": 1
+  },
+  "scanengine/stages/tls.py": {
+   "C901": 1,
+   "LONG-FUNC": 1
+  },
+  "scanengine/stages/versions.py": {
+   "B905": 2
+  },
+  "scanengine/stages/web.py": {
+   "C901": 2,
+   "LONG-FUNC": 1
+  },
+  "scanengine/template_safety.py": {
+   "B905": 1,
+   "C901": 1
+  },
+  "scanengine/tierfilter.py": {
+   "B905": 1,
+   "C901": 1
+  },
+  "scanengine/vulnkb/http.py": {
+   "C901": 1
+  },
+  "scanengine/vulnkb/nvd.py": {
+   "F401": 1
+  },
+  "scanengine/vulnkb/oval.py": {
+   "C901": 2,
+   "LONG-FUNC": 1
+  },
+  "scanengine/vulnkb/update.py": {
+   "C901": 1,
+   "LONG-FUNC": 1
+  },
+  "scanengine/webcarry.py": {
+   "B905": 1,
+   "C901": 1,
+   "LONG-FUNC": 1
+  }
+ },
+ "max_function_lines": 100,
+ "paths": [
+  "scanengine",
+  "app"
+ ],
+ "ruff_select": "E9,F,B"
+}

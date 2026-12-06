@@ -11,6 +11,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 UI = Path(__file__).resolve().parent.parent / "app" / "static" / "ui"
@@ -65,7 +66,7 @@ def test_safety_findings_not_checked_panel_never_says_stopped_while_a_stop_is_ou
     assert src.count("  const k = {") == 1 and "heldEnd" in k_line      # the one k mount() passes to every view call
     path, env = NODE
     r = subprocess.run([path, str(tmp_path / "harness.mjs"), tmp_path.as_uri(), json.dumps(cases), k_line],
-                       env=env, capture_output=True, text=True, timeout=60)
+                       env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     un = (UI / "pages" / "unconfirmed.js").read_text()
@@ -134,7 +135,7 @@ def test_safety_monitoring_baseline_chip_never_says_stopped_while_a_stop_is_out(
     }
     path, env = NODE
     r = subprocess.run([path, str(tmp_path / "harness.mjs"), tmp_path.as_uri(), json.dumps(cases)],
-                       env=env, capture_output=True, text=True, timeout=60)
+                       env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     run_words = ("Stopped part way", "Did not finish", "This scan is the baseline", "This scan is still running")

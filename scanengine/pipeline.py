@@ -34,18 +34,19 @@ import time
 from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
+from typing import cast
 
 from scanengine import analyst, autofragile, cdn, estimate as estimates, giveups, exceptions as site_exceptions, hvread, \
-    inventory, report, rules, samehost, vulns
+    inventory, loadavg, report, rules, samehost, vulns
 from scanengine.analyse import analyse
 from scanengine.analyst_validate import AnalystError
 from scanengine.grammar import Refused
-from scanengine.guard import HV_MAX_READS, Stopped
+from scanengine.guard import HV_MAX_READS, Guard, Stopped
 from scanengine.estimate import estimate
 from scanengine.intensity import clamp_to_ceiling, slots_of
 from scanengine.run import (BLOCKED_MARK, BUDGET_REASON, PROBLEM_STATES, WINDOW_FIRST, RunState, budget_skipped,
                             now_iso, private_mkdir)
-from scanengine.site import SiteError, scope_sha256
+from scanengine.site import Site, SiteError, scope_sha256
 from scanengine.sitelock import LockHeld, acquire_print
 from scanengine.stages import StageContext, confirmed_only, usable
 
@@ -58,6 +59,7 @@ DEPENDS = {"ports": "discover", "versions": "ports", "smb": "ports", "web": "por
 
 
 def default_registry() -> dict:
+    """The stage name to run-function map the pipeline uses when no registry is given."""
     from scanengine.stages import discover, login, ports, smb, ssh, tls, versions, web, wazuh
     return {"discover": discover.run, "ports": ports.run, "versions": versions.run,
             "smb": smb.run, "web": web.run, "login": login.run, "tls": tls.run, "ssh": ssh.run,
@@ -90,6 +92,7 @@ POLL_S = 0.2                            # how often a post stage looks at Stop w
 
 
 def _attempt(stage, func) -> None:
+    """Run one stage and record its result; a Stop marks it stopped, a guard refusal or any error marks it failed (fail closed)."""
     try:
         result = func()
         stage.state, stage.reason, stage.counts = result.state, result.reason, result.counts
@@ -97,12 +100,22 @@ def _attempt(stage, func) -> None:
         stage.state, stage.reason = "stopped", exc.stage_reason   # a user's Stop, or a closed window
         # NEXT 255: a stage that kept what finished before the Stop (versions' per-host calls) says so in its counts;
         # the state stays "stopped" and its reason the Stop's
-        if isinstance(getattr(exc, "counts", None), dict):
-            stage.counts = dict(exc.counts)
+        kept = getattr(exc, "counts", None)
+        if isinstance(kept, dict):
+            stage.counts = dict(kept)
     except Refused as exc:
         stage.state, stage.reason = "failed", f"guard refused: {exc}"
-    except Exception as exc:  # a stage bug must not kill the run or lose run.json
+    except Exception as exc:  # broad: fail closed: any stage bug is a failed stage; the engine and run.json survive
         stage.state, stage.reason = "failed", f"{type(exc).__name__}: {exc}"
+
+
+def _load_counts() -> dict:
+    """NEXT 514: the scanner's own load as a stage starts (loadavg.snapshot), as counts. A read
+    that cannot be made records nothing and never stops a stage."""
+    try:
+        return loadavg.snapshot()
+    except Exception:  # noqa: BLE001  # broad: best effort: a broken loadavg read records nothing; it never stops a stage
+        return {}
 
 
 def _record_raw_left(stage, guard) -> None:
@@ -111,7 +124,7 @@ def _record_raw_left(stage, guard) -> None:
     or one that fails records nothing: a count must never stop the run."""
     try:
         left = guard.raw_left()
-    except Exception:                   # noqa: BLE001 — an AttributeError from a stand-in guard included
+    except Exception:  # noqa: BLE001  # broad: best effort: a guard that cannot report raw_left records no count; never stops the run
         return
     if type(left) is int and left > 0:
         stage.counts = dict(stage.counts or {}) | {"raw_scrub_failed": left}
@@ -130,7 +143,8 @@ def _counts_in(name: str, state: RunState, ctx: StageContext) -> dict:
         from scanengine.stages import discover
         try:
             return {"targets": len(discover._sweep_list(ctx))}
-        except Exception:                   # a context that cannot list its sweep has no estimate
+        except (ValueError, TypeError, AttributeError):
+            # fail closed: a context that cannot list its sweep has no estimate; the stage still runs
             return {}
     if name == "ports":
         live = up("discover", "live")
@@ -149,13 +163,34 @@ def _counts_in(name: str, state: RunState, ctx: StageContext) -> dict:
             out["basis"], out["extra_error"] = "signature_ports_failed", why
         return out
     with_open = up("ports", "with_open")
+    if name == "vulns":
+        # NEXT 513: the local KB lookup's count is the hosts with an open port (a service only exists
+        # there); like the other deep stages it needs ports done or partial, and ports.json's
+        # confirmed list is the exact count when readable, else ports' recorded count. A fragile
+        # host gets no version probe (versions.run), so its ports carry no product or CPE to match:
+        # leave those hosts out of the estimate (review minor 3)
+        if with_open is None:
+            return {}
+        table = _confirmed_or_none(ctx)
+        if table is not None:
+            return {"with_open": sum(1 for ip, ps in table.items()
+                                     if ps and not ctx.scope.is_fragile(ip)), "basis": "exact"}
+        # ports.json unreadable: the ports stage's recorded count is the base, less the fragile
+        # hosts with ports the versions stage recorded (same ports.json universe); without that
+        # count there is no cheap way to split them, so the recorded total stands
+        fragile = up("versions", "fragile_skipped")
+        if (isinstance(with_open, int) and not isinstance(with_open, bool)
+                and isinstance(fragile, int) and not isinstance(fragile, bool)):
+            with_open = max(0, with_open - fragile)
+        return {"with_open": with_open, "basis": "share"}
     if with_open is not None and state.stages["ports"].state == "partial":
         # R29: a failed confirmation group's hosts get no deep probe, so the share counts only the
         # hosts with a confirmed port (ports' own with_open counts them all)
         try:
             table = confirmed_only(_read_json(ctx, "ports.json"))
             with_open = with_open if table is None else sum(1 for ps in table.values() if ps)
-        except Exception:                   # an unreadable file keeps the recorded count
+        except (OSError, ValueError, TypeError, AttributeError):
+            # an unreadable file keeps the recorded count
             pass
     if with_open is None:
         return {}
@@ -176,6 +211,16 @@ def _counts_in(name: str, state: RunState, ctx: StageContext) -> dict:
 def _read_json(ctx: StageContext, name: str):
     path = ctx.run_dir / name
     return json.loads(path.read_text()) if path.exists() else None
+
+
+def _confirmed_or_none(ctx: StageContext):
+    """NEXT 513: ports.json's confirmed port table, None when it is absent or unreadable (the
+    caller then uses the recorded count, as the R29 paths below do)."""
+    try:
+        return confirmed_only(_read_json(ctx, "ports.json"))
+    except (OSError, ValueError, TypeError, AttributeError):
+        # an unreadable file keeps the recorded count
+        return None
 
 
 def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
@@ -217,14 +262,16 @@ def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
             refused = tls.refused_databases(ctx)
             run = [t for t in todo if tls.skip_reason(t, refused) is None]
             plain = [t for t in run if t[3] is None]
-            rounds = tls.rounds_by_host(plain) if ctx.intensity.preset == "scale" else [plain]
+            rounds = tls.rounds_by_host(
+                cast(list[tuple[str, int, str | None, str | None]], plain)) \
+                if ctx.intensity.preset == "scale" else [plain]
             # NEXT 341: how many of each call's targets are RDP (nmap's ms-wbt-server/rdp, or port 3389 whatever the name):
             # testssl over RDP runs far longer than over a web server (estimate.TLS_S_PER_RDP_WAVE)
             def rdp(ts):
                 return sum(1 for t in ts if tls._service_name(t[2]) in ("ms-wbt-server", "rdp") or t[1] == 3389)
             return {"targets": len(todo), "round_sizes": [len(r) for r in rounds], "named": len(run) - len(plain),
                     "rdp_rounds": [rdp(r) for r in rounds], "rdp_named": rdp([t for t in run if t[3] is not None])}
-    except Exception:
+    except Exception:  # broad: best effort: an unreadable run file gives no exact count; the caller uses the spec shares
         return None
     return None
 
@@ -240,6 +287,8 @@ def _seconds(stage) -> int | None:
 
 def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
                  registry: dict | None = None) -> RunState:
+    """Run the stages in STAGE_ORDER, skipping any that is stopped, blocked, missing a dependency or over the time budget.
+    Each stage's state is saved as it goes; returns the final RunState."""
     registry = registry or default_registry()
     state.intensity = asdict(clamp_to_ceiling(ctx.intensity)[0])   # the first save below records it
     blocked = _apply_recorded(state, ctx)   # why the deep stages may not run, or None
@@ -250,7 +299,7 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
         stage = state.stages.get(name)
         if stage is None:
             continue
-        if ctx.guard.stopped:
+        if cast(Guard, ctx.guard).stopped:
             stage.state, stage.reason = "stopped", "run stopped before this stage"
             state.save(ctx.run_dir)
             continue
@@ -274,9 +323,12 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             cin = _counts_in(name, state, ctx)
             basis = cin.get("basis")
             est = estimate(name, cin, ctx.intensity)
-        except Exception:                   # an estimate must never stop a scan stage
+        except Exception:  # broad: best effort: an estimate must never stop a scan stage; None means it runs
             est = None
-        extra = {} if est is None else {"estimate_s": est}
+        extra: dict[str, object] = {} if est is None else {"estimate_s": est}
+        # NEXT 514: the scanner's own load at this stage's start, merged through every replacement
+        # of stage.counts below (mid-stage report_counts, the stage's result, a stop or a failure)
+        extra |= _load_counts()
         if est is not None and basis:
             extra["estimate_basis"] = basis
             if cin.get("extra_error"):
@@ -321,7 +373,7 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             try:
                 stage.counts |= giveups.stage_counts(ctx.run_dir, name, state.tools,      # NEXT 440: the budget's rows
                                                      stopped=stage.counts.get("give_up_stopped")) or {}
-            except Exception:                       # best effort: never fails or changes a stage
+            except Exception:  # broad: best effort: give-up counts are best effort; never fails or changes a stage
                 pass
         if (actual := _seconds(stage)) is not None:
             stage.counts["actual_s"] = actual
@@ -339,26 +391,33 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             else:
                 _tier_none(state, ctx, "no tier plan: the hand-off failed or the deep stages are blocked")
 
+    vulns_devices = None
     if "vulns" in state.stages:
-        _vulns_stage(state, ctx, oui_table)
+        vulns_devices = _vulns_stage(state, ctx, oui_table)
     final = state.stages["analyse"]
+    final_load = _load_counts()   # NEXT 514: analyse is scan work too; the report names it with the stages
     final.state, final.started = "running", now_iso()
+    final.counts = dict(final_load)
     state.save(ctx.run_dir)
     try:
-        final.counts = analyse(ctx.run_dir, ctx.config_dir, ctx.scope, oui_table,
+        analysed = analyse(ctx.run_dir, ctx.config_dir, ctx.scope, oui_table,
                                state.range, state.profile, site_rules=ctx.site_rules,
                                coverage=getattr(ctx.site, "coverage", None),
                                scope_sha256=_scope_now(ctx.site),
-                               exceptions=_site_exceptions(ctx.site), today=date.today())
+                               exceptions=_site_exceptions(ctx.site), today=date.today(),
+                               devices=vulns_devices)             # NEXT 513: reuse the vulns stage's built inventory
+        # NEXT 514: the load analyse started under is merged over its own counts, as estimate_s is
+        final.counts = dict(final_load) | analysed if isinstance(analysed, dict) else analysed
         final.state = "done"
-    except Exception as exc:
+    except Exception as exc:  # broad: fail closed: an analyse bug is a failed stage; the run and findings survive
+        # fail closed: an analyse bug is a failed analyse stage; the run and the stages' findings survive
         final.state, final.reason = "failed", f"{type(exc).__name__}: {exc}"
     final.finished = now_iso()
     state.save(ctx.run_dir)
     for name in POST_STAGES:
         if name in state.stages:
             _post_stage(state, ctx, name)
-    state.state = "stopped" if ctx.guard.stopped else (
+    state.state = "stopped" if cast(Guard, ctx.guard).stopped else (
         "partial" if failed_scan_stages(state) or budget_skipped(state) or blocked is not None else "done")
     state.finished = now_iso()
     state.save(ctx.run_dir)
@@ -374,7 +433,7 @@ def _over_budget(est, budget_s: int, used: float, guard) -> str | None:
     left = budget_s - used
     try:
         window = guard.window_left() if callable(getattr(guard, "window_left", None)) else None
-    except Exception:
+    except Exception:  # broad: best effort: an unreadable window is unknown here; the budget alone judges and the guard still stops
         window = None
     if window is not None and window <= left:
         if est <= window:
@@ -403,7 +462,7 @@ def _widen(ctx: StageContext, ips) -> None:
     if not isinstance(ips, dict):
         raise TypeError(f"an auto-fragile set is a mapping of addresses, not {type(ips).__name__}")
     ctx.scope = ctx.scope.with_auto_fragile(list(ips))      # a non-IPv4 entry raises ValueError
-    ctx.guard.widen_scope(ctx.scope)
+    cast(Guard, ctx.guard).widen_scope(ctx.scope)
 
 
 def _apply_recorded(state: RunState, ctx: StageContext) -> str | None:
@@ -413,7 +472,7 @@ def _apply_recorded(state: RunState, ctx: StageContext) -> str | None:
         return None
     try:
         _widen(ctx, state.auto_fragile)
-    except Exception as exc:                # fail closed: no deep stage without the recorded set
+    except Exception as exc:  # broad: fail closed: no deep stage without the recorded auto-fragile set
         return (f"recorded auto-fragile set could not be applied ({type(exc).__name__}: {exc})"
                 f"{BLOCKED_MARK} the scanner judged fragile")
     return None
@@ -437,7 +496,8 @@ def _classified_with(ctx: StageContext, oui_table: dict) -> tuple[dict, str | No
         # except a port network-bgp's ports_none names (NEXT 339, decisions-log)
         only = autofragile.extra_ports(ctx.profile, ctx.ports_extra, ruleset, usable(ctx, "naabu") is not None)
         return autofragile.classify(ctx.run_dir, oui_table, ctx.scope, ruleset, extra_only=only), None, ruleset
-    except Exception as exc:
+    except Exception as exc:  # broad: fail closed: any classify failure makes every open-port address fragile
+        # fail closed: the fallback below treats every address with an open port as fragile
         why = f"classification failed: {type(exc).__name__}: {exc}"
     # the whole table, not confirmed_only: a host whose only open port is unconfirmed is still a
     # host nobody judged, and when unsure, a host is fragile
@@ -452,7 +512,8 @@ HV_OFF = "the hypervisor check is off for this site (site.yml hypervisor_read)"
 
 def _hv_kinds(entry) -> list:
     """The read kinds a classify entry's hypervisor signatures name (the check-off record's `kinds`)."""
-    return sorted({hvread.HYPERVISOR_SIGNATURES[s] for s in autofragile.recorded_signatures(entry)
+    return sorted({hvread.HYPERVISOR_SIGNATURES[s]
+                   for s in cast(tuple[str, ...], autofragile.recorded_signatures(entry))
                    if s in hvread.HYPERVISOR_SIGNATURES})
 
 
@@ -462,10 +523,11 @@ def _hand_off(state: RunState, ctx: StageContext, oui_table: dict, stage, read: 
     run.json and `auto_fragile_count` / `auto_fragile_s` (classification seconds) in ports' counts."""
     started = time.monotonic()
     blocked = None
+    hv_reads_s = 0.0                         # the read phase's seconds, held here for auto_fragile_s below
     stage.counts = dict(stage.counts or {})      # written below on every path, the failure's too
-    hv = {"hv_devices": 0, "hv_cleared": 0, "hv_confirmed": 0, "hv_reads_s": 0}
+    hv: dict[str, object] = {"hv_devices": 0, "hv_cleared": 0, "hv_confirmed": 0, "hv_reads_s": 0}
     try:
-        ctx.guard.hold_handoff()                 # HYPERVISOR-CHECK-30N: no tool call from here until the widen
+        cast(Guard, ctx.guard).hold_handoff()    # HYPERVISOR-CHECK-30N: no tool call from here until the widen
         found, why, ruleset = _classified_with(ctx, oui_table)
         if ruleset is not None and state.hypervisor_signatures is None:
             # NEXT 168 R4 Q4: once, from the ruleset classify just judged with, the read on or off; a later try keeps it,
@@ -516,7 +578,8 @@ def _hand_off(state: RunState, ctx: StageContext, oui_table: dict, stage, read: 
             try:
                 hv |= _hv_reads(state, ctx, readable, set(merged) - readable, merged, stage)
             finally:
-                hv["hv_reads_s"] = round(time.monotonic() - hv_started, 3)
+                hv_reads_s = round(time.monotonic() - hv_started, 3)
+                hv["hv_reads_s"] = hv_reads_s
         if slp and (state.hypervisor is None or isinstance(state.hypervisor, dict)):
             held = state.hypervisor or {}
             state.hypervisor = held | {ip: {"verdict": "kept", "kinds": _hv_kinds(merged[ip]), "why": "slp-only",
@@ -526,13 +589,13 @@ def _hand_off(state: RunState, ctx: StageContext, oui_table: dict, stage, read: 
         if readable and read:
             state.save(ctx.run_dir)        # T1: the hypervisor verdicts are on disk before the widen
         _widen(ctx, merged)
-    except Exception as exc:                # fail closed: nothing deep runs on an unjudged scope
+    except Exception as exc:  # broad: fail closed: any hand-off failure blocks every probe stage after ports
         reason = f"auto-fragile hand-off failed ({type(exc).__name__}: {exc})"
         _partial(stage, f"{reason}; no probe stage after ports runs (versions, SMB, web, TLS, "
                         "SSH)")
         blocked = f"{reason}{BLOCKED_MARK} the scanner could not judge"
     stage.counts |= hv
-    stage.counts["auto_fragile_s"] = round(max(0.0, time.monotonic() - started - hv["hv_reads_s"]), 3)
+    stage.counts["auto_fragile_s"] = round(max(0.0, time.monotonic() - started - hv_reads_s), 3)
     state.save(ctx.run_dir)
     return blocked
 
@@ -561,11 +624,12 @@ def _tier_build(state: RunState, ctx: StageContext, stage) -> None:
             _tier_none(state, ctx, why)
             return
         try:
-            ctx.guard.tier_plan_build(exclude=frozenset())
+            cast(Guard, ctx.guard).tier_plan_build(exclude=frozenset())
         except Refused:
             pass                                # audited by the guard; its record says why
-        state.fragile_tiers = ctx.guard.tier_record()
-    except Exception as exc:
+        state.fragile_tiers = cast(Guard, ctx.guard).tier_record()
+    except Exception as exc:  # broad: fail closed: any tier-code failure is the error record and changes nothing else
+        # fail closed: a tier-code failure is the error record and nothing else changes
         state.fragile_tiers = {"error": f"no tier plan: {type(exc).__name__}: {exc}"}
     _tier_save(state, ctx)
 
@@ -578,7 +642,8 @@ def _tier_none(state: RunState, ctx: StageContext, why: str) -> None:
 def _tier_save(state: RunState, ctx: StageContext) -> None:
     try:
         state.save(ctx.run_dir)
-    except Exception:                           # the record is best effort; the next save writes it
+    except (OSError, TypeError, ValueError, RecursionError):
+        # fail closed: this record is best effort, never a reason to stop; the next save writes it
         pass
 
 
@@ -587,14 +652,15 @@ def _hv_reads(state: RunState, ctx: StageContext, readable: set, exclude: set, m
     product on each confirmed one's entries, records run.json `hypervisor` ("reading" for every candidate before the
     first read, the verdicts after), and returns the counts. Never raises: any failure keeps every candidate fragile
     (`hv_error`, each recorded kept). A device is read only when every address of it is in `readable`."""
-    counts = {"hv_devices": 0, "hv_cleared": 0, "hv_confirmed": 0}
+    counts: dict[str, object] = {"hv_devices": 0, "hv_cleared": 0, "hv_confirmed": 0}
     results: dict = {}
     threads = []
     devices = []
     left_out: dict = {}
     done: dict = {}                         # device ips -> [(ip, port, kind, answer, verdict)]: the results files
     try:
-        devices = [d for d in ctx.guard.hv_plan(exclude=frozenset(exclude)) if d.ips and set(d.ips) <= readable]
+        devices = [d for d in cast(Guard, ctx.guard).hv_plan(exclude=frozenset(exclude))
+                   if d.ips and set(d.ips) <= readable]
         counts["hv_devices"] = len(devices)
         kinds = {d.ips: sorted({k for _, _, k in d.reads} or {hvread.HYPERVISOR_SIGNATURES[s] for s in d.signatures})
                  for d in devices}
@@ -632,7 +698,7 @@ def _hv_reads(state: RunState, ctx: StageContext, readable: set, exclude: set, m
                         answer, verdict = ctx.guard.hvread(ip, port, kind)
                         got.append(verdict)
                         log.append((ip, port, kind, answer, verdict))
-                    except Exception:                   # a refusal, a Stop, a bug: no verdict, the device is kept
+                    except Exception:  # broad: fail closed: a refusal, a Stop or a bug means no verdict; the device stays fragile
                         got.append(None)
                         break
                     if got[-1].verdict != "cleared":    # confirmed or kept: the device stays, the rest need no read
@@ -684,11 +750,11 @@ def _hv_reads(state: RunState, ctx: StageContext, readable: set, exclude: set, m
                 if verdict == "confirmed":
                     record[ip]["product"] = dict(product) if isinstance(product, dict) else product
             if verdict == "cleared":
-                counts["hv_cleared"] += 1
+                counts["hv_cleared"] = cast(int, counts["hv_cleared"]) + 1
                 for ip in ips:
                     del updated[ip]
             elif verdict == "confirmed":
-                counts["hv_confirmed"] += 1
+                counts["hv_confirmed"] = cast(int, counts["hv_confirmed"]) + 1
                 if not isinstance(product, dict):
                     raise TypeError("a confirmed verdict's product is not a mapping")
                 for ip in ips:
@@ -697,12 +763,14 @@ def _hv_reads(state: RunState, ctx: StageContext, readable: set, exclude: set, m
         merged.clear()
         merged.update(updated)
         state.hypervisor = record           # saved before the widen (_hand_off)
-    except Exception as exc:                # fail closed: nothing cleared, every candidate fragile
-        counts |= {"hv_cleared": 0, "hv_confirmed": 0, "hv_error": f"{type(exc).__name__}: {exc}"}
+    except Exception as exc:  # broad: fail closed: any read-phase failure clears nothing and keeps every candidate fragile
+        counts["hv_cleared"] = counts["hv_confirmed"] = 0
+        counts["hv_error"] = f"{type(exc).__name__}: {exc}"
         try:
             state.hypervisor = {ip: {"verdict": "kept", "kinds": sorted({k for _, _, k in d.reads}), "why": "read-phase-failed",
                                      "device": list(d.ips)} for d in devices for ip in d.ips} | left_out or state.hypervisor
-        except Exception:
+        except Exception:  # broad: fail closed: an unreadable keep-record changes nothing; the candidates stay fragile
+            # fail closed: an entry the keep-record cannot read changes nothing; the candidates stay fragile
             pass
     return counts
 
@@ -755,6 +823,7 @@ def _hv_results(run_dir: Path, devices, verdicts: dict, done: dict) -> None:
                 _hv_write(folder / f"{ip}.json", {"ip": ip, "device": list(device.ips),
                                                   "device_verdict": device_verdict, "reads": reads})
     except BaseException:
+        # fail closed: on any exit (Stop and KeyboardInterrupt included) leave no evidence file that says cleared
         shutil.rmtree(folder, ignore_errors=True)
         raise
 
@@ -781,7 +850,7 @@ def _backstop(state: RunState, ctx: StageContext, stage) -> str | None:
         try:
             table = json.loads((ctx.run_dir / "versions.json").read_text()) \
                 if stage.state in ("done", "partial") else None
-        except Exception:
+        except (OSError, ValueError):
             table = None
         if not isinstance(table, dict):
             table = {}
@@ -839,7 +908,8 @@ def _backstop(state: RunState, ctx: StageContext, stage) -> str | None:
             _widen(ctx, merged)
         state.save(ctx.run_dir)
         return None
-    except Exception as exc:
+    except Exception as exc:  # broad: fail closed: any backstop failure blocks every later probe stage
+        # fail closed: any backstop failure blocks every later probe stage
         state.save(ctx.run_dir)
         # merge of NEXT 277 onto hv5e: the reason carries BLOCKED_MARK, so diff._comparable refuses this run as a baseline
         # (a run partial on this block alone is the hand-off block's shape)
@@ -860,21 +930,59 @@ def failed_scan_stages(state: RunState) -> list[str]:
             if stage.state in PROBLEM_STATES and name not in POST_STAGES]
 
 
-def _vulns_stage(state: RunState, ctx: StageContext, oui_table: dict) -> None:
+def _vulns_stage(state: RunState, ctx: StageContext, oui_table: dict) -> list | None:
     """The local KB lookup between the scan stages and analyse (scanengine.vulns): done, skipped
-    (no KB, an empty KB) or failed with a reason, never raised; analyse runs whatever it says."""
+    (no KB, an empty KB) or failed with a reason, never raised; analyse runs whatever it says.
+
+    NEXT 513: records `actual_s` and the split (`inventory_build_s`, `lookup_s`) so the stage's own
+    time is visible, and returns the merged inventory it built (None when the build failed) for
+    analyse to reuse instead of building the same list again."""
     stage = state.stages["vulns"]
-    stage.state, stage.started = "running", now_iso()
-    state.save(ctx.run_dir)
+    basis = None
     try:
-        devices = samehost.merge(inventory.build(ctx.run_dir, oui_table, ctx.scope,       # NEXT 401: rows keyed as analyse
-                                                 cdn.load(ctx.config_dir / "cdn.yml")))   # keys its devices
-        res = vulns.run_vulns(ctx.run_dir, devices, ctx.vulnkb)
-        stage.state, stage.reason, stage.counts = res.state, res.reason, res.counts
-    except Exception as exc:
+        cin = _counts_in("vulns", state, ctx)
+        basis = cin.get("basis")
+        est = estimate("vulns", cin, ctx.intensity)
+    except Exception:  # broad: best effort: an estimate must never stop the vulns stage; None means the lookup runs
+        est = None
+    extra = {} if est is None else {"estimate_s": est}
+    if est is not None and basis:
+        extra["estimate_basis"] = basis
+    load = _load_counts()       # NEXT 514: the load this local KB lookup started under
+    stage.state, stage.started = "running", now_iso()
+    # a rerun keeps no older estimate/actual/split/load; the load it starts under is recorded at once
+    stage.counts = dict(extra) | load
+    state.save(ctx.run_dir)
+    devices = None
+    build_s = lookup_s = 0.0
+    try:
+        t_build = _monotonic()
+        try:
+            devices = samehost.merge(inventory.build(ctx.run_dir, oui_table, ctx.scope,   # NEXT 401: as analyse
+                                                     cdn.load(ctx.config_dir / "cdn.yml")))
+        finally:
+            t_lookup = _monotonic()
+            build_s = max(0.0, t_lookup - t_build)
+        try:
+            res = vulns.run_vulns(ctx.run_dir, devices, ctx.vulnkb)
+            stage.state, stage.reason, stage.counts = res.state, res.reason, res.counts
+        finally:
+            lookup_s = max(0.0, _monotonic() - t_lookup)
+    except Exception as exc:  # broad: fail closed: a lookup bug is a failed vulns stage; analyse still runs
+        # fail closed: a lookup bug is a failed vulns stage; analyse runs whatever it says
         stage.state, stage.reason = "failed", f"{type(exc).__name__}: {exc}"
     stage.finished = now_iso()
+    # NEXT 514: the stage's own result replaced the counts; the load it started under is merged
+    # back, as the estimate/actual/split keys are (NEXT 513), so a mid-stage replacement cannot
+    # lose the load reading
+    counts = dict(stage.counts or {}) | extra | load
+    counts["inventory_build_s"] = round(build_s, 3)
+    counts["lookup_s"] = round(lookup_s, 3)
+    if (actual := _seconds(stage)) is not None:
+        counts["actual_s"] = actual
+    stage.counts = counts
     state.save(ctx.run_dir)
+    return devices
 
 
 def _scope_now(site) -> str | None:
@@ -907,7 +1015,7 @@ def _print_report(ctx: StageContext, now):
     this run already under way is a failed stage saying so (LockHeld, `PRINT_BUSY`), never a second Chrome on one folder."""
     printing = acquire_print(ctx.run_dir)
     try:
-        return report.generate(ctx.run_dir, ctx.site, now)
+        return report.generate(ctx.run_dir, cast(Site | None, ctx.site), now)
     finally:
         printing.release()
 
@@ -925,7 +1033,7 @@ def _report_estimate(state: RunState, i) -> int | None:
 def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
     """One of POST_STAGES: skipped, stopped, done or failed with a reason, never raised."""
     stage = state.stages[name]
-    if ctx.guard.stopped:
+    if cast(Guard, ctx.guard).stopped:
         stage.state, stage.reason = "stopped", "run stopped before this stage"
     elif state.stages["analyse"].state != "done":
         stage.state, stage.reason = "skipped", "needs analyse"   # nothing to explain or print
@@ -938,7 +1046,7 @@ def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
         if name == "report":
             try:
                 est = _report_estimate(state, ctx.intensity)
-            except Exception:                 # an estimate must never stop the print (as for the scan stages)
+            except Exception:  # broad: best effort: an estimate must never stop the print; None means it prints
                 est = None
             # review r7 NIT-4: a rerun without an estimate never keeps an older one; NEXT 310: nor an older print's time
             kept = {k: v for k, v in (stage.counts if isinstance(stage.counts, dict) else {}).items()
@@ -947,7 +1055,7 @@ def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
         state.save(ctx.run_dir)
         now = datetime.now().astimezone()
         # looked up at call time (module attributes), so a test can stand in for the model/printer
-        work = (lambda: analyst.run_analyst(ctx.run_dir, ctx.site, now)) if name == "analyst" \
+        work = (lambda: analyst.run_analyst(ctx.run_dir, cast(Site | None, ctx.site), now)) if name == "analyst" \
             else (lambda: _print_report(ctx, now))
         try:
             result = _until_stopped(work, ctx.guard)
@@ -958,7 +1066,7 @@ def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
             stage.state, stage.reason = "stopped", "stopped by user"
         except (AnalystError, report.ReportError, LockHeld) as exc:
             stage.state, stage.reason = "failed", str(exc)   # its own words: model down, no Chrome
-        except Exception as exc:              # a bug here must not lose the run or its findings
+        except Exception as exc:  # broad: fail closed: any post-stage bug is a failed advisory stage; the findings survive
             stage.state, stage.reason = "failed", f"{type(exc).__name__}: {exc}"
         stage.finished = now_iso()
         if name == "report" and (actual := _seconds(stage)) is not None:
@@ -984,7 +1092,7 @@ def _until_stopped(work, guard):
     def target():
         try:
             box["result"] = work()
-        except BaseException as exc:          # handed to the waiting thread, raised there
+        except BaseException as exc:          # fail closed: any worker exit (Stop, KeyboardInterrupt) is handed to the waiting thread, raised there
             box["error"] = exc
 
     worker = threading.Thread(target=target, name="post-stage", daemon=True)

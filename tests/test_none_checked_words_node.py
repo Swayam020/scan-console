@@ -15,6 +15,7 @@ import subprocess
 import pytest
 
 import test_uip_home_words_node as hw
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 from test_safety_next201_history_rereads_on_stop_node import SLOT_IMPORT, UI
 
@@ -55,7 +56,7 @@ def _js(src):
     if path is None:
         pytest.fail(f"node is needed for this test: {NODE_BROKEN}")
     src = "globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };\n" + src
-    r = subprocess.run([path, "--input-type=module", "-e", src], env=env, capture_output=True, text=True, timeout=60)
+    r = subprocess.run([path, "--input-type=module", "-e", src], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr[-2000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -115,7 +116,7 @@ def _home(tmp_path, st, kb=None):
     if path is None:
         pytest.fail(f"node is needed for this test: {NODE_BROKEN}")
     case = {"ends": [st["run"]["state"]], "st": st, "kb": kb if kb is not None else {"kev": "2026-11-10"}}
-    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps(case)], capture_output=True, text=True, env=env, timeout=60)
+    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps(case)], capture_output=True, text=True, env=env, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr[-2000:]
     out = json.loads(r.stdout.strip().splitlines()[-1])
     out["rows"] = {n: (sub, v) for n, sub, v in out["nums"]}

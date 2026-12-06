@@ -366,6 +366,7 @@ def _detail(device: dict) -> dict:
                   for p in _ports(device)],
         "web": _str_list(device, "web"), "evidence": _str_list(device, "evidence"),
         "web_carried": _web_carried(device),
+        "web_where": report.web_where(device),     # NEXT 335: where each check matched, as Appendix C says it
         # M5 stages; an inventory written before them holds none of these, and shows none
         "smb": _smb(device), "http": _http(device), "tls_issues": _tls_issues(device),
         "ssh": _ssh(device)}

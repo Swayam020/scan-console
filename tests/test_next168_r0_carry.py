@@ -56,18 +56,22 @@ def test_v1_v2_z2_the_cve_page_has_the_vuln_accuracy_key_and_possible_line(tmp_p
 # --- B: B9 honesty --------------------------------------------------------------------------------------------------
 def test_b1_b2_b3_the_glance_page_says_what_the_counts_cover(tmp_path, site):  # noqa: F811
     p2 = _sec(render_main(build_context(trc.plant(tmp_path), site, trc.NOW)), "glance")
-    assert (f"{SCOPE_NOTE}. Findings at a fragile address come only from what discovery, port listing and the SIEM's agent "
-            "list saw.") in p2
+    # NEXT 581 (SF7): the "<n> of <m> devices are fragile" share sentence is no longer repeated on p2; the
+    # figure states the fact once ("wholly fragile device") and the warning that the counts cover only what
+    # discovery and port listing saw stays.
+    assert "1 wholly fragile device (every address left alone)" in p2
+    assert "Findings at a fragile address come only from what discovery, port listing and the SIEM's agent list saw." in p2
+    assert f"{SCOPE_NOTE}" not in p2
     # B3 (pen 30 Nov: OK as long as p2's note carries the sentence in full and visibly): v1's point "These counts leave out
     # what was not probed. …" is summary point 4 of this fixture and p2 prints the first 3 by design (PLAN §R1 item 6); the
-    # note under the numbers, on the same kpis.scope_note gate, is a visible paragraph with the whole sentence
+    # note under the numbers is a visible paragraph carrying the warning.
     ctx = build_context(trc.plant(tmp_path / "b3"), site, trc.NOW)
     assert ctx["summary_points"].index(f"These counts leave out what was not probed. {SCOPE_NOTE}") >= 3
     assert "These counts leave out what was not probed." not in p2
     main = render_main(ctx)
     glance = re.search(r'<section[^>]*id="glance".*?(?=<section)', main, re.S).group(0)
     note = re.search(r'<p class="quiet">([^<]*Findings at a fragile address[^<]*)</p>', glance).group(1)
-    assert re.sub(r"\s+", " ", note) == (f"{SCOPE_NOTE}. Findings at a fragile address come only from what discovery, port "
+    assert re.sub(r"\s+", " ", note) == ("Findings at a fragile address come only from what discovery, port "
                                          "listing and the SIEM's agent list saw.")
     assert glance.index(note) > glance.index('<div class="nums">')
 
@@ -86,8 +90,9 @@ def test_b1_none_fragile_no_note_and_all_fragile_never_says_probed(tmp_path, sit
     assert "Findings at a fragile address" not in out and "leave out" not in out
     allf = [{**d, "fragile": True} for d in trc.DEVICES]
     out = _text(render_main(trc.build_ctx(tmp_path / "all", site, over={"inventory.json": allf})))
-    assert ("3 of 3 devices are fragile: left alone, port-listed only, never probed for versions, SMB, web, TLS or SSH. "
-            "Findings at a fragile address come only from what discovery, port listing and the SIEM's agent list saw.") in out
+    assert ("3 wholly fragile devices (every address left alone)" in out and
+            "never probed for versions, SMB, web, TLS or SSH" in out and
+            "Findings at a fragile address come only from what discovery, port listing and the SIEM's agent list saw." in out)
 
 
 def test_b4_the_cve_tiers_say_they_may_leave_out_fragile_cves(tmp_path, site):  # noqa: F811

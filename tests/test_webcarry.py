@@ -152,11 +152,11 @@ def test_baseline_from_httpx_json_when_it_predates_web_services(tmp_path):
 
 
 @pytest.mark.parametrize("kw,reason", [
-    ({"profile": "quick"}, "no previous"),
-    ({"rng": "192.0.2.8/29"}, "no previous"),
-    ({"profile": "imported"}, "no previous"),
-    ({"state": "stopped"}, "no previous"),
-    ({"web_state": "failed"}, "no previous"),          # a failed stage is never a baseline
+    ({"profile": "quick"}, "previous run not comparable"),
+    ({"rng": "192.0.2.8/29"}, "previous run not comparable"),
+    ({"profile": "imported"}, "previous run not comparable"),
+    ({"state": "stopped"}, "previous run not comparable"),
+    ({"web_state": "failed"}, "previous run not comparable"),          # a failed stage is never a baseline
     ({"web_state": "skipped", "web_counts": {}}, "did not run nuclei"),
     ({"web_counts": {"urls": 1, "confirmed": 1}}, "did not run nuclei"),   # httpx only
     ({"web_counts": {"findings": 0, "pass_a_rule": "A-recommended/v0"}}, "Pass A rule"),

@@ -6,7 +6,7 @@
 /** The engine's own verdict for one row (scanengine/report_vulns.py tier()): confirmed | likely | possible | ruled_out.
  *  The web-check hint never changes it. Kept here (no imports) so feed.js and model.js share the one copy. */
 // every engine status that reads as tier "possible" (scanengine/vulnkb/model.py POSSIBLE_STATUSES)
-const POSSIBLE_STATUSES = ['distro-patched, unverified', 'possible, version banner only', 'client-side flaw, not on this server', 'disputed in NVD'];
+export const POSSIBLE_STATUSES = ['distro-patched, unverified', 'possible, version banner only', 'client-side flaw, not on this server', 'disputed in NVD'];
 /** NEXT 298 (VULN-ACCURACY-29N): what Likely means, in the report's words (scanengine/report_main.py LIKELY_WORDS). Every console place
  *  that defines Likely reads this one string; a version banner alone is Possible, never Likely. */
 /** NEXT 317 (pen 1 Dec): what Confirmed means, the report's words (scanengine/report_main.py CONFIRMED_WORDS / _SHORT, pinned

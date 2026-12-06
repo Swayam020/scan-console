@@ -355,14 +355,16 @@ def update_kb(
                                      f"{s.cves_rejected_skipped} rejected skipped, "
                                      f"{s.items_skipped_malformed} items skipped (no id), "
                                      f"peak RSS {s.peak_rss_bytes}")
-            except Exception as exc:  # one feed failing must not hide the others
+            except Exception as exc:  # one feed failing must not hide the others; broad: one feed failing must not hide the others
                 failed.append(name)
                 extra = "; ".join(getattr(exc, "__notes__", []))
                 note = (f"{name} failed: {type(exc).__name__}: {exc}"
                         + (f" ({extra})" if extra else ""))
-                if isinstance(exc, OvalFormatError):
+                if isinstance(exc, OvalFormatError) and exc.empty_feed:
                     # NEXT 479 (452 nit 4): a brand-new release's USN feed may not be populated
-                    # yet; the refusal is then expected, not a broken download.
+                    # yet; the refusal is then expected, not a broken download. NEXT 518 (F9):
+                    # only when the file carried no definition at all; a floor refusal, a
+                    # malformed-id file or an uninterpretable one is not an empty new feed.
                     note += " (a brand-new release's feed may be legitimately empty)"
                 notes.append(note)
             tracker.snapshot()
@@ -518,7 +520,7 @@ def check_kb(
                                  else "unchanged (304)" if r.status == 304 else "unchanged (same etag)")
             except DeadlineExceededError:
                 state = "error: deadline"
-            except Exception as exc:  # one feed failing must not hide the others; the type only
+            except Exception as exc:  # one feed failing must not hide the others; the type only; broad: one feed failing must not hide the others; the type only
                 state = f"error: {type(exc).__name__}"
             lines.append(f"{feed}: {state}")
             bucket = errors if state.startswith("error") else changed if state.startswith("changed") else None

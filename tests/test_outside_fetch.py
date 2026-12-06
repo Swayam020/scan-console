@@ -94,6 +94,9 @@ def test_a_new_template_without_a_version_bump_still_changes_the_key(tmp_path):
 
 @pytest.mark.skipif(not INSTALLED.is_dir(), reason="no installed nuclei-templates tree")
 def test_the_installed_tree_list_covers_everything_pass_a_pass_b_and_as_could_reach(tmp_path):
+    # NEXT 614: built fresh from the real builder on every run (no cross-run cache). Parsing all ~14.5k templates
+    # costs ~24 s; that is accepted for this safety test: a list planted or left over by an earlier run must never
+    # be able to pass it.
     got = set(lines(REAL(INSTALLED, tmp_path / "cache")))
     assert set(OUTSIDE_FETCH_TEMPLATES) <= got and len(got) > 1000
     assert "http/exposures/tokens/stripe/stripe-secret-key.yaml" in got

@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from scanengine import likely_roles, rules
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 from test_next275_gradual_roles import (CONFIG, NO_SMB, OUI, dev, oui, plant, snap, upto)  # noqa: F401 (oui: autouse)
 from test_safety_next201_history_rereads_on_stop_node import UI
@@ -82,7 +83,7 @@ def _node(tmp_path, script, cases):
     (tmp_path / "in.json").write_text(json.dumps(cases))
     path, env = NODE
     r = subprocess.run([path, str(tmp_path / "h.mjs"), UI.as_uri(), str(tmp_path / "in.json")], env=env, capture_output=True,
-                       text=True, timeout=60)
+                       text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -251,7 +252,10 @@ def test_red15_the_python_class_word_is_the_district_node_gives_the_same_device(
     roles = sorted({r.role for r in rules.load_layers(CONFIG / "rules.yml", None).roles})
     cases = [(r, "") for r in roles if r != "windows"]
     cases += [("windows", "Windows Server 2022 Standard"), ("windows", "Windows 11 Pro 22631"), ("windows", "Windows 7 Professional"),
-              ("windows", "Windows 10 / Server 2019 Build 19041"), ("windows", ""), ("kiosk", "")]
+              # NEXT 497: 19041 is a client build, not shared; the shared strings (2016/2019/2025) are the neutral word
+              ("windows", "Windows 10 Pro 19041"),
+              ("windows", "Windows 10 / Server 2016 Build 14393"), ("windows", "Windows 10 / Server 2019 Build 17763"),
+              ("windows", "Windows 10 / Server 2025 Build 26100"), ("windows", ""), ("kiosk", "")]
     records = [(f"192.0.2.{i + 1}", {"role": role, "role_provisional": False, "smb": {"os": os_} if os_ else None})
                for i, (role, os_) in enumerate(cases)]
     out = _node(tmp_path, FEED, [{"meta": {"scope": {"allow": ["192.0.2.0/24"]}}, "snapshot": _synthetic(records)}])[0]["devs"]

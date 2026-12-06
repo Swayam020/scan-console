@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 from test_scan_page_static import _function_body
 
@@ -106,7 +107,7 @@ def test_249c_a_failed_stop_never_jumps_to_live(tmp_path):
     path, env = NODE
     harness = tmp_path / "h.cjs"
     harness.write_text(JUMP_HARNESS)
-    r = subprocess.run([path, str(harness), src, json.dumps(cases)], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, str(harness), src, json.dumps(cases)], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out == {

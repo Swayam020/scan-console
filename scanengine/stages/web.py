@@ -2,7 +2,8 @@
 those alone (the guard enforces tags, rate and no callbacks).
 
 Pass A is the versioned A-recommended generic exposures/misconfig set plus the AI-service
-checks (scanengine.nuclei_pass_a.PASS_A_AI, which is what the AI ports AI1/AI2 are looked for with),
+checks (scanengine.nuclei_pass_a.PASS_A_AI, which is what the AI ports AI1/AI2 are looked for with) and the
+monitoring-API checks (PASS_A_MONITORING; NEXT 346/416: both run on every confirmed service, any port),
 with -stats so the
 up-front estimate (total_requests and requests/service) comes from this pass. Pass B is
 the templates for the tech httpx saw (scanengine.nuclei_pass_b, rule B-tech/v3, no -as but for PASSB-3): a call
@@ -16,7 +17,9 @@ whose last full check is at most 7 days old is left out of BOTH passes, and the 
 findings on it are copied into nuclei-carried.jsonl tagged carried_from/checked_in, then merged.
 `scan run --full-web` (ctx.full_web) scans every service. A first run, a new network, a run without
 httpx or any doubt about the baseline scans everything, as before. web-services.json records each
-service's fingerprint and last full check for the next run.
+service's fingerprint and last full check for the next run, plus `shared_from` on a B3 shared copy
+(its representative's URL); the giveups pass then fills each service's `gave_up`, and a copy takes
+its own socket's give-up, else its representative's answer from that pass (NEXT 476).
 
 Candidates come from versions.json when the versions stage ran (service names and ssl-cert tell
 http from https), else from ports.json by port number, so the quick profile (no versions stage)
@@ -58,7 +61,7 @@ from urllib.parse import urlsplit
 
 import json
 
-from scanengine import giveups, webcarry
+from scanengine import giveups, webcarry, webgroup
 from scanengine.grammar import NUCLEI_RAW_KEYS
 from scanengine.intensity import slots_of
 
@@ -505,6 +508,8 @@ def _publish_findings(counts: dict, run_dir: Path) -> None:
     """What the merged file says, into the stage's own counts: the number of findings and the number
     of lines that held none, side by side, so a partial answer cannot read as a whole one."""
     counts["findings"], counts["nuclei_lines_dropped"] = _merge_findings_counted(run_dir)
+    # NEXT 335: one per device, port and check (a check writes a line per missing header per URL); `findings` stays the lines
+    counts["checks"] = webgroup.checks(nuclei_lines(run_dir / MERGED_JSONL)[0])
 
 
 ALL_CARRIED = "not run (all carried)"
@@ -704,7 +709,7 @@ def run(ctx: StageContext) -> StageResult:
     urls = plain_urls + [p.name_url for nm in names_order for p in confirmed.get(nm, ())]
     url_ips = _name_url_ips(confirmed)
     if not urls:
-        return StageResult("done", counts=counts | {"findings": 0})
+        return StageResult("done", counts=counts | {"findings": 0, "checks": 0})
 
     selected = list_pass_a(ctx.templates_dir)
     templates = webcarry.templates_identity(ctx.templates_dir, len(selected))
@@ -718,9 +723,7 @@ def run(ctx: StageContext) -> StageResult:
             if baseline is not None and plan.carried else []
         (ctx.run_dir / webcarry.CARRIED_JSONL).write_text(
             "".join(json.dumps(o) + "\n" for o in lines))
-        (ctx.run_dir / webcarry.SERVICES_JSON).write_text(json.dumps(
-            webcarry.service_records(ctx.run_dir.name, ctx.started, fps, plan, baseline),
-            indent=1))
+        records = webcarry.service_records(ctx.run_dir.name, ctx.started, fps, plan, baseline)
         counts |= {"carried": len(plan.carried), "scanned": len(plan.scan),
                    "carried_from": baseline.run_id if plan.carried else None,
                    "carried_findings": len(lines),
@@ -738,6 +741,11 @@ def run(ctx: StageContext) -> StageResult:
             urls, shared = dedupe_by_fingerprint(urls, fps, url_ips)
             if shared:
                 counts["shared"] = sum(len(v) for v in shared.values())
+        for rep, copies in shared.items():   # NEXT 476: giveups gives a copy its representative's gave_up
+            for copy in copies:
+                if copy in records:          # a copy is always in plan.scan; never fail the stage on bookkeeping
+                    records[copy]["shared_from"] = rep
+        (ctx.run_dir / webcarry.SERVICES_JSON).write_text(json.dumps(records, indent=1))
 
     counts |= {
         "pass_a_rule": pa_rule,
@@ -794,7 +802,7 @@ def run(ctx: StageContext) -> StageResult:
         private_mkdir(ctx.run_dir / DEVICE_DIR, exist_ok=True)
 
     # Pass A's paths: one global list (today, and the scale fallback: main's full set), or under
-    # the split (A-recommended/v8) one list per call from the tech httpx saw on its URLs
+    # the split (webcarry.PASS_A_SPLIT_RULE) one list per call from the tech httpx saw on its URLs
     full_paths = pass_a_template_paths()
     if split_a:     # a call is never left with no -t: an empty selection is main's full set
         paths_of = {id(job): pass_a_template_paths(
@@ -1055,7 +1063,7 @@ def run(ctx: StageContext) -> StageResult:
                 try:
                     for future in as_completed(futures):
                         future.result()
-                except BaseException:   # a refusal or a stop: no further call anywhere, then raise
+                except BaseException:   # broad: a refusal or a stop aborts every call, then re-raises
                     abort.set()
                     for future in futures:
                         future.cancel()
