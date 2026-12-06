@@ -21,13 +21,14 @@ import pytest
 from helpers import make_ctx, make_scope
 from scanengine import guard as guard_mod
 from scanengine import listen, listendecode, pipeline
+from scanengine.grammar import Refused
 from scanengine.guard import ListenSetup
 from scanengine.run import RUN_SCHEMA, RunState, StageState
 from scanengine.site import SiteError, _listen_read
 from scanengine.stages import StageResult
 from test_guard_listen import (audit, build_guard, ethernet_iface, fake_tcpdump, group_dead, pgids,
                                ready_guard, setup_for, wait_for)
-from test_listendecode import (SRC, arp_frame, host_announcement, label, mdns_answer, nb137, nb_name, pcap,
+from test_listendecode import (SRC, arp_frame, host_announcement, label, mdns_answer, nb137, pcap,
                                rr, ssdp_notify, udp_frame)
 
 SITE_ON = SimpleNamespace(listen=True)
@@ -47,7 +48,7 @@ def frame_set() -> list[bytes]:
                         rr(label(f"{PHONE}._ipp._tcp.local"), 16, bytes([len(TXT_MODEL)]) + TXT_MODEL.encode())])
     return [
         udp_frame(SRC, 5353, 5353, mdns),
-        udp_frame(SRC, 137, 137, nb137(5, [(nb_name(DESKTOP), 0x0400, SRC)])),
+        udp_frame(SRC, 137, 137, nb137(name=DESKTOP, suffix=0x00)),
         udp_frame("192.0.2.7", 138, 138, host_announcement("192.0.2.7")),
         udp_frame("192.0.2.7", 1900, 1900, ssdp_notify(server=f"Linux/5.4 UPnP/1.0 {PHONE}")),
         arp_frame("192.0.2.99", "192.0.2.1"),
@@ -180,6 +181,37 @@ def test_hint_tokens_are_whole_words_case_folded_and_survive_scrub():
 def test_an_unreadable_hint_file_is_an_error_not_a_crash(tmp_path):
     rules, errors = listen.load_hints(tmp_path / "no-such-hints.yml")
     assert rules == () and errors
+
+
+@pytest.mark.parametrize("hints", [
+    "seen:\n  - id: a\n    class: [phone]\n    words: w\n    when: {name_token_any: [x]}\n",
+    "seen:\n  - id: a\n    class: {x: 1}\n    words: w\n    when: {name_token_any: [x]}\n",
+    b"seen: []\n# \xff\n",
+    "seen: " + "[" * 5000 + "]" * 5000 + "\n",
+], ids=["class-list", "class-map", "non-utf8", "deep-yaml"])
+def test_a_bad_hints_table_stops_the_listener_only_and_the_scan_goes_on(tmp_path, monkeypatch, hints):
+    """MINOR 1, probe X1's four forms: the strict loader raises nothing into the scan; the listener is off for the
+    run (audited once, the error in listen.json) and discover still runs."""
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "seen-hints.yml").write_bytes(hints if isinstance(hints, bytes) else hints.encode())
+    run = run_dir(tmp_path)
+    guard = build_guard(tmp_path, listen=setup_for(ethernet_iface()))
+    ctx = on_ctx(guard, run)
+    ctx.config_dir = config
+    monkeypatch.setattr(pipeline, "analyse", lambda *a, **k: {})
+    ran = []
+    state = pipeline.run_pipeline(new_state(["discover"]), ctx, {}, {
+        "discover": lambda c: ran.append(1) or StageResult("done")})
+    assert ran == [1] and state.stages["discover"].state == "done" and state.state == "done"
+    assert state.listen["setting"] is True and state.listen["state"] == "skipped"
+    assert state.listen["reason"] == "hints"
+    saved = doc(run)
+    assert saved["state"] == "skipped"
+    assert saved["reason"] == {"id": "hints", "text": "the seen-hints table could not be loaded"}
+    assert saved["hints_error"] and all(isinstance(error, str) for error in saved["hints_error"])
+    assert [line["result"] for line in audit(tmp_path) if line["result"] == "LISTEN-HINTS"] == ["LISTEN-HINTS"]
+    assert not (run / "listen.log").exists()           # no capture ever started
 
 
 # --- the listener's own state machine (§6, §7.2) ---------------------------------------------------
@@ -376,6 +408,142 @@ def test_an_exception_in_merge_fails_the_listener_only(tmp_path, monkeypatch):
     assert doc(run)["reason"] == {"id": "internal-error", "text": "internal error: RuntimeError"}
 
 
+def bare_listener(tmp_path: Path) -> listen.Listener:
+    """A listener with its document and the shipped rules, no guard and no thread: the merge and counter units."""
+    ctx = SimpleNamespace(run_dir=tmp_path, config_dir=CONFIG, guard=None, site=SITE_ON)
+    listener = listen.Listener(SimpleNamespace(), ctx)
+    listener.doc = listener._document()
+    listener.hints = listen.load_hints(CONFIG / "seen-hints.yml")[0]
+    return listener
+
+
+def test_the_listener_matches_at_decode_time_and_drops_names_before_any_merge(tmp_path, monkeypatch):
+    """NIT 7 (and the L1 mutant): the listener hands the decoder its matcher and the scanner's own addresses, and a
+    fact reaches the merge with no name, TXT or SERVER word on it."""
+    run = run_dir(tmp_path)
+    seen, leaked = {}, []
+    real_decode = listendecode.decode_fd
+
+    def spy(fd, **kw):
+        seen.update(kw)
+        return real_decode(fd, **kw)
+
+    monkeypatch.setattr(listendecode, "decode_fd", spy)
+    guard, _ = listening_guard(tmp_path, monkeypatch, raw=pcap(frame_set()), local=("192.0.2.6",))
+    real_merge = listen.Listener._merge
+
+    def merge(self, result):
+        if result is not None:
+            leaked.extend(fact for fact in result.facts if fact.names or fact.txt or fact.server)
+        return real_merge(self, result)
+
+    monkeypatch.setattr(listen.Listener, "_merge", merge)
+    state = new_state()
+    listener = listen.begin(state, on_ctx(guard, run))
+    assert wait_for(lambda: count(run, "run") >= 1, timeout=15)
+    listener.finish()
+    assert leaked == []                                 # no name ever waited for the chunk's merge
+    assert callable(seen.get("match")) and seen.get("local_ips") == frozenset({"192.0.2.6"})
+    rows = {row["ip"]: row for row in doc(run)["devices"]}
+    assert rows[SRC]["hint_reason"] == "phone-apple"
+
+
+def test_the_merge_is_indexed_by_ip_so_a_16_bit_block_is_bounded(tmp_path, monkeypatch):
+    """MINOR 2: a /16 of facts (65 536 rows, then the same again) merges in bounded time: the row lookup is a dict
+    beside the list, never a scan of every device."""
+    monkeypatch.setattr(listen, "_igmp_text", lambda: "")
+    listener = bare_listener(tmp_path)
+    base = int(ipaddress.IPv4Address("198.18.0.0"))
+    facts = [listendecode.Fact(ip=str(ipaddress.IPv4Address(base + i)), source="arp",
+                               mac="00:00:5e:00:53:a1", arp_sender=True) for i in range(1 << 16)]
+    started = time.monotonic()
+    for fact in facts:
+        listener._merge_fact(fact, "t1")
+    for fact in facts:
+        listener._merge_fact(fact, "t2")
+    elapsed = time.monotonic() - started
+    assert elapsed < 20, elapsed                        # a linear scan is quadratic: minutes at this size
+    assert len(listener.doc["devices"]) == len(facts) and len(listener._rows) == len(facts)
+
+
+def test_the_lowest_matching_rule_index_wins_not_the_first_heard(tmp_path, monkeypatch):
+    """NIT 6: media-renderer is rule 6 and phone-apple rule 1; the earlier rule gives the device its class even when
+    the later one was heard first."""
+    monkeypatch.setattr(listen, "_igmp_text", lambda: "")
+    listener = bare_listener(tmp_path)
+    tv = listendecode.Fact(ip=SRC, source="ssdp", services=("urn:schemas-upnp-org:device:MediaRenderer:1",),
+                           ssdp_device=("urn:schemas-upnp-org:device:MediaRenderer:1",))
+    phone = listendecode.Fact(ip=SRC, source="mdns", names=(PHONE,))
+    listener._merge_fact(listendecode._hinted(tv, listener._hint), "t1")
+    assert listener.doc["devices"][0]["hint_reason"] == "media-renderer"
+    listener._merge_fact(listendecode._hinted(phone, listener._hint), "t2")
+    row = listener.doc["devices"][0]
+    assert (row["class_hint"], row["hint_reason"]) == ("phone", "phone-apple")
+    listener._merge_fact(listendecode._hinted(tv, listener._hint), "t3")       # a later match never lowers it back
+    assert listener.doc["devices"][0]["hint_reason"] == "phone-apple"
+
+
+def test_chunk_counters_keep_a_started_undecoded_chunk_apart(tmp_path, monkeypatch):
+    """NIT 2: a finish already set starts nothing; a finish cut before the header ran but was not decoded; only a
+    decoded chunk whose decode raised is decode_failed; a capture exit 1 is failed, never also a decode failure."""
+    monkeypatch.setattr(listen, "_igmp_text", lambda: "")
+    listener = bare_listener(tmp_path)
+    chunks = listener.doc["chunks"]
+    assert listener._finish_chunk({"end": "finish", "rc": None, "decoded": False, "result": None},
+                                  "t", time.monotonic()) == "end"
+    assert (chunks["run"], chunks["undecoded"], chunks["rows"]) == (0, 0, [])
+    listener._finish_chunk({"end": "finish", "rc": -15, "decoded": False, "result": None}, "t", time.monotonic())
+    assert (chunks["run"], chunks["ended_finish"], chunks["undecoded"], chunks["decode_failed"]) == (1, 1, 1, 0)
+    listener._finish_chunk({"end": "timer", "rc": 124, "decoded": True, "result": None}, "t", time.monotonic())
+    assert (chunks["run"], chunks["ended_timer"], chunks["decode_failed"]) == (2, 1, 1)
+    listener._finish_chunk({"end": "failed", "rc": 1, "decoded": False, "result": None}, "t", time.monotonic())
+    assert (chunks["run"], chunks["failed"], chunks["undecoded"], chunks["decode_failed"]) == (3, 1, 2, 1)
+
+
+def test_multicast_joined_reads_only_the_scan_interfaces_block(monkeypatch):
+    """NIT 3: lo and virbr0 hold FB0000E0 on this VM; only the scan NIC's own block says the scan NIC joined mDNS."""
+    text = ("Idx\tDevice    : Count Querier\tGroup    Users Timer\tReporter\n"
+            "1\tlo        :     2      V3\n"
+            "\t\t\t\tFB0000E0     1 0:00000000\t0\n"
+            "2\teth0      :     2      V3\n"
+            "\t\t\t\tFC0000E0     1 0:00000000\t0\n"
+            "3\tvirbr0    :     1      V3\n"
+            "\t\t\t\tFB0000E0     1 0:00000000\t0\n")
+    monkeypatch.setattr(listen, "_igmp_text", lambda: text)
+    assert listen._multicast_joined("eth0") == {"mdns": False, "llmnr": True, "ssdp": False}
+    assert listen._multicast_joined("lo") == {"mdns": True, "llmnr": False, "ssdp": False}
+    assert listen._multicast_joined(None) == {"mdns": False, "llmnr": False, "ssdp": False}
+    monkeypatch.setattr(listen, "_igmp_text", lambda: None)
+    assert listen._multicast_joined("eth0") == {"mdns": False, "llmnr": False, "ssdp": False}
+
+
+def test_an_other_refused_ends_the_listener_once_and_keeps_its_text_out(tmp_path, monkeypatch):
+    """L2/R3-n1: any Refused that is not a hold or a closed window fails the run's listener in one record, never a
+    retry: one door call and one REFUSED line, and the refusal's own words reach no file."""
+    run = run_dir(tmp_path)
+    guard, _ = ready_guard(tmp_path, monkeypatch)
+    calls = []
+
+    def refused(decode, finish):
+        calls.append(1)
+        guard._audit({"result": "REFUSED", "tool": guard_mod.LISTEN_TOOL, "args": [],
+                      "reason": "tool 'x' is not installed"})
+        raise Refused("tool 'x' is not installed")
+
+    monkeypatch.setattr(guard, "listen_chunk", refused)
+    state = new_state()
+    listener = listen.begin(state, on_ctx(guard, run))
+    assert wait_for(lambda: not listener.thread.is_alive(), timeout=15)
+    listener.finish()
+    assert calls == [1]                                # the next boundary never retried it
+    assert state.listen["state"] == "failed" and state.listen["reason"] == "refused"
+    saved = doc(run)
+    assert saved["reason"] == {"id": "refused", "text": "the listener's capture was refused"}
+    assert "tool 'x'" not in json.dumps(saved)
+    refusals = [line for line in audit(tmp_path) if line["result"] == "REFUSED"]
+    assert len(refusals) == 1 and refusals[0]["reason"] == "tool 'x' is not installed"
+
+
 # --- the pipeline wiring (§6.1, §6.4, §6.5) -------------------------------------------------------
 
 def _slow_discover(_ctx):
@@ -414,6 +582,60 @@ def test_a_listener_failure_leaves_the_stages_alone(tmp_path, monkeypatch):
     assert state.stages["discover"].state == "done" and state.state == "done"
     assert state.listen["state"] == "failed"
     assert doc(run)["reason"]["id"] == "internal-error"
+
+
+def test_a_stage_exception_finishes_the_listener_without_the_fixtures_help(tmp_path, monkeypatch):
+    """P1: the try/finally is run_pipeline's own. A stage that raises leaves no live non-daemon thread behind, and
+    the autouse fixture's teardown call is not what ends it."""
+    run = run_dir(tmp_path)
+    guard, _ = listening_guard(tmp_path, monkeypatch, sleep=30)
+    ctx = on_ctx(guard, run)
+    captured = {}
+    real = listen.begin
+
+    def begin(state, ctx):
+        listener = real(state, ctx)
+        captured["listener"] = listener
+        return listener
+
+    monkeypatch.setattr(listen, "begin", begin)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("stage crashed")
+
+    monkeypatch.setattr(pipeline, "_stages", boom)
+    state = new_state(["discover"])
+    with pytest.raises(RuntimeError):
+        pipeline.run_pipeline(state, ctx, {}, {})
+    listener = captured["listener"]
+    assert listener.thread is not None and not listener.thread.is_alive()
+    assert state.listen["state"] == "done"
+
+
+def test_a_failed_hand_off_through_the_pipeline_pauses_the_listener(tmp_path, monkeypatch):
+    """P2: the hand-off's failure is told to the listener by _stages, not by a test calling handoff_done; the vulns
+    step after the loop leaves the thread time to see it and record paused."""
+    run = run_dir(tmp_path)
+    guard, _ = ready_guard(tmp_path, monkeypatch)
+    ctx = on_ctx(guard, run)
+    captured = {}
+    real = listen.begin
+
+    def begin(state, ctx):
+        listener = real(state, ctx)
+        captured["listener"] = listener
+        return listener
+
+    monkeypatch.setattr(listen, "begin", begin)
+    monkeypatch.setattr(pipeline, "_hand_off", lambda *a, **k: "the hand-off did not complete")
+    monkeypatch.setattr(pipeline, "_vulns_stage", lambda *a, **k: time.sleep(3))
+    monkeypatch.setattr(pipeline, "analyse", lambda *a, **k: {})
+    state = pipeline.run_pipeline(new_state(["discover", "ports", "vulns"]), ctx, {},
+                                  {"discover": lambda c: StageResult("done"),
+                                   "ports": lambda c: StageResult("done")})
+    assert captured["listener"]._paused is True
+    assert state.listen["state"] == "paused" and state.listen["reason"] == "paused"
+    assert doc(run)["reason"] == {"id": "paused", "text": "paused: the hand-off did not complete"}
 
 
 def test_a_seen_only_device_is_added_to_no_target_and_leaves_hosts_json_alone(tmp_path, monkeypatch):

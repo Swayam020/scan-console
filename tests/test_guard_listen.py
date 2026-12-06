@@ -938,6 +938,7 @@ def test_finish_isolation_and_an_nmap_call_is_not_delayed(tmp_path, monkeypatch)
     listener_side = tmp_path / "listener-side.json"
     guard, _ = ready_guard(tmp_path, monkeypatch, fake_kw={"side": listener_side},
                            tool_paths={"nmap": str(nmap)})
+    monkeypatch.setattr(guard_mod, "CHUNK_S", 10)     # NIT 9: a slow fake still ends by finish, never by the timer
     seen, nmap_out = [], {}
 
     def decode(fd):

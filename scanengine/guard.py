@@ -616,6 +616,12 @@ class Guard:
                                 "privileged": os.geteuid() == 0},
         }
 
+    def audit_listen_hints(self) -> None:
+        """§8.4, MINOR 1: a seen-hints table that could not be loaded is one audit line with fixed words only (never
+        the table's text or path); the listener stays off for the run and the scan goes on."""
+        self._audit({"result": "LISTEN-HINTS", "tool": LISTEN_TOOL, "args": [],
+                     "reason": "the seen-hints table could not be loaded"})
+
     def _listen_check(self, setup: ListenSetup) -> tuple[bool, str | None, str | None]:
         """The §5.2 checks, in their order: rights, the two pinned binaries, the link, T, the blocks, the filter,
         the window. The first failure is the listener's skip reason; nothing here starts a process but the binaries'

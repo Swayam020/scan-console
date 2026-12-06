@@ -6,10 +6,10 @@ run.json summary, and the seen-hints table (§8.4). It starts after `_apply_reco
 the pipeline owns the try/finally that calls `finish()`.
 
 The listener never raises into the scan: its body ends in one `except Exception`, and every outcome reaches listen.json
-by a fixed state and reason id (§6.3, §6.5). Names, TXT and SERVER words stay on the decoder's Facts in memory, are
-matched against the rules and dropped: listen.json holds only addresses, service types, counts and a rule's class and
-id (§7.1, §8.4). The decoder (scanengine/listendecode.py) turns hostile bytes into dropped packets; this module treats a
-decode failure as a dropped chunk, by type name only.
+by a fixed state and reason id (§6.3, §6.5). Names, TXT and SERVER words are matched against the rules at decode time
+and dropped with each packet, so they never wait for the chunk's merge (NIT 7): listen.json holds only addresses,
+service types, counts and a rule's class and id (§7.1, §8.4). The decoder (scanengine/listendecode.py) turns hostile
+bytes into dropped packets; this module treats a decode failure as a dropped chunk, by type name only.
 """
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ def load_hints(path) -> tuple[tuple[HintRule, ...], tuple[str, ...]]:
         raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return (), (f"the seen-hints table is missing: {path}",)
-    except (OSError, yaml.YAMLError) as exc:
+    except Exception as exc:  # noqa: BLE001  # broad: a bad byte, deep nesting or a YAML error is a hints error (MINOR 1)
         return (), (f"the seen-hints table could not be read ({type(exc).__name__}): {path}",)
     return parse_hints(raw)
 
@@ -115,7 +115,7 @@ def _rule(item, index: int, ids: set[str]) -> tuple[HintRule | None, list[str]]:
     elif rid in ids:
         errors.append(f"{label}: duplicate id")
     cls = item.get("class")
-    if cls not in SEEN_CLASSES:
+    if not isinstance(cls, str) or cls not in SEEN_CLASSES:     # MINOR 1: a list or map is an error, not a TypeError
         errors.append(f"{label}: unknown class {cls!r} (known: {', '.join(sorted(SEEN_CLASSES))})")
     words = item.get("words")
     if not isinstance(words, str) or not words.strip():
@@ -238,6 +238,8 @@ class Listener:
         self.finish_event = threading.Event()
         self.thread: threading.Thread | None = None
         self.doc: dict | None = None
+        self._rows: dict[str, dict] = {}     # ip -> the row in doc["devices"]: an O(1) merge (MINOR 2)
+        self._best: dict[str, int] = {}      # ip -> the lowest matching rule index seen (NIT 6)
         self._paused = False                 # the hand-off failed: paused for the rest of the run (§6.5)
         self._handoff_counted = False        # one skipped_handoff record for the cause, never one per poll
         self._caps = 0                       # full caps in a row; three are a packet storm (§6.3)
@@ -252,6 +254,10 @@ class Listener:
         self.hints, self.hint_errors = load_hints(Path(ctx.config_dir) / HINTS_FILE)
         self.setup = getattr(ctx, "listen_setup", None)
         skip = getattr(ctx, "listen_skip", None)
+        if self.hint_errors:                 # §8.4, MINOR 1: a bad table is one audit line and the listener stays off
+            self._hints_refused()
+            self._skip("hints", "the seen-hints table could not be loaded")
+            return
         if self.setup is None:
             rid, text = skip if skip else ("filter", "listen filter check failed")
             self._skip(rid, text)
@@ -329,7 +335,6 @@ class Listener:
     def _one_chunk(self) -> tuple[str, float]:
         """Ask the door for one chunk and fold it in: ('next' | 'retry' | 'pace' | 'end', the chunk's start)."""
         started, at = _stamp(), time.monotonic()
-        self.doc["chunks"]["run"] += 1
         try:
             outcome = self.guard.listen_chunk(self._decode, self.finish_event)
         except guard_mod.WindowEnded:
@@ -356,11 +361,20 @@ class Listener:
         return "end"
 
     def _finish_chunk(self, outcome, started: str, at: float) -> str:
-        """Merge and record one chunk that ran, and say how the loop goes on."""
+        """Merge and record one chunk that ran, and say how the loop goes on. NIT 2: a chunk the door never started
+        counts nowhere; one that ran but was not decoded counts `undecoded`; `decode_failed` is only a decoded chunk
+        whose decode raised."""
         end, rc = outcome.get("end"), outcome.get("rc")
-        if rc is None and not outcome.get("decoded"):
+        decoded = bool(outcome.get("decoded"))
+        if rc is None and not decoded:
             return "end"                     # the door saw finish already set: no chunk ran, no line (r2 F10)
+        chunks = self.doc["chunks"]
+        chunks["run"] += 1
         result = outcome.get("result")
+        if not decoded:
+            chunks["undecoded"] += 1
+        elif result is None:
+            chunks["decode_failed"] += 1
         self._merge(result)
         self._record(at, started, end, rc, result)
         self._write()
@@ -403,18 +417,25 @@ class Listener:
     # -- one chunk's facts -------------------------------------------------------------------------------------------
 
     def _decode(self, fd: int):
-        """The door's decode callable: the decoder over the chunk's fd, with this run's T and the scanner's own
-        addresses. Its exception is the door's to audit by type and this listener's to count as a dropped chunk."""
-        return listendecode.decode_fd(fd, targets=frozenset(self.setup.targets), local_ips=self.setup.local_ips)
+        """The door's decode callable: the decoder over the chunk's fd, with this run's T, the scanner's own addresses
+        and the hint matcher, so every fact's names, TXT and SERVER words die with its packet (NIT 7). Its exception
+        is the door's to audit by type and this listener's to count as a dropped chunk."""
+        return listendecode.decode_fd(fd, targets=frozenset(self.setup.targets), local_ips=self.setup.local_ips,
+                                      match=self._hint)
+
+    def _hint(self, fact):
+        """(rule index, class, id) for the first rule the fact satisfies, or None (§8.4). The index is what the merge
+        keeps the lowest of, so a device's class is the earliest rule that ever matched it (NIT 6)."""
+        for index, rule in enumerate(self.hints):
+            if _matches(rule.when, fact):
+                return index, rule.cls, rule.id
+        return None
 
     def _merge(self, result) -> None:
         """Fold one decoded chunk into the document (§7.2): counts, the decoder's deadline, and one device row per ip of
-        T heard. A name, TXT or SERVER word is matched against the hints here and then dropped with the Fact."""
+        T heard. A Fact arrives with its hint already matched and its text dropped (NIT 7)."""
         doc = self.doc
-        if doc is None:
-            return
-        if result is None:                   # a decode that raised: the door audited the type, this drops the chunk
-            doc["chunks"]["decode_failed"] += 1
+        if doc is None or result is None:    # a decode that raised was counted in _finish_chunk; the door audited it
             return
         counts = doc["counts"]
         for source, value in (result.counts.get("kept") or {}).items():
@@ -429,12 +450,14 @@ class Listener:
             self._merge_fact(fact, now)
 
     def _merge_fact(self, fact, now: str) -> None:
-        rows = self.doc["devices"]
-        row = next((entry for entry in rows if entry["ip"] == fact.ip), None)
+        """One fact into its device row: the row index is a dict beside the list, so a /16 of facts merges in O(1)
+        each (MINOR 2), and the class is the lowest matching rule index seen for the device (NIT 6)."""
+        row = self._rows.get(fact.ip)
         if row is None:
             row = {"ip": fact.ip, "mac": None, "sources": [], "first_seen": now, "last_seen": now,
                    "services": [], "class_hint": None, "hint_reason": None}
-            rows.append(row)
+            self._rows[fact.ip] = row
+            self.doc["devices"].append(row)
         row["last_seen"] = now
         if fact.source not in row["sources"]:
             row["sources"].append(fact.source)
@@ -445,10 +468,11 @@ class Listener:
                 break
             if service not in row["services"]:
                 row["services"].append(service)
-        if row["class_hint"] is None:        # §8.4: the first rule that matches a fact wins for the device
-            hint = match_hint(self.hints, fact)
-            if hint is not None:
-                row["class_hint"], row["hint_reason"] = hint.cls, hint.id
+        if fact.hint_index is not None:
+            best = self._best.get(fact.ip)
+            if best is None or fact.hint_index < best:             # §8.4: the lowest rule index wins, not the first heard
+                self._best[fact.ip] = fact.hint_index
+                row["class_hint"], row["hint_reason"] = fact.hint_cls, fact.hint_id
 
     def _record(self, at: float, started: str, end: str | None, rc, result) -> None:
         """One row per chunk (§7.2), bounded at MAX_ROWS; the chunk counters by how it ended."""
@@ -471,12 +495,13 @@ class Listener:
     def _document(self) -> dict:
         setup = self.setup
         iface = getattr(setup, "iface", None)
+        self._rows, self._best = {}, {}
         return {
             "setting": True,
             "state": "listening",
             "reason": None,
             "promiscuous": _promiscuous(iface) if iface else None,
-            "multicast_joined": _multicast_joined(),
+            "multicast_joined": _multicast_joined(iface),
             "targets_on_link": len(setup.targets) if setup is not None else 0,
             "blocks": _block_count(setup) if setup is not None else 0,
             "chunk_s": guard_mod.CHUNK_S,
@@ -485,7 +510,7 @@ class Listener:
             "counts": listendecode.empty_counts(),
             "chunks": {"run": 0, "ended_timer": 0, "ended_finish": 0, "ended_cap": 0, "failed": 0,
                        "skipped_handoff": 0, "dropped_stop": 0, "decode_cut": 0, "decode_failed": 0,
-                       "chunks_dropped": 0, "rows": []},
+                       "undecoded": 0, "chunks_dropped": 0, "rows": []},
             "devices": [],
         }
 
@@ -500,6 +525,14 @@ class Listener:
             "timeout": {"path": guard_mod.LISTEN_TIMEOUT_BIN, "version": versions.get(guard_mod.LISTEN_TIMER_TOOL),
                         "sha256": _sha256(guard_mod.LISTEN_TIMEOUT_BIN)},
         }
+
+    def _hints_refused(self) -> None:
+        """One audit line for a table that could not be loaded (§8.4, MINOR 1). The line holds fixed words only: no
+        rule text and no path. An audit write that fails never turns the skip into a crash."""
+        try:
+            self.guard.audit_listen_hints()
+        except Exception:  # noqa: BLE001  # broad: an audit failure is not the scan's to see
+            pass
 
     def _skip(self, rid: str, text: str) -> None:
         self.doc = self._document()
@@ -540,9 +573,16 @@ class Listener:
 
 
 def begin(state, ctx) -> Listener:
-    """Start this run's listener (§6.1): off, a skip, or a non-daemon thread. Never raises."""
+    """Start this run's listener (§6.1): off, a skip, or a non-daemon thread. Never raises (MINOR 1): a start that
+    fails for any other reason is recorded as skipped/internal-error and the scan goes on."""
     listener = Listener(state, ctx)
-    listener.start()
+    try:
+        listener.start()
+    except Exception as exc:  # noqa: BLE001  # broad: begin's own docstring, and the pipeline calls it outside a try
+        try:
+            listener._skip("internal-error", f"internal error: {type(exc).__name__}")
+        except Exception:  # noqa: BLE001  # broad: there may be no run folder to write to
+            pass
     return listener
 
 
@@ -579,12 +619,32 @@ def _promiscuous(iface: str) -> bool | None:
     return bool(flags & _IFF_PROMISC)
 
 
-def _multicast_joined() -> dict:
-    """Whether this host joined mDNS, LLMNR and SSDP, from /proc/net/igmp's group column (§4.3). A group is listed as
-    its address's bytes in hex, little-endian: 224.0.0.251 is FB0000E0."""
+def _igmp_text() -> str | None:
     try:
-        text = Path("/proc/net/igmp").read_text()
+        return Path("/proc/net/igmp").read_text()
     except OSError:
+        return None
+
+
+_IGMP_DEVICE = re.compile(r"^\s*\d+\s+(\S+?)\s*:")
+_IGMP_GROUP = re.compile(r"^\s+([0-9A-Fa-f]{8})\b")
+
+
+def _multicast_joined(iface: str | None) -> dict:
+    """Whether the scan interface joined mDNS, LLMNR and SSDP, from /proc/net/igmp (§4.3). A group is listed as its
+    address's bytes in hex, little-endian: 224.0.0.251 is FB0000E0. NIT 3: every device's block is read on its own, so
+    a group another device joined (lo and virbr0 hold FB0000E0 on this VM) never says the scan NIC joined it."""
+    text = _igmp_text()
+    if text is None:
         return {name: False for name in _MULTICAST}
-    groups = {token.upper() for token in re.findall(r"[0-9A-Fa-f]{8}", text)}
+    groups: set[str] = set()
+    device = None
+    for line in text.splitlines():
+        header = _IGMP_DEVICE.match(line)
+        if header:
+            device = header.group(1)
+            continue
+        group = _IGMP_GROUP.match(line)
+        if group and device == iface:
+            groups.add(group.group(1).upper())
     return {name: group in groups for name, group in _MULTICAST.items()}

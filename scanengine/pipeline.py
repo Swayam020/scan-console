@@ -292,11 +292,13 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
     registry = registry or default_registry()
     state.intensity = asdict(clamp_to_ceiling(ctx.intensity)[0])   # the first save below records it
     blocked = _apply_recorded(state, ctx)   # why the deep stages may not run, or None
-    listener = listen.begin(state, ctx)     # NEXT 495: the passive listener's thread, if this run listens (§6.1)
+    listener = None
     try:
+        listener = listen.begin(state, ctx)  # NEXT 495: the listener's thread, if this run listens (§6.1, MINOR 1)
         blocked, vulns_devices = _stages(state, ctx, oui_table, registry, blocked, listener)
     finally:
-        listener.finish()                   # §6.4: set the Event and join, however the stages ended; before analyse
+        if listener is not None:
+            listener.finish()               # §6.4: the Event and the join on every exit path, before analyse
     final = state.stages["analyse"]
     final_load = _load_counts()   # NEXT 514: analyse is scan work too; the report names it with the stages
     final.state, final.started = "running", now_iso()

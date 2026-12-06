@@ -149,6 +149,8 @@ def test_a_raising_veth_child_body_exits_and_fails_the_parent_cleanly(monkeypatc
     with pytest.raises(AssertionError) as caught:
         netns.run_in_veth(lambda: None, timeout=30)
     assert f"the veth child failed: {text}" in str(caught.value)
+    # NIT 4: the child exited 0 and its own pytest notes reach nobody; a note here means it ran on inside the parent
+    assert not getattr(caught.value, "__notes__", None)
 
 
 def netdev_names(pid: int) -> list[str]:

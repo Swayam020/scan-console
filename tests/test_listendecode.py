@@ -8,6 +8,7 @@ import ast
 import ipaddress
 import random
 import struct
+import time
 from pathlib import Path
 
 import pytest
@@ -102,16 +103,26 @@ def nb_name(name: str, suffix: int = 0x00) -> bytes:
     return b"".join(bytes([0x41 + (b >> 4), 0x41 + (b & 0xF)]) for b in raw)
 
 
-def nb137(opcode: int, records: list[tuple[bytes, int, str]]) -> bytes:
-    """A 137 response: an opcode, and (encoded name, record flags, address) registrations."""
-    flags = 0x8000 | (opcode << 11)
-    body = b"".join(name + struct.pack("!HHIH", 0x0020, 1, 0, 6) + struct.pack("!H", rflags)
-                    + ipaddress.ip_address(addr).packed for name, rflags, addr in records)
-    return struct.pack("!HHHHHH", 0x1234, flags, 0, len(records), 0, 0) + body
+def wire_name(name: str, suffix: int = 0x00) -> bytes:
+    """A NetBIOS first-level name on the wire (RFC 1002 §4.2.2.1): a 0x20 length, 32 encoded bytes, a 0x00 end."""
+    return b"\x20" + nb_name(name, suffix) + b"\x00"
+
+
+def nb137(name: str = "ALICE-PC", suffix: int = 0x20, *, nb_flags: int = 0, address: str = SRC,
+          opcode: int = 5, broadcast: bool = True) -> bytes:
+    """A name registration/refresh REQUEST as RFC 1002 §4.2.2 sends it on the wire: R=0, opcode 5 or 8, B set,
+    QDCOUNT 1 and ARCOUNT 1. The question is the name, QTYPE NB and QCLASS IN; the additional record's RR_NAME is the
+    pointer 0xC00C to that question and its RDATA is NB_FLAGS and NB_ADDRESS. (Positive responses are unicast, so the
+    capture filter never sees them.)"""
+    flags = (opcode << 11) | (0x0100 | (0x0010 if broadcast else 0))    # RD, and B (bit 4) when broadcast
+    question = wire_name(name, suffix) + struct.pack("!HH", 0x0020, 1)
+    record = (b"\xc0\x0c" + struct.pack("!HHIH", 0x0020, 1, 300000, 6)
+              + struct.pack("!H", nb_flags) + ipaddress.ip_address(address).packed)
+    return struct.pack("!HHHHHH", 0x1234, flags, 1, 0, 0, 1) + question + record
 
 
 def nb137_query(name: str) -> bytes:
-    question = nb_name(name) + struct.pack("!HH", 0x0020, 1)
+    question = wire_name(name) + struct.pack("!HH", 0x0020, 1)
     return struct.pack("!HHHHHH", 0x1234, 0x0000, 1, 0, 0, 0) + question
 
 
@@ -123,14 +134,34 @@ def nb138(source_ip: str, body: bytes, *, header_source: str | None = None,
     return head + body
 
 
+def smb_transaction(data: bytes, *, command: int = 0x25, magic: bytes = b"\xffSMB",
+                    data_offset: int | None = None) -> bytes:
+    """An SMB1 Transaction (command 0x25) request carrying `data`: the 32-byte header, WordCount 13, the parameter
+    words (DataOffset is word 11, at header offset 55), the byte count and then the data. MS-CIFS: DataOffset counts
+    bytes from the start of the SMB header."""
+    head = magic + bytes([command]) + bytes(27)                        # the 32-byte SMB header
+    words = (struct.pack("<HHHH", 0, len(data), 0, 0)                  # total param/data count, maxima
+             + bytes([0, 0]) + struct.pack("<I", 0) + struct.pack("<H", 0)     # max setup, reserved, timeout, reserved
+             + struct.pack("<HHH", 0, 0, len(data))                    # param count/offset, data count
+             + struct.pack("<H", 0)                                    # DataOffset, patched just below
+             + bytes([0, 0]))                                          # SetupCount 0, reserved
+    offset = 32 + 1 + len(words) + 2 if data_offset is None else data_offset   # data follows the byte count
+    words = words[:22] + struct.pack("<H", offset) + words[24:]
+    return head + bytes([len(words) // 2]) + words + struct.pack("<H", len(data)) + data
+
+
 def host_announcement(source_ip: str, *, command: int = 1, flags: int = 0x0400, major: int = 10,
-                      minor: int = 0) -> bytes:
-    body = bytearray(40)
+                      minor: int = 0, header_source: str | None = None) -> bytes:
+    """An MS-BRWS HostAnnouncement on the wire: the NetBIOS datagram header, SOURCE_NAME and DESTINATION_NAME (34
+    bytes each), then an SMB Transaction whose data begins with the browser command byte. The browser fields sit at
+    fixed offsets after that command byte: OS major/minor at 22/23, the server-type flags little-endian at 24-28."""
+    body = bytearray(28)
     body[0] = command
     body[6:22] = b"DESKTOP-AB12CD".ljust(16, b" ")[:16]
     body[22], body[23] = major, minor
     body[24:28] = flags.to_bytes(4, "little")
-    return nb138(source_ip, bytes(body))
+    datagram = wire_name("ALICE-PC", 0x00) + wire_name("WORKGROUP", 0x1D) + smb_transaction(bytes(body))
+    return nb138(source_ip, datagram, header_source=header_source)
 
 
 # --- SSDP and DHCP ------------------------------------------------------------------------------
@@ -202,6 +233,17 @@ def test_an_mdns_query_is_dropped_and_its_name_is_never_decoded(monkeypatch):
     assert calls == []
 
 
+def test_an_mdns_answer_keeps_its_own_a_record():
+    """§8.3 drops only an A record naming ANOTHER address: a device's own announcement carries its own A."""
+    records = [rr(label("_ipp._tcp.local"), 12, label("Printer._ipp._tcp.local")),
+               rr(label("Printer._ipp._tcp.local"), 33,
+                  b"\x00\x00\x00\x00\x00\x16" + label("printer.local")),
+               rr(label("printer.local"), 1, ipaddress.ip_address(SRC).packed)]
+    out = decode([udp_frame(SRC, 5353, 5353, mdns_answer(records), dst_ip="224.0.0.251")])
+    assert out.counts["kept"]["mdns"] == 1 and out.counts["dropped_proxy"] == 0
+    assert out.facts[0].services == ("_ipp._tcp.local",)
+
+
 def test_a_proxy_answer_drops_the_whole_packet():
     records = [rr(label("_ipp._tcp.local"), 12, label("Printer._ipp._tcp.local")),
                rr(label("printer.local"), 1, ipaddress.ip_address("198.51.100.5").packed)]
@@ -216,18 +258,113 @@ def test_a_link_local_a_record_is_ignored_and_the_packet_kept():
     assert out.counts["kept"]["mdns"] == 1 and out.facts[0].services == ("_ipp._tcp.local",)
 
 
+def test_an_mdns_response_with_a_question_skips_its_qtype_and_qclass():
+    """RFC 1035 §4.1.2: a question is its name followed by QTYPE and QCLASS. A response echoing one is still read."""
+    question = label("_ipp._tcp.local") + struct.pack("!HH", 12, 1)
+    answer = mdns_answer([rr(label("_ipp._tcp.local"), 12, label("Printer._ipp._tcp.local"))])
+    head = struct.pack("!HHHHHH", 0, 0x8000, 1, 1, 0, 0)
+    out = decode([udp_frame(SRC, 5353, 5353, head + question + answer[12:], dst_ip="224.0.0.251")])
+    assert out.counts["kept"]["mdns"] == 1 and out.facts[0].services == ("_ipp._tcp.local",)
+
+
+def test_an_mdns_question_cut_before_its_qtype_is_a_clean_drop():
+    question = label("_ipp._tcp.local") + struct.pack("!H", 12)          # QCLASS missing
+    head = struct.pack("!HHHHHH", 0, 0x8000, 1, 0, 0, 0)
+    out = decode([udp_frame(SRC, 5353, 5353, head + question, dst_ip="224.0.0.251")])
+    assert not out.facts and out.counts["dropped_malformed"] == 1
+
+
+def test_a_name_through_a_compression_pointer_is_still_kept():
+    """A pointer that points strictly before itself is legal, and the hop budget leaves ordinary names alone."""
+    first = rr(label("_ipp._tcp.local"), 12, label("Printer._ipp._tcp.local"))
+    second = b"\xc0\x0c" + struct.pack("!HHIH", 12, 1, 120, len(label("Printer._ipp._tcp.local"))) \
+        + label("Printer._ipp._tcp.local")
+    out = decode([udp_frame(SRC, 5353, 5353, mdns_answer([first, second]), dst_ip="224.0.0.251")])
+    assert out.counts["kept"]["mdns"] == 1 and out.facts[0].services == ("_ipp._tcp.local",)
+
+
+def _chain_packet(records: int = 4) -> bytes:
+    """An in-T mDNS response whose records walk long, legal backward pointer chains (the cost probe's shape): each
+    owner is a pointer to the same ~250-hop chain, and every PTR target is the next record's owner."""
+    head = struct.pack("!HHHHHH", 0, 0x8400, 0, records, 0, 0)
+    data = bytearray(head) + b"\x00" + struct.pack("!HHIH", 99, 1, 120, 500)
+    prev, pos = 12, 23
+    for _ in range(250):
+        data += struct.pack("!H", 0xC000 | prev)
+        prev, pos = pos, pos + 2
+    top = prev
+    for index in range(records - 1):
+        last = index == records - 2
+        data += struct.pack("!H", 0xC000 | top) + struct.pack("!HHIH", 12, 1, 120, 1 if last else 0)
+        if last:
+            data += b"\x00"                                    # the final PTR target: the root
+    return bytes(data)
+
+
+def test_a_packet_over_the_pointer_hop_budget_is_dropped_without_raising():
+    """NIT 1: one spoofed in-T packet must not buy 64 full pointer walks past the deadline check."""
+    started = time.monotonic()
+    out = decode([udp_frame(SRC, 5353, 5353, _chain_packet(), dst_ip="224.0.0.251")])
+    assert not out.facts and out.counts["dropped_malformed"] == 1
+    assert time.monotonic() - started < 1.0
+
+
 def test_a_netbios_registration_of_another_address_is_dropped():
-    packet = nb137(5, [(nb_name("OTHER", 0x00), 0, "192.0.2.7")])
+    packet = nb137(name="OTHER", suffix=0x00, address="192.0.2.7")
     out = decode([udp_frame(SRC, 137, 137, packet, dst_ip="192.0.2.255", dst_mac=BROADCAST)])
     assert not out.facts and out.counts["dropped_third_party"] == 1
 
 
 def test_a_netbios_registration_keeps_suffix_and_group_and_the_name_in_memory():
-    packet = nb137(5, [(nb_name("ALICE-PC", 0x20), 0x8000, SRC)])
+    """RFC 1002 §4.2.2's broadcast registration REQUEST: R=0, opcode 5, B set, QDCOUNT 1, ARCOUNT 1."""
+    packet = nb137(name="ALICE-PC", suffix=0x20, nb_flags=0x8000)
     out = decode([udp_frame(SRC, 137, 137, packet, dst_ip="192.0.2.255", dst_mac=BROADCAST)])
     fact = out.facts[0]
     assert (fact.source, fact.netbios_suffix, fact.netbios_group) == ("netbios", 0x20, True)
     assert any("ALICE-PC" in name for name in fact.names)
+
+
+def test_a_netbios_refresh_request_is_kept_too():
+    out = decode([udp_frame(SRC, 137, 137, nb137(opcode=8), dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    assert out.counts["kept"]["netbios"] == 1 and out.facts[0].netbios_suffix == 0x20
+
+
+def test_a_netbios_request_whose_broadcast_bit_is_clear_is_dropped():
+    """A registration the RFC sends broadcast; a unicast one is not the kept shape (and never captured)."""
+    out = decode([udp_frame(SRC, 137, 137, nb137(broadcast=False), dst_ip="192.0.2.255",
+                            dst_mac=BROADCAST)])
+    assert not out.facts and out.counts["dropped_third_party"] == 1
+
+
+def test_a_netbios_response_is_never_kept():
+    packet = bytearray(nb137())
+    struct.pack_into("!H", packet, 2, 0x8000 | (5 << 11))      # R=1
+    out = decode([udp_frame(SRC, 137, 137, bytes(packet), dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    assert not out.facts and out.counts["dropped_third_party"] == 1
+
+
+def test_a_netbios_registration_cut_short_is_a_clean_drop():
+    packet = nb137()[:20]                                     # inside the question name
+    out = decode([udp_frame(SRC, 137, 137, packet, dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    assert not out.facts and out.counts["dropped_malformed"] == 1
+
+
+def test_a_netbios_registration_with_a_bad_pointer_is_a_clean_drop():
+    packet = bytearray(nb137())
+    at = 12 + 34 + 4                                          # the additional record's RR_NAME
+    struct.pack_into("!H", packet, at, 0xC000 | (at + 2))     # a forward pointer
+    out = decode([udp_frame(SRC, 137, 137, bytes(packet), dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    assert not out.facts and out.counts["dropped_malformed"] == 1
+
+
+def test_a_netbios_registration_with_a_full_additional_name_is_kept():
+    """The additional record's RR_NAME may be the full name rather than the 0xC00C pointer."""
+    packet = nb137()
+    at = 12 + 34 + 4
+    full = wire_name("ALICE-PC", 0x20)
+    out = decode([udp_frame(SRC, 137, 137, packet[:at] + full + packet[at + 2:], dst_ip="192.0.2.255",
+                            dst_mac=BROADCAST)])
+    assert out.counts["kept"]["netbios"] == 1 and out.facts[0].netbios_suffix == 0x20
 
 
 def test_a_netbios_query_is_presence_only_and_its_name_is_never_decoded(monkeypatch):
@@ -240,6 +377,7 @@ def test_a_netbios_query_is_presence_only_and_its_name_is_never_decoded(monkeypa
 
 
 def test_a_netbios_browser_announcement_keeps_flags_and_os():
+    """MS-BRWS: the header, SOURCE_NAME, DESTINATION_NAME and SMB Transaction come before the browser command byte."""
     out = decode([udp_frame(SRC, 138, 138, host_announcement(SRC), dst_ip="192.0.2.255",
                             dst_mac=BROADCAST)])
     fact = out.facts[0]
@@ -248,11 +386,44 @@ def test_a_netbios_browser_announcement_keeps_flags_and_os():
 
 
 def test_a_netbios_datagram_whose_header_source_is_not_the_packet_source_is_presence_only():
-    body = bytes(40)
-    out = decode([udp_frame(SRC, 138, 138, nb138(SRC, body, header_source="192.0.2.7"),
+    out = decode([udp_frame(SRC, 138, 138, host_announcement(SRC, header_source="192.0.2.7"),
                             dst_ip="192.0.2.255", dst_mac=BROADCAST)])
     fact = out.facts[0]
     assert fact.source == "netbios-browse" and fact.browser_flags is None
+
+
+def test_a_netbios_announcement_cut_inside_its_names_is_presence_only():
+    full = host_announcement(SRC)
+    out = decode([udp_frame(SRC, 138, 138, nb138(SRC, full[14:14 + 50]), dst_ip="192.0.2.255",
+                            dst_mac=BROADCAST)])
+    assert out.facts[0].source == "netbios-browse" and out.facts[0].browser_flags is None
+
+
+def test_a_netbios_announcement_without_smb_magic_is_presence_only():
+    body = bytearray(host_announcement(SRC)[14:])
+    body[68:72] = b"\xffSMX"                                  # the SMB header's magic
+    out = decode([udp_frame(SRC, 138, 138, nb138(SRC, bytes(body)), dst_ip="192.0.2.255",
+                            dst_mac=BROADCAST)])
+    assert out.facts[0].browser_flags is None
+
+
+def test_a_netbios_announcement_with_a_wrong_smb_command_is_presence_only():
+    body = bytearray(host_announcement(SRC)[14:])
+    body[72] = 0x2E                                           # not Transaction (0x25)
+    out = decode([udp_frame(SRC, 138, 138, nb138(SRC, bytes(body)), dst_ip="192.0.2.255",
+                            dst_mac=BROADCAST)])
+    assert out.facts[0].browser_flags is None
+
+
+def test_a_netbios_announcement_whose_data_offset_points_outside_is_presence_only():
+    announce = bytearray(28)
+    announce[0], announce[22], announce[23] = 1, 10, 0
+    announce[24:28] = (0x0400).to_bytes(4, "little")
+    smb = bytearray(smb_transaction(bytes(announce)))
+    struct.pack_into("<H", smb, 32 + 1 + 22, 0xFFFF)          # DataOffset, at word 11
+    body = wire_name("ALICE-PC", 0) + wire_name("WORKGROUP", 0x1D) + bytes(smb)
+    out = decode([udp_frame(SRC, 138, 138, nb138(SRC, body), dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    assert out.facts[0].browser_flags is None
 
 
 def test_an_ssdp_notify_keeps_its_device_urn_and_server_words():
@@ -302,6 +473,16 @@ def test_a_dhcp_message_that_is_not_offer_ack_or_nak_is_dropped():
     assert not out.facts and out.counts["dropped_third_party"] == 1
 
 
+def test_a_unicast_destination_frame_is_never_decoded():
+    """D3/R2-S1: the filter keeps group-addressed frames only, and the decoder's own belt drops a unicast one even if
+    a capture filter were wrong. A frame to one MAC is a reply to this scan, never an announcement."""
+    frame = udp_frame(SRC, 5353, 5353, mdns_answer([rr(label("_ipp._tcp.local"), 12,
+                                                      label("ALICE._ipp._tcp.local"))]),
+                      dst_ip="192.0.2.5", dst_mac=PEER_MAC)
+    out = decode([frame])
+    assert not out.facts and out.counts["dropped_malformed"] == 1
+
+
 def test_a_bad_udp_length_drops_only_that_packet():
     bad = bytearray(udp_frame(SRC, 1900, 1900, ssdp_notify(), dst_ip="239.255.255.250"))
     struct.pack_into("!H", bad, 14 + 20 + 4, 9000)       # the UDP header claims more than the IP carries
@@ -309,6 +490,47 @@ def test_a_bad_udp_length_drops_only_that_packet():
     out = decode([bytes(bad), good])
     assert out.counts["dropped_malformed"] == 1 and out.counts["kept"]["ssdp"] == 1
     assert out.facts[0].ip == "192.0.2.7"
+
+
+def test_a_fragment_is_dropped_by_its_own_check():
+    """§8.2: MF set (or a fragment offset) is never a whole datagram."""
+    out = decode([udp_frame(SRC, 1900, 1900, ssdp_notify(), dst_ip="239.255.255.250",
+                            flags_frag=0x2000)])
+    assert not out.facts and out.counts["dropped_malformed"] == 1
+
+
+def test_a_dhcp_reply_that_is_not_broadcast_is_dropped():
+    """§8.3 keeps DHCP 67->68 only to the broadcast address."""
+    out = decode([udp_frame(SRC, 67, 68, dhcp(), dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    assert not out.facts and out.counts["dropped_third_party"] == 1
+
+
+def test_an_ssdp_datagram_from_the_ssdp_port_that_is_not_a_notify_is_dropped():
+    """The NOTIFY line is its own belt when the packet reaches _ssdp (sport 1900, not the M-SEARCH's 40002)."""
+    m_search = b"M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n\r\n"
+    out = decode([udp_frame(SRC, 1900, 1900, m_search, dst_ip="239.255.255.250")])
+    assert not out.facts and out.counts["dropped_third_party"] == 1
+
+
+def test_a_udp_header_cut_before_its_own_fields_is_dropped():
+    """§8.2: a UDP length is checked against the IP length; a short header is malformed, never a crash."""
+    out = decode([eth(BROADCAST, SRC_MAC, 0x0800, ipv4(SRC, "192.0.2.255", 17, b"\x00\x35\x00\x35\x00"))])
+    assert not out.facts and out.counts["dropped_malformed"] == 1
+
+
+def test_a_dns_packet_over_the_record_cap_is_dropped():
+    head = struct.pack("!HHHHHH", 0, 0x8000, 0, 65, 0, 0)      # 65 answers, over MAX_DNS_RECORDS
+    out = decode([udp_frame(SRC, 5353, 5353, head, dst_ip="224.0.0.251")])
+    assert not out.facts and out.counts["dropped_malformed"] == 1
+
+
+def test_an_ssdp_packet_over_its_line_bounds_is_dropped():
+    many = b"NOTIFY * HTTP/1.1\r\n" + b"X: y\r\n" * 40          # 41 header lines, over SSDP_MAX_LINES
+    out = decode([udp_frame(SRC, 1900, 1900, many, dst_ip="239.255.255.250")])
+    assert not out.facts and out.counts["dropped_malformed"] == 1
+    long_line = b"NOTIFY * HTTP/1.1\r\nX: " + b"y" * 300 + b"\r\n\r\n"
+    out = decode([udp_frame(SRC, 1900, 1900, long_line, dst_ip="239.255.255.250")])
+    assert not out.facts and out.counts["dropped_malformed"] == 1
 
 
 def test_a_wrong_linktype_or_magic_ends_the_chunk():
@@ -364,6 +586,13 @@ def test_the_fuzz_never_raises_and_keeps_nothing_outside_t():
                         dst_ip="224.0.0.251")]),
         pcap([udp_frame(SRC, 1900, 1900, ssdp_notify(), dst_ip="239.255.255.250")]),
         pcap([udp_frame(SRC, 67, 68, dhcp(), dst_ip="255.255.255.255", dst_mac=BROADCAST)]),
+        pcap([udp_frame(SRC, 137, 137, nb137(), dst_ip="192.0.2.255", dst_mac=BROADCAST)]),
+        pcap([udp_frame(SRC, 138, 138, host_announcement(SRC), dst_ip="192.0.2.255",
+                        dst_mac=BROADCAST)]),
+        pcap([udp_frame(SRC, 5353, 5353,
+                        mdns_answer([rr(label("_ipp._tcp.local"), 12, label("Printer._ipp._tcp.local")),
+                                     b"\xc0\x0c" + struct.pack("!HHIH", 12, 1, 120, 0)]),
+                        dst_ip="224.0.0.251")]),
     ]
     for i in range(10_000):
         base = bytearray(rng.choice(seeds))
@@ -386,7 +615,7 @@ def test_the_fuzz_never_raises_and_keeps_nothing_outside_t():
 def test_the_decoder_is_pure():
     """§8.1: no socket, no import of scope, guard or stages; it does no I/O beyond the fd the guard hands it."""
     tree = ast.parse(Path(ld.__file__).read_text(encoding="utf-8"))
-    banned_roots = {"socket", "ssl", "http", "urllib", "requests"}
+    banned_roots = {"socket", "ssl", "http", "urllib", "requests", "tempfile", "pathlib", "shutil"}
     banned_engine = {"scanengine.scope", "scanengine.guard", "scanengine.stages"}
     names = set()
     for node in ast.walk(tree):
@@ -397,6 +626,15 @@ def test_the_decoder_is_pure():
     for name in names:
         assert name.split(".")[0] not in banned_roots, name
         assert not any(name == b or name.startswith(b + ".") for b in banned_engine), name
+    # NIT 10: no file write hide behind an attribute call either.
+    banned_attrs = {"write", "write_text", "write_bytes", "fdopen", "mkstemp", "mkdtemp", "replace",
+                    "rename", "unlink", "remove", "mkdir", "touch"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name):
+                assert node.func.id != "open", "the decoder opens no file of its own"
+            elif isinstance(node.func, ast.Attribute):
+                assert node.func.attr not in banned_attrs, node.func.attr
     owns = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
     assert {"_dns_name", "_nb_name", "decode_bytes", "decode_fd"} <= owns
 

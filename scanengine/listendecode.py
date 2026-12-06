@@ -6,8 +6,9 @@ catches any exception and drops that chunk by type name only, and this module it
 dropped packet or an early end, never an exception.
 
 Only a device's own announcements are kept (§8.3), and only from a source in T, the run's own target list: a belt
-behind the capture filter. Names, TXT and SERVER words live on the returned `Fact` objects in memory only; the
-listener drops them when the packet is done (§8.4, §9).
+behind the capture filter. When the listener passes its hint matcher, a fact's names, TXT and SERVER words are
+matched at decode time and dropped when that packet is done (§8.4, §9); without a matcher they stay on the returned
+`Fact` for tests and fuzzing. listen.json never holds one.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ import os
 import re
 import struct
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from scanengine.textscrub import scrub
 
@@ -27,6 +28,7 @@ MAX_CHUNK_BYTES = 24 + MAX_RECORDS * (16 + SNAPLEN)     # the door's memfd bound
 MAX_DNS_RECORDS = 64               # records per DNS packet
 MAX_NAME = 255                     # bytes per DNS name
 MAX_LABELS = 128                   # labels per DNS name
+MAX_POINTER_HOPS = 256             # compression-pointer hops across one packet's names (NIT 1: one spoofed packet)
 MAX_SERVICES = 16                  # per device, applied by the listener's merge
 MAX_NAMES = 32                     # per fact, a memory bound only
 SSDP_MAX_LINES = 40
@@ -40,14 +42,33 @@ LINK_LOCAL = ipaddress.IPv4Network("169.254.0.0/16")
 _MAGICS = {b"\xa1\xb2\xc3\xd4": ">", b"\xd4\xc3\xb2\xa1": "<",
            b"\xa1\xb2\x3c\x4d": ">", b"\x4d\x3c\xb2\xa1": "<"}
 _BROADCAST_IP = "255.255.255.255"
-_NB_REGISTER_OPCODES = (5, 8)      # registration and refresh (RFC 1002)
+_NB_REGISTER_OPCODES = (5, 8)      # registration and refresh (RFC 1002 §4.2.2)
+_NB_BROADCAST = 0x0010             # the header's B bit: what makes a registration a broadcast request
 _NB138_DIRECT_GROUP = 0x11
-# The browser HostAnnouncement body, at fixed offsets after the 14-byte NetBIOS datagram header (§8.3): the command
-# byte, then the same fields every browser announcement carries - a name area, OS major.minor, then the server-type
-# flags little-endian. Strict checks below; any failure is presence only.
+_NB138_NAME_LEN = 34               # 0x20, 32 encoded bytes, 0x00 (RFC 1002 §4.2.2.1)
+_SMB_MAGIC = b"\xffSMB"
+_SMB_TRANSACTION = 0x25            # SMB_COM_TRANSACTION
+_SMB_DATA_OFFSET = 32 + 1 + 2 * 11  # the DataOffset word's byte offset from the SMB header start (word 11)
+# The browser HostAnnouncement body, at fixed offsets after its command byte (§8.3): a name area, OS major.minor,
+# then the server-type flags little-endian. On the wire the command byte follows the datagram header, SOURCE_NAME,
+# DESTINATION_NAME and the SMB Transaction's data offset; strict checks below, any failure is presence only.
 _NB138_COMMAND = 1
 _NB138_OS_MAJOR, _NB138_OS_MINOR = 22, 23
 _NB138_FLAGS = slice(24, 28)
+_NB138_HOST_MIN = 28               # the bytes the browser fields need after the command byte
+
+
+class _Walk:
+    """One packet's compression-pointer budget (NIT 1): every pointer hop anywhere in its names spends one."""
+    __slots__ = ("hops",)
+
+    def __init__(self) -> None:
+        self.hops = MAX_POINTER_HOPS
+
+    def hop(self) -> None:
+        self.hops -= 1
+        if self.hops < 0:
+            raise _Bad
 
 
 class _Bad(Exception):
@@ -80,6 +101,10 @@ class Fact:
     browser_flags: int | None = None
     os_major: int | None = None
     os_minor: int | None = None
+    # §8.4 matched at decode time (NIT 7): the rule's index, class and id; the names it matched are already dropped.
+    hint_index: int | None = None
+    hint_cls: str | None = None
+    hint_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -100,13 +125,15 @@ def empty_counts() -> dict:
 
 
 def decode_fd(fd: int, *, targets, local_ips=frozenset(), clock=time.monotonic,
-              budget_s: float = DECODE_S) -> DecodeResult:
-    """Decode the chunk already written to `fd`, from its current offset (the guard seeks to 0 first)."""
-    return _decode(lambda n: os.read(fd, n), targets, local_ips, clock, budget_s)
+              budget_s: float = DECODE_S, match=None) -> DecodeResult:
+    """Decode the chunk already written to `fd`, from its current offset (the guard seeks to 0 first). `match`, when
+    the listener passes it, is called on each kept Fact at decode time: it returns (rule index, class, id) or None,
+    and the fact's names, TXT and SERVER words are dropped before the chunk moves on (NIT 7)."""
+    return _decode(lambda n: os.read(fd, n), targets, local_ips, clock, budget_s, match)
 
 
 def decode_bytes(data: bytes, *, targets, local_ips=frozenset(), clock=time.monotonic,
-                 budget_s: float = DECODE_S) -> DecodeResult:
+                 budget_s: float = DECODE_S, match=None) -> DecodeResult:
     """Decode a chunk held in memory, for tests and fuzzing; the same walk as `decode_fd`."""
     at = 0
 
@@ -116,7 +143,7 @@ def decode_bytes(data: bytes, *, targets, local_ips=frozenset(), clock=time.mono
         at += len(part)
         return part
 
-    return _decode(read, targets, local_ips, clock, budget_s)
+    return _decode(read, targets, local_ips, clock, budget_s, match)
 
 
 class _Reader:
@@ -154,7 +181,7 @@ class _Reader:
         return out
 
 
-def _decode(read, targets, local_ips, clock, budget_s) -> DecodeResult:
+def _decode(read, targets, local_ips, clock, budget_s, match=None) -> DecodeResult:
     started = clock()
     reader = _Reader(read)
     counts = empty_counts()
@@ -182,7 +209,7 @@ def _decode(read, targets, local_ips, clock, budget_s) -> DecodeResult:
             ended_by = "cut"
             break
         records += 1
-        _one(frame, targets, local_ips, counts, facts)
+        _one(frame, targets, local_ips, counts, facts, match)
         if records >= MAX_RECORDS:
             ended_by = "cap"
             break
@@ -193,22 +220,40 @@ def _decode(read, targets, local_ips, clock, budget_s) -> DecodeResult:
     return DecodeResult(ended_by, records, reader.total, decode_ms, counts, tuple(facts))
 
 
-def _one(frame, targets, local_ips, counts, facts) -> None:
-    """One frame: a kept Fact, or exactly one dropped counter. Hostile bytes never leave a trace but the count."""
+def _one(frame, targets, local_ips, counts, facts, match=None) -> None:
+    """One frame: a kept Fact, or exactly one dropped counter. Hostile bytes never leave a trace but the count. A
+    passed `match` runs on the new facts now, so their names die with this packet (NIT 7)."""
+    before = len(facts)
     try:
-        _packet(frame, targets, local_ips, counts, facts)
+        _packet(frame, targets, local_ips, counts, facts, _Walk())
     except _Drop as drop:
         counts["dropped_" + drop.kind] += 1
+        return
     except Exception:  # noqa: BLE001  # broad: one malformed packet must never end the chunk
         counts["dropped_malformed"] += 1
+        return
+    if match is not None:
+        for index in range(before, len(facts)):
+            facts[index] = _hinted(facts[index], match)
 
 
-def _packet(frame, targets, local_ips, counts, facts) -> None:
+def _hinted(fact: Fact, match) -> Fact:
+    """The fact with its in-memory text matched and dropped. A matcher failure is no hint, never a lost packet; the
+    rule order is the listener's, so only the index, class and id cross back."""
+    try:
+        found = match(fact)
+    except Exception:  # noqa: BLE001  # broad: a hint never costs the announcement it judges
+        found = None
+    index, cls, rid = found if found is not None else (None, None, None)
+    return replace(fact, names=(), txt=(), server=(), hint_index=index, hint_cls=cls, hint_id=rid)
+
+
+def _packet(frame, targets, local_ips, counts, facts, walk) -> None:
     at, ethertype = _ether(frame)
     if ethertype == 0x0806:
         _arp(frame[at:], frame[6:12], targets, local_ips, counts, facts)
     elif ethertype == 0x0800:
-        _ipv4(frame, at, targets, local_ips, counts, facts)
+        _ipv4(frame, at, targets, local_ips, counts, facts, walk)
     else:
         raise _Bad
 
@@ -227,13 +272,13 @@ def _ether(frame) -> tuple[int, int]:
     return at, ethertype
 
 
-def _ipv4(frame, at, targets, local_ips, counts, facts) -> None:
+def _ipv4(frame, at, targets, local_ips, counts, facts, walk) -> None:
     src, dst, proto, ihl, total = _ipv4_header(frame, at)
     if src not in targets:                     # the belt behind the filter (§8.3)
         raise _Drop("off_t")
     if proto != 17:
         raise _Bad
-    payload = frame[at + ihl:at + min(len(frame), at + total)]
+    payload = frame[at + ihl:at + total]       # NIT 10: the slice ends at the IP length, once
     if len(payload) < 8:
         raise _Bad
     sport, dport, ulen = struct.unpack("!HHH", payload[:6])
@@ -241,7 +286,7 @@ def _ipv4(frame, at, targets, local_ips, counts, facts) -> None:
         raise _Bad
     if len(payload) < ulen:                    # the frame was cut short by the snaplen
         raise _Bad
-    fact = _udp_fact(src, sport, dport, dst, bytes(payload[8:ulen]), counts)
+    fact = _udp_fact(src, sport, dport, dst, bytes(payload[8:ulen]), counts, walk)
     if fact is not None:
         counts["kept"][fact.source] += 1
         facts.append(fact)
@@ -288,17 +333,17 @@ def _arp(body, eth_src, targets, local_ips, counts, facts) -> None:
     facts.append(Fact(ip=sender, source="arp", mac=_mac(sender_mac), arp_sender=True))
 
 
-def _udp_fact(src, sport, dport, dst, data, counts) -> Fact | None:
+def _udp_fact(src, sport, dport, dst, data, counts, walk) -> Fact | None:
     """The keep table's UDP rows (§8.3). The packet's source is already in T. Returns a Fact, or None for a
     presence-only packet that still counts as kept by its own source."""
     if dport == 5355:                          # LLMNR: presence only, the question name is never decoded
         return Fact(ip=src, source="llmnr")
     if sport == 5353:
-        return _mdns(data, src)
+        return _mdns(data, src, walk)
     if sport == 137:
-        return _netbios137(data, src)
+        return _netbios137(data, src, walk)
     if sport == 138:
-        return _netbios138(data, src, dport)
+        return _netbios138(data, src, dport, walk)
     if sport == 1900:
         return _ssdp(data, src, dport)
     if sport == 67 and dport == 68 and dst == _BROADCAST_IP:
@@ -308,7 +353,7 @@ def _udp_fact(src, sport, dport, dst, data, counts) -> Fact | None:
 
 # --- mDNS ---------------------------------------------------------------------------------------
 
-def _mdns(data, src) -> Fact:
+def _mdns(data, src, walk) -> Fact:
     if len(data) < 12:
         raise _Bad
     flags = _u16(data[2:4])
@@ -319,22 +364,26 @@ def _mdns(data, src) -> Fact:
         raise _Bad
     at = 12
     for _ in range(qd):
-        at = _skip_name(data, at)
+        at = _skip_name(data, at, walk) + 4    # the name, then QTYPE and QCLASS (RFC 1035 §4.1.2)
+        if at > len(data):
+            raise _Bad
     names: list[str] = []
     services: list[str] = []
     txt: list[str] = []
     for _ in range(an + ns + ar):
-        at = _mdns_record(data, at, names, services, txt)
+        at = _mdns_record(data, at, names, services, txt, src, walk)
     names = _bounded_unique(names, MAX_NAMES)
     services = _bounded_unique(services, MAX_SERVICES)
     return Fact(ip=src, source="mdns", services=tuple(scrub(s, 64) for s in services),
                 names=tuple(scrub(n, 64) for n in names), txt=tuple(txt))
 
 
-def _mdns_record(data, at: int, names: list[str], services: list[str], txt: list[str]) -> int:
+def _mdns_record(data, at: int, names: list[str], services: list[str], txt: list[str], src: str,
+                 walk) -> int:
     """One resource record folded into `names`, `services` and `txt`; returns the offset just past it. A sleep proxy
-    answering for an address it does not own makes the whole packet not this device's own (§8.3)."""
-    owner, at = _dns_name(data, at)
+    answering for another address makes the whole packet not this device's own (§8.3): only an A record naming an
+    address other than the packet's source, and outside 169.254/16, drops it."""
+    owner, at = _dns_name(data, at, walk)
     if len(data) < at + 10:
         raise _Bad
     rtype, _rclass, _ttl, rdlen = struct.unpack("!HHIH", data[at:at + 10])
@@ -343,14 +392,15 @@ def _mdns_record(data, at: int, names: list[str], services: list[str], txt: list
         raise _Bad
     rdata = data[at:at + rdlen]
     if rtype == 12:
-        target, _ = _dns_name(data, at)
+        target, _ = _dns_name(data, at, walk)
         names.append(target)
         if SERVICE_RE.fullmatch(owner):
             services.append(owner)
     elif rtype == 1:
         if rdlen != 4:
             raise _Bad
-        if ipaddress.IPv4Address(rdata) not in LINK_LOCAL:
+        address = str(ipaddress.IPv4Address(rdata))
+        if address != src and ipaddress.IPv4Address(rdata) not in LINK_LOCAL:
             raise _Drop("proxy")
     elif rtype == 16:
         txt.extend(_txt_strings(rdata))
@@ -358,13 +408,13 @@ def _mdns_record(data, at: int, names: list[str], services: list[str], txt: list
     return at + rdlen
 
 
-def _dns_name(data, at: int) -> tuple[str, int]:
+def _dns_name(data, at: int, walk) -> tuple[str, int]:
     """A DNS name from `at` (a compression pointer must point strictly before itself, so no loop is possible),
-    and the offset just past it. Bounds: 63-byte labels, 255 bytes, 128 labels."""
+    and the offset just past it. Bounds: 63-byte labels, 255 bytes, 128 labels, and the packet's hop budget."""
     labels: list[bytes] = []
     end, pos, total, seen = None, at, 0, set()
     while True:
-        label, pos, end = _name_step(data, pos, end, seen)
+        label, pos, end = _name_step(data, pos, end, seen, walk)
         if label is None:                      # the root label: the name ends here
             break
         if label:                              # a pointer contributes no label of its own
@@ -375,14 +425,15 @@ def _dns_name(data, at: int) -> tuple[str, int]:
     return b".".join(labels).decode("latin-1"), end
 
 
-def _name_step(data, pos: int, end: int | None, seen: set[int]) -> tuple[bytes | None, int, int | None]:
+def _name_step(data, pos: int, end: int | None, seen: set[int],
+               walk) -> tuple[bytes | None, int, int | None]:
     """One step through a DNS name: (label bytes, None at the root, b'' for a pointer; the next offset; the offset
     just past the name once it is known). A pointer must point strictly before itself and is taken once."""
     length = _byte(data, pos)
     if length == 0:
         return None, pos + 1, pos + 1 if end is None else end
     if length & 0xC0 == 0xC0:
-        target = _pointer_target(data, pos, seen)
+        target = _pointer_target(data, pos, seen, walk)
         return b"", target, pos + 2 if end is None else end
     if length & 0xC0 or length > 63:
         raise _Bad
@@ -391,17 +442,18 @@ def _name_step(data, pos: int, end: int | None, seen: set[int]) -> tuple[bytes |
     return bytes(data[pos + 1:pos + 1 + length]), pos + 1 + length, end
 
 
-def _pointer_target(data, pos: int, seen: set[int]) -> int:
+def _pointer_target(data, pos: int, seen: set[int], walk) -> int:
     if pos + 1 >= len(data):
         raise _Bad
     target = ((data[pos] & 0x3F) << 8) | data[pos + 1]
     if target >= pos or target in seen:
         raise _Bad
     seen.add(target)
+    walk.hop()                                 # NIT 1: every hop in every name spends the packet's budget
     return target
 
 
-def _skip_name(data, at: int) -> int:
+def _skip_name(data, at: int, walk) -> int:
     """Walk a name without decoding it (a query section inside a response): same bounds, nothing kept."""
     pos, total, labels = at, 0, 0
     while True:
@@ -409,7 +461,7 @@ def _skip_name(data, at: int) -> int:
         if length == 0:
             return pos + 1
         if length & 0xC0 == 0xC0:
-            _pointer_target(data, pos, set())
+            _pointer_target(data, pos, set(), walk)
             return pos + 2
         if length & 0xC0 or length > 63:
             raise _Bad
@@ -453,69 +505,90 @@ def _nb_name(raw: bytes) -> tuple[str, int]:
     return scrub(bytes(decoded[:15]).rstrip(b" ").decode("latin-1"), 64), decoded[15]
 
 
-def _netbios137(data, src) -> Fact:
+def _netbios137(data, src, walk) -> Fact:
+    """A broadcast registration or refresh REQUEST (RFC 1002 §4.2.2): R=0, opcode 5 or 8, B set, QDCOUNT 1,
+    ARCOUNT 1. The question is the encoded name, QTYPE NB and QCLASS IN; the additional record's RR_NAME is the
+    0xC00C pointer or the full name, and its NB_ADDRESS must be the sender's. A query (opcode 0) is presence only."""
     if len(data) < 12:
         raise _Bad
     flags = _u16(data[2:4])
     opcode = (flags >> 11) & 0x0F
-    qd, an, _ns, _ar = struct.unpack("!HHHH", data[4:12])
+    qd, an, _ns, ar = struct.unpack("!HHHH", data[4:12])
     if opcode == 0:                            # a query: presence only, never decoded
         return Fact(ip=src, source="netbios")
-    if opcode not in _NB_REGISTER_OPCODES or not flags & 0x8000:
+    if (flags & 0x8000 or opcode not in _NB_REGISTER_OPCODES or not flags & _NB_BROADCAST
+            or (qd, an, ar) != (1, 0, 1)):
         raise _Drop("third_party")
-    at = 12 + qd * (32 + 4)                    # each question's name and its type/class
-    names: list[str] = []
-    suffix: int | None = None
-    group = False
-    for _ in range(an):
-        name, name_suffix, name_group, at = _nb137_answer(data, at, src)
-        names.append(name)
-        if suffix is None:
-            suffix, group = name_suffix, name_group
-    if not names:
+    at = 12
+    if _byte(data, at) != 0x20:                # the question name is always first-level encoded
         raise _Bad
-    return Fact(ip=src, source="netbios", names=tuple(_bounded_unique(names, MAX_NAMES)),
-                netbios_suffix=suffix, netbios_group=group)
-
-
-def _nb137_answer(data, at: int, src) -> tuple[str, int, bool, int]:
-    """One registration answer: (name, suffix, group flag, offset just past it). Its address must be the sender's:
-    another device's record makes the packet not this device's announcement."""
-    if len(data) < at + 32:
+    if len(data) < at + _NB138_NAME_LEN:
         raise _Bad
-    name, name_suffix = _nb_name(data[at:at + 32])
-    at += 32
+    name, suffix = _nb_name(data[at + 1:at + 33])
+    if _byte(data, at + 33) != 0:
+        raise _Bad
+    at += _NB138_NAME_LEN
+    if len(data) < at + 4:
+        raise _Bad
+    if struct.unpack("!HH", data[at:at + 4]) != (0x0020, 1):
+        raise _Bad
+    at += 4
+    at = _skip_name(data, at, walk)            # RR_NAME: the 0xC00C pointer or the full name
     if len(data) < at + 10:
         raise _Bad
     rtype, rclass, _ttl, rdlen = struct.unpack("!HHIH", data[at:at + 10])
     at += 10
     if len(data) < at + rdlen:
         raise _Bad
-    rdata = data[at:at + rdlen]
-    if rtype != 0x0020 or rclass != 1 or rdlen != 6:
+    if (rtype, rclass, rdlen) != (0x0020, 1, 6):
         raise _Bad
-    if _ip(rdata[2:6]) != src:
+    rdata = data[at:at + rdlen]
+    if _ip(rdata[2:6]) != src:                 # another device's address: not this device's announcement
         raise _Drop("third_party")
-    return name, name_suffix, bool(_u16(rdata[:2]) & 0x8000), at + rdlen
+    return Fact(ip=src, source="netbios", names=(name,) if name else (),
+                netbios_suffix=suffix, netbios_group=bool(_u16(rdata[:2]) & 0x8000))
 
 
-def _netbios138(data, src, dport) -> Fact:
+def _netbios138(data, src, dport, walk) -> Fact:
+    """A direct-group datagram (§8.3). The browser fields are read only when the header source is the packet source
+    and the body parses as SOURCE_NAME, DESTINATION_NAME and a Transaction to the browse mailslot; any failure is
+    presence only."""
     if dport != 138 or len(data) < 14:
         raise _Bad
-    dgm_type, _flags, _tid, hdr_src, _sport, dgm_len, offset = struct.unpack("!BBH4sHHH", data[:14])
+    dgm_type, _flags, _tid, hdr_src = struct.unpack("!BBH4s", data[:8])
     if dgm_type != _NB138_DIRECT_GROUP:
         raise _Drop("third_party")
-    body = bytes(data[14:])
-    flags_value = None
-    if (hdr_src == ipaddress.IPv4Address(src).packed and dgm_len == len(body) and offset == 0
-            and len(body) >= 40 and body[0] == _NB138_COMMAND):
-        flags_value = int.from_bytes(body[_NB138_FLAGS], "little")
-        if flags_value == 0:
-            flags_value = None
-    if flags_value is None:                    # any check failed: presence only (§8.3)
+    fields = (_browse_fields(bytes(data[14:]), walk)
+              if hdr_src == ipaddress.IPv4Address(src).packed else None)
+    if fields is None:
         return Fact(ip=src, source="netbios-browse")
+    flags_value, major, minor = fields
     return Fact(ip=src, source="netbios-browse", browser_flags=flags_value,
-                os_major=body[_NB138_OS_MAJOR], os_minor=body[_NB138_OS_MINOR])
+                os_major=major, os_minor=minor)
+
+
+def _browse_fields(body: bytes, walk) -> tuple[int, int, int] | None:
+    """The HostAnnouncement's server-type flags and OS major.minor, or None when any check fails. MS-BRWS: after
+    the 14-byte datagram header come SOURCE_NAME and DESTINATION_NAME (34 bytes each), then an SMB Transaction
+    (``\\xffSMB``, command 0x25) whose DataOffset word points at the browser data."""
+    if len(body) < 2 * _NB138_NAME_LEN:
+        return None
+    try:
+        smb = _skip_name(body, _skip_name(body, 0, walk), walk)
+    except _Bad:
+        return None
+    if body[smb:smb + 4] != _SMB_MAGIC or body[smb + 4:smb + 5] != bytes([_SMB_TRANSACTION]):
+        return None
+    if len(body) < smb + _SMB_DATA_OFFSET + 2:
+        return None
+    data_offset = int.from_bytes(body[smb + _SMB_DATA_OFFSET:smb + _SMB_DATA_OFFSET + 2], "little")
+    host = smb + data_offset
+    if data_offset < 32 + 1 + 2 or len(body) < host + _NB138_HOST_MIN or body[host] != _NB138_COMMAND:
+        return None
+    flags_value = int.from_bytes(body[host + _NB138_FLAGS.start:host + _NB138_FLAGS.stop], "little")
+    if flags_value == 0:
+        return None
+    return flags_value, body[host + _NB138_OS_MAJOR], body[host + _NB138_OS_MINOR]
 
 
 # --- SSDP and DHCP ------------------------------------------------------------------------------

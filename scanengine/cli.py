@@ -760,8 +760,10 @@ def cmd_run(args) -> int:
         finally:
             # §6.6: a capture still live at the run's end is killed with its group and audited LISTEN-LEFT (a plain
             # check, never an assert); the pipeline's own finish has normally ended it already
-            guard.kill_listen_left()
-            guard.sweep_nuclei_raw(running_too=True)    # NEXT 361 r1: the run's end, however it ended
+            try:
+                guard.kill_listen_left()
+            finally:
+                guard.sweep_nuclei_raw(running_too=True)    # NEXT 361 r1: NIT 8, never skipped by a kill's error
         if not args.no_baseline:
             # run_pipeline set `finished` before it returned (pipeline.py: the last save), so it is a stamp here
             baseline.mark_end(state.id, _site_clock(cast(str, state.finished), site), path=site.baseline_file)
