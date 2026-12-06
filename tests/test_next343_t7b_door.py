@@ -62,7 +62,7 @@ def ok(kind, **kw):
     return LightAnswer(kind=kind, error=None, answered=True, **kw)
 
 
-def make(tmp_path, nuclei="/fake/nuclei", **over):
+def make(tmp_path, nuclei="/fake/nuclei", intensity=None, **over):
     run = tmp_path / "run"
     run.mkdir(parents=True, exist_ok=True)
     hosts = [{"ip": ip, "family": "unix-like", "mac": mac(k, i + 1)} for i, (ip, k, _) in enumerate(DEVICES)]
@@ -72,7 +72,8 @@ def make(tmp_path, nuclei="/fake/nuclei", **over):
     kw = dict(rules=RULES, oui=csv, profile=STANDARD, ports_extra=(), mode="slow-deep", fragile_deep=(), ot_light=False)
     scope = make_scope(["192.0.2.0/24"])
     paths = {"ping": "/bin/ping", **({"nuclei": nuclei} if nuclei else {})}
-    guard = Guard(Ctx(scope, run, FIX), tmp_path / "audit.jsonl", paths, tier_sources=TierSources(**(kw | over)))
+    guard = Guard(Ctx(scope, run, FIX), tmp_path / "audit.jsonl", paths, intensity=intensity,
+                  tier_sources=TierSources(**(kw | over)))
     # r2 N-d: `_tier_pick` fails closed when the outside-fetch list was never made; every test's list is stubbed
     # empty unless the test says otherwise.
     guard._exclusion_stats = guard_mod.outside_fetch.ListStats(entries=0, walked=0, unreadable=0)
@@ -123,9 +124,9 @@ def wire(monkeypatch):
     return state
 
 
-@pytest.fixture
-def g(tmp_path, wire):
-    guard = make(tmp_path)
+def wire_calls(guard):
+    """The `g` fixture's fakes for a guard a test builds itself: a `_run` that records and starts nothing, and the
+    stubbed outside-fetch list."""
     guard.runs = []
 
     def fake_run(tool, args, argv, log_name, timeout, left, on_start=None, env_extra=None):
@@ -140,6 +141,11 @@ def g(tmp_path, wire):
     guard._run = fake_run
     guard._exclusion_list = lambda: EXCL
     return guard
+
+
+@pytest.fixture
+def g(tmp_path, wire):
+    return wire_calls(make(tmp_path))
 
 
 def read_all(g, ip):
@@ -208,6 +214,31 @@ def test_a_lower_intensity_rate_still_wins(g, wire, monkeypatch):
     g.tiernuclei(PAN, 443, [T1])
     argv = nuclei_runs(g)[0]["argv"]
     assert argv[argv.index("-rl") + 1] == "1"
+
+
+def test_13a_the_tier_doors_rl_and_its_revet_keep_the_start_rate(tmp_path, wire, monkeypatch):
+    """§5 n4 + test 13a: a family cut lowers the per-call -rl (start 4 -> two cuts -> 1), but the tier door keeps
+    min(TIER_RPS, start) = 2, and the after-slot re-vet rebuilds the argv from the start values too: cuts that land
+    during the wait never turn into an unexplained tier refusal."""
+    from scanengine.intensity import Intensity, nuclei_rl
+    start = Intensity(16, 10, 8, 1000, 4, 4, 20, 16, preset="scale")
+    assert nuclei_rl(start) == 4
+    g = wire_calls(make(tmp_path, intensity=start))
+    ready(g, PAN)
+    orig, cut = g.budget.acquire, []
+
+    def acquire(family, ips, deadline, exclusive=False):
+        if family == "nuclei" and not cut:
+            cut.append(True)
+            g.slow_family("web", "no_answer")      # web_rps 16/4 -> 8/2: a per-call -rl of 2
+            g.slow_family("web", "lossy")          # 8/2 -> 4/1: a per-call -rl of 1
+        return orig(family, ips, deadline, exclusive)
+    monkeypatch.setattr(g.budget, "acquire", acquire)
+    rc, _ = g.tiernuclei(PAN, 443, [T1])
+    assert rc == 0 and cut
+    argv = nuclei_runs(g)[0]["argv"]
+    assert argv[argv.index("-rl") + 1] == "2"      # min(TIER_RPS 2, start 4), not the cut 1
+    assert nuclei_rl(g.current_intensity()) == 1   # the cut did land, and only the per-call values follow it
 
 
 def test_the_window_shortens_the_call(g, wire, monkeypatch):

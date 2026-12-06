@@ -225,7 +225,7 @@ from scanengine.auditlog import append
 from scanengine.budget import FAMILY, Budget, Slot
 from scanengine.grammar import (GRAMMARS, NUCLEI_RAW_KEYS, PINNED_CONFIG_DIR, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar,
                                 Refused, call_names, probe_depth, vet_siem_ssh)
-from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling, httpx_limits,
+from scanengine.intensity import (DEFAULT_INTENSITY, KEYS, Intensity, clamp_to_ceiling, httpx_limits,
                                   naabu_rate, nmap_limits, nmap_lone_rate, nmap_max_rate,
                                   nuclei_rl, slots_of, tls_parallel_of)
 from scanengine.scope import Net, Scope, ip_key, parse_ipv4
@@ -293,6 +293,62 @@ STOPPED_AT_BASELINE = "stopped answering at baseline"
 STOPPED_UNJUDGED = "stopped: the check could not be judged"
 HEALTH_STOPPED = "health-stopped"   # the refusal's prefix for an address of a stopped device
 WALL_REFUSAL = "final-check wall: the call could not start before the wall"
+# NEXT 624a (self-fixing scans §4.5-4.6, §5): the doors' vocabulary and their fixed audit keys. The doors take a
+# family or an address and a signal, never a number; `audit_self_fix` accepts only these words, ints and canonical
+# IPv4s, so no scanned host's text can reach a SELF-FIX line.
+SELF_FIX = "selffix"                       # the doors' and the stage fixes' name on their audit lines
+NETWORK_SIGNALS = ("no_answer", "lossy", "slow", "limited")   # §4.1's only signals a slow-down acts on
+CUT_FAMILIES = ("web", "port")
+FAMILY_KEYS = {"web": ("web_rps", "web_device_rps"), "port": ("port_rate", "port_device_rate")}
+SELF_FIX_ACTIONS = ("slowed", "host_slowed", "quiet", "cleaned", "chunked", "re_called", "serialised",
+                    "retried", "not_retried", "tool_fault")
+SELF_FIX_STAGES = ("discover", "ports", "versions", "smb", "web", "login", "tls", "ssh", "wazuh", "hv")
+SELF_FIX_WHY = ("quiet", "quiet_refused", "no_time")
+SELF_FIX_SIGNALS = NETWORK_SIGNALS + ("quiet_refused", "input_refused", "refused", "exit", "unknown")
+SELF_FIX_CHANGE_KEYS = frozenset((*KEYS, "targets", "lines", "cuts"))
+SELF_FIX_RECORD_KEYS = frozenset({"action", "signal", "family", "ip", "stage", "why", "count", "from", "to"})
+DOOR_FAMILY_REFUSAL = "self-fix door: not a family and signal the doors act on"
+DOOR_HOST_REFUSAL = "self-fix door: not an in-scope address this run named, with a signal the doors act on"
+
+
+def _intensity_value(intensity: Intensity, key: str) -> int:
+    """One key of a clamped Intensity: `clamp_to_ceiling` fills every key, so None never survives; the cast says so."""
+    return cast(int, getattr(intensity, key))
+
+
+def _self_fix_ip(ip: str) -> bool:
+    return type(ip) is str and parse_ipv4(ip) is not None and str(parse_ipv4(ip)) == ip
+
+
+def _self_fix_changes(value) -> bool:
+    return (type(value) is dict and not set(value) - SELF_FIX_CHANGE_KEYS
+            and all(type(v) is int and v >= 0 for v in value.values()))
+
+
+def _self_fix_line(record) -> dict:
+    """`Guard.audit_self_fix`'s check: the record as an audit line, or ValueError. Every field is a word from a fixed
+    list, a non-negative int, a canonical IPv4, or a small {change key: int} mapping, so a scanned host's text cannot
+    reach the line."""
+    if type(record) is not dict or set(record) - SELF_FIX_RECORD_KEYS:
+        raise ValueError("self-fix record: not a record of fixed keys")
+    if record.get("action") not in SELF_FIX_ACTIONS:
+        raise ValueError("self-fix record: action is not a fixed word")
+    if "signal" in record and record["signal"] not in SELF_FIX_SIGNALS:
+        raise ValueError("self-fix record: signal is not a fixed word")
+    if "family" in record and record["family"] not in CUT_FAMILIES:
+        raise ValueError("self-fix record: family is not a fixed word")
+    if "stage" in record and record["stage"] not in SELF_FIX_STAGES:
+        raise ValueError("self-fix record: stage is not a fixed word")
+    if "why" in record and record["why"] not in SELF_FIX_WHY:
+        raise ValueError("self-fix record: why is not a fixed word")
+    if "ip" in record and not _self_fix_ip(record["ip"]):
+        raise ValueError("self-fix record: ip is not a canonical IPv4")
+    if "count" in record and (type(record["count"]) is not int or record["count"] < 0):
+        raise ValueError("self-fix record: count is not a count")
+    for key in ("from", "to"):
+        if key in record and not _self_fix_changes(record[key]):
+            raise ValueError(f"self-fix record: {key} is not a change set")
+    return {"result": "SELF-FIX", "tool": SELF_FIX, **record}
 
 
 def _light_now() -> float:
@@ -398,10 +454,21 @@ class Guard:
         self.grammars = GRAMMARS if grammars is None else grammars
         self.audit_extra = dict(audit_extra or {})   # site / engagement, on every record
         self.intensity = intensity or DEFAULT_INTENSITY
+        # NEXT 624a (§5): the start values, clamped once at build and kept; `self.intensity` stays the raw block a
+        # reader pins, and every pre-run estimate reads it. Only the injected numbers below read `self._current`, which
+        # the slow-down doors lower and nothing raises.
+        self._start, notes = clamp_to_ceiling(self.intensity)
+        for note in notes:
+            print(f"scan: warning: {note}", file=sys.stderr)
+        self._current = self._start
+        self._self_fix_lock = threading.Lock()      # the cut tables and the named addresses
+        self._family_cuts = dict.fromkeys(CUT_FAMILIES, 0)
+        self._host_cuts: dict[str, int] = {}
+        self._named_ips: set[str] = set()           # the addresses a vetted call of this run named
         self.not_after = not_after                   # the engagement's window end, or None
         self.siem_host = siem_host                   # the site's siem.host; None = no ssh call
         self.stopped = False
-        self.budget = Budget({f: slots_of(self.intensity, f) for f in SLOTTED})
+        self.budget = Budget({f: slots_of(self._start, f) for f in SLOTTED})
         self._procs: set[subprocess.Popen] = set()
         self._jle_running: set[Path] = set()        # NEXT 361: the results files (nuclei -jle; httpx -o, NEXT 389) of calls still running
         self._scrub_failed: dict[Path, str] = {}    # NEXT 361 final MIN-1: files whose own scrub failed (audited), retried; -> tool
@@ -530,11 +597,13 @@ class Guard:
         if tool == "nuclei":
             final = self._nuclei_limits(final, targets)
         elif tool == "httpx":
-            final = self._httpx_limits(final)
+            final = self._httpx_limits(final, targets)
         elif tool == "naabu":
             final = self._naabu_rate(final, targets)
         elif tool == "nmap":
             final = self._nmap_limits(final, targets, exclusive)
+        with self._self_fix_lock:                   # NEXT 624a: the addresses a door may be asked to slow later
+            self._named_ips.update(_call_ips(final, targets))
         return final, targets, names
 
     def _refuse_deep_on_fragile(self, tool: str, final: list[str], targets: list[str]) -> None:
@@ -1720,7 +1789,7 @@ class Guard:
     def _tier_argv(self, ip, port, scheme, entries, dest, out) -> list:
         """The tier call's argv, the guard's own (v6 §2.4): one -u, the vetted copies, its own results file, the
         grammar's forced flags, the outside-fetch list, and the tier flags. Never -H, -sni, -stats, -as, -irr."""
-        rl = nuclei_rl(self._capped())
+        rl = nuclei_rl(self._start)                 # NEXT 624a: start values, so a cut never turns into a tier refusal
         if type(rl) is not int or rl < 1:
             raise Refused("nuclei's rate limit cannot be read: no tier nuclei call")
         copies = [x for e in entries for x in ("-t", str(Path(dest) / e.path))]
@@ -1782,6 +1851,8 @@ class Guard:
                     allowed = False
                 if allowed is not True:
                     raise Refused(f"{e.path!r}: not allowed for this device ({tier}, maker {maker!r})")
+        with self._self_fix_lock:                   # NEXT 624a: a vetted call of this run named the address
+            self._named_ips.add(tc.ip)
         return list(tc.argv), [f"{tc.scheme}://{tc.ip}:{tc.port}"], ()
 
     def _deep_step_ended(self, ip, port) -> None:
@@ -2226,19 +2297,95 @@ class Guard:
         self._audit({"result": "ALLOWED", "tool": SIEM_SSH, "args": final, "targets": targets})
         return [SSH, *final]
 
-    def _capped(self) -> Intensity:
-        """The intensity as this guard will use it, plus any ceiling note the run has not heard."""
-        capped, notes = clamp_to_ceiling(self.intensity)
-        for note in notes:
-            print(f"scan: warning: {note}", file=sys.stderr)
-        return capped
+    # --- NEXT 624a: the slow-down doors (self-fixing scans §4.5-4.6, §5) --------------------------------------------
+    # The classifier (624c1/c2) is the only caller; nothing in production calls these yet. Each takes a family or an
+    # address and a signal, never a number, and lowers the current values; a call past its limit changes nothing and
+    # is still audited, so a third signal is never an error at the classifier.
+
+    def current_intensity(self) -> Intensity:
+        """The values the run may use now: the start values less every cut the doors applied. The injected numbers and
+        §6's time-budget judgement read this; the tier door, the Budget and every pre-run estimate keep `_start`."""
+        return self._current
+
+    def slow_family(self, family: str, signal: str) -> dict[str, list[int]]:
+        """§4.6: halve this family's scan-wide and per-device keys, at most twice per family and never below the floors
+        (the scan-wide key keeps `slots_of` unchanged). Returns the keys that moved as {key: [from, to]}, {} past the
+        limit. Refused (audited) for a family or signal the doors do not act on."""
+        if type(family) is not str or family not in CUT_FAMILIES or type(signal) is not str \
+                or signal not in NETWORK_SIGNALS:
+            self._audit({"result": "REFUSED", "tool": SELF_FIX, "reason": DOOR_FAMILY_REFUSAL})
+            raise Refused(DOOR_FAMILY_REFUSAL)
+        with self._self_fix_lock:
+            keys = FAMILY_KEYS[family]
+            before = {key: getattr(self._current, key) for key in keys}
+            if self._family_cuts[family] < 2:
+                self._family_cuts[family] += 1
+                floors = self._family_floors(family)
+                self._current = replace(self._current, **{key: max(floors[key], before[key] // 2)
+                                                          for key in keys})
+            after = {key: getattr(self._current, key) for key in keys}
+        self._audit({"result": "SELF-FIX", "tool": SELF_FIX, "action": "slowed", "signal": signal,
+                     "family": family, "from": before, "to": after})
+        return {key: [before[key], after[key]] for key in keys if after[key] != before[key]}
+
+    def slow_host(self, ip: str, signal: str) -> dict[str, list[int]]:
+        """§4.5: halve the injected -rl/-c, -rl/-t and --max-rate of calls that name exactly this one address, at most
+        twice, floor 1. Returns {"cuts": [from, to]}, {} past the limit. Refused (audited) for a signal the doors do
+        not act on, or an address that is not a canonical IPv4 this run's scope allows and a vetted call named."""
+        if type(signal) is not str or signal not in NETWORK_SIGNALS:
+            self._audit({"result": "REFUSED", "tool": SELF_FIX, "reason": DOOR_HOST_REFUSAL})
+            raise Refused(DOOR_HOST_REFUSAL)
+        if type(ip) is not str or parse_ipv4(ip) is None or str(parse_ipv4(ip)) != ip \
+                or not self.ctx.scope.allows(ip):
+            self._audit({"result": "REFUSED", "tool": SELF_FIX, "reason": DOOR_HOST_REFUSAL})
+            raise Refused(DOOR_HOST_REFUSAL)
+        with self._self_fix_lock:
+            if ip not in self._named_ips:
+                named = False
+            else:
+                named, before = True, self._host_cuts.get(ip, 0)
+                if before < 2:
+                    self._host_cuts[ip] = after = before + 1
+                else:
+                    after = before
+        if not named:
+            self._audit({"result": "REFUSED", "tool": SELF_FIX, "reason": DOOR_HOST_REFUSAL})
+            raise Refused(DOOR_HOST_REFUSAL)
+        self._audit({"result": "SELF-FIX", "tool": SELF_FIX, "action": "host_slowed", "signal": signal,
+                     "ip": ip, "from": {"cuts": before}, "to": {"cuts": after}})
+        return {} if after == before else {"cuts": [before, after]}
+
+    def audit_self_fix(self, record) -> None:
+        """§8: the one writer for a stage fix's audit line. Only fixed keys and values (vocabulary words, ints,
+        canonical IPv4s), so no scanned host's text can reach the line; anything else is a stage bug and raises
+        ValueError before any line is written."""
+        line = _self_fix_line(record)
+        self._audit(line)
+
+    def _family_floors(self, family: str) -> dict[str, int]:
+        """§4.6's floors: the scan-wide key at max(start // 4, its slot count, 1) so `slots_of` never changes; each
+        per-device key at max(start // 4, 1)."""
+        start = self._start
+        if family == "web":
+            return {"web_rps": max(_intensity_value(start, "web_rps") // 4, slots_of(start, "nuclei"), 1),
+                    "web_device_rps": max(_intensity_value(start, "web_device_rps") // 4, 1)}
+        return {"port_rate": max(_intensity_value(start, "port_rate") // 4, slots_of(start, "nmap"), 1),
+                "port_device_rate": max(_intensity_value(start, "port_device_rate") // 4, 1)}
+
+    def _host_cuts_for(self, ips: frozenset[str]) -> int:
+        """How many times the doors halved this call's rate: only a call naming exactly one address is slowed for one
+        device (§4.5); every other set of addresses is never cut for a device."""
+        if len(ips) != 1:
+            return 0
+        with self._self_fix_lock:
+            return self._host_cuts.get(next(iter(ips)), 0)
 
     def _nuclei_limits(self, final: list[str], targets: list[str]) -> list[str]:
         """Append the run's -rl/-c, always capped by the product ceiling. Callers never pass them.
         -rl is this call's share of the scan-wide web_rps (nuclei_rl). With more than one nuclei
         slot a call is one device: its -u URLs may name only one address."""
-        capped = self._capped()
-        if slots_of(capped, "nuclei") > 1 and len(_call_ips(final, targets)) > 1:
+        ips = _call_ips(final, targets)
+        if slots_of(self._start, "nuclei") > 1 and len(ips) > 1:
             raise Refused("one device per nuclei call")
         # belt: refuse to stack a second copy if a grammar change ever put them back
         if "-rl" in final or "-c" in final:
@@ -2252,8 +2399,9 @@ class Guard:
         redirects = ["-dr"] if "-H" in final else ["-fhr", "-mr", "3"]
         excluded = self._exclusion_list()
         self._refuse_listed_templates(final)
-        return [*final, *redirects, "-et", excluded, "-rl", str(nuclei_rl(capped)),
-                "-c", str(capped.web_concurrency)]
+        cuts = self._host_cuts_for(ips)             # NEXT 624a: a call naming exactly one cut address halves both
+        return [*final, *redirects, "-et", excluded, "-rl", str(max(1, nuclei_rl(self._current) >> cuts)),
+                "-c", str(max(1, _intensity_value(self._current, "web_concurrency") >> cuts))]
 
     def _refuse_listed_templates(self, final: list[str]) -> None:
         """NEXT 352 belt: a `-t` that names a FILE on this run's exclusion list (outside fetch or template safety) is
@@ -2360,10 +2508,13 @@ class Guard:
             raise
         return round(time.monotonic() - started, 2)
 
-    def _httpx_limits(self, final: list[str]) -> list[str]:
+    def _httpx_limits(self, final: list[str], targets: list[str]) -> list[str]:
         """httpx takes the run's caps too (audit 5): -rl/-t, min(run web caps, httpx's own 50/10).
-        Before this the grammar forced 50/10 and no site or approval could lower either."""
-        rps, threads = httpx_limits(self._capped())      # clamped once, so the notes print once
+        Before this the grammar forced 50/10 and no site or approval could lower either. A call naming exactly one
+        address the door slowed gets half the injected value per halving (§4.5)."""
+        rps, threads = httpx_limits(self._current)
+        cuts = self._host_cuts_for(_call_ips(final, targets))
+        rps, threads = max(1, rps >> cuts), max(1, threads >> cuts)
         # belt: refuse to stack a second copy if a grammar change ever put them back
         if "-rl" in final or "-t" in final:
             raise Refused("httpx rate limits are injected by the guard and cannot appear in the call")
@@ -2372,8 +2523,9 @@ class Guard:
     def _naabu_rate(self, final: list[str], targets: list[str]) -> list[str]:
         """naabu's -rate (packets/s): min(the run's port_rate, port_device_rate x this call's
         hosts), never above the product ceiling, so a fragile network can be quieter than the
-        300 pps this call always carried (audit 5)."""
-        rate = naabu_rate(self.intensity, len(_call_ips(final, targets)))
+        300 pps this call always carried (audit 5). Never host-cut: §4.5's per-address keys are
+        nuclei's, httpx's and nmap's only."""
+        rate = naabu_rate(self._current, len(_call_ips(final, targets)))
         # belt: refuse to stack a second copy if a grammar change ever put it back
         if "-rate" in final:
             raise Refused("naabu's -rate is injected by the guard and cannot appear in the call")
@@ -2391,11 +2543,13 @@ class Guard:
         device, and the rate is this call's share (nmap_max_rate); a call that holds every nmap
         slot (`exclusive`) gets up to port_rate instead, within its hostgroup's per-device cap and
         the same 300 pps (nmap_lone_rate, NMAP-1, NMAP-CAP-1, final review M2)."""
-        hosts = len(_call_ips(final, targets))
-        if "-sV" in final and hosts > 1 and slots_of(self.intensity, "nmap") > 1:
+        ips = _call_ips(final, targets)
+        hosts = len(ips)
+        if "-sV" in final and hosts > 1 and slots_of(self._start, "nmap") > 1:
             raise Refused("one device per version call")
-        hostgroup = nmap_limits(self.intensity)[1]
-        rate = (nmap_lone_rate if exclusive else nmap_max_rate)(self.intensity, hosts)
+        hostgroup = nmap_limits(self._start)[1]          # the fixed product bound, never cut
+        rate = (nmap_lone_rate if exclusive else nmap_max_rate)(self._current, hosts)
+        rate = max(1, rate >> self._host_cuts_for(ips))  # §4.5: half per halving, floor 1
         # belt: refuse to stack a second copy if a grammar change ever put either back, in either
         # spelling nmap reads (`--max-rate 300` or `--max-rate=300`); the grammar refuses both today
         for flag in ("--max-rate", "--max-hostgroup"):
@@ -2405,8 +2559,9 @@ class Guard:
 
     def mass_parallel(self) -> int:
         """The MAX_PARALLEL this guard injects for testssl-mass: the one value the tls stage also
-        sizes its batch budget and counts from, so the two can never disagree."""
-        return tls_parallel_of(self.intensity)
+        sizes its batch budget and counts from, so the two can never disagree. Start values: §5 keeps it out of
+        every cut (testssl congestion is record-only)."""
+        return tls_parallel_of(self._start)
 
     def env(self, tool: str,
             env_extra: dict[str, str | None] | None = None) -> dict[str, str]:
