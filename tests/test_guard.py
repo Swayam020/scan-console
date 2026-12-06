@@ -378,6 +378,15 @@ def test_env_extra_refuses_a_name_outside_the_product_namespace(ctx, tmp_path):
     assert "/tmp/planted.so" not in (tmp_path / "audit.jsonl").read_text()
 
 
+def test_env_refuses_a_bad_extra_name_itself_without_a_call(ctx, tmp_path):
+    """Pen, from the 495a r3 review: `call` refuses a bad env_extra name before it starts anything,
+    and `env()` checks the same names itself — a direct caller cannot build a tool's environment
+    from a planted name, and removing either check still leaves the other pinned."""
+    g = make_guard(ctx, tmp_path, {"nmap": "/bin/true"}, {"nmap": Grammar(positional=target_ip)})
+    with pytest.raises(Refused, match="environment variable the guard did not allow"):
+        g.env("nmap", {"LD_PRELOAD": "/tmp/planted.so"})
+
+
 def test_env_extra_can_never_override_a_guard_setting_or_a_cap(ctx, tmp_path):
     g = make_guard(ctx, tmp_path, {"echoer": "/usr/bin/echo"},
                    {"echoer": Grammar(positional=target_ip)})
