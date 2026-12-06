@@ -48,7 +48,8 @@ _NB138_DIRECT_GROUP = 0x11
 _NB138_NAME_LEN = 34               # 0x20, 32 encoded bytes, 0x00 (RFC 1002 §4.2.2.1)
 _SMB_MAGIC = b"\xffSMB"
 _SMB_TRANSACTION = 0x25            # SMB_COM_TRANSACTION
-_SMB_DATA_OFFSET = 32 + 1 + 2 * 11  # the DataOffset word's byte offset from the SMB header start (word 11)
+_SMB_DATA_OFFSET = 32 + 1 + 2 * 12  # the DataOffset word's byte offset from the SMB header start (word 12, byte 57)
+_SMB_MIN_WORDS = 14                 # MS-CIFS 2.2.4.33.1: WordCount 14 + SetupCount (17 for a mailslot write)
 # The browser HostAnnouncement body, at fixed offsets after its command byte (§8.3): a name area, OS major.minor,
 # then the server-type flags little-endian. On the wire the command byte follows the datagram header, SOURCE_NAME,
 # DESTINATION_NAME and the SMB Transaction's data offset; strict checks below, any failure is presence only.
@@ -550,16 +551,20 @@ def _netbios137(data, src, walk) -> Fact:
 
 
 def _netbios138(data, src, dport, walk) -> Fact:
-    """A direct-group datagram (§8.3). The browser fields are read only when the header source is the packet source
-    and the body parses as SOURCE_NAME, DESTINATION_NAME and a Transaction to the browse mailslot; any failure is
-    presence only."""
+    """A direct-group datagram (§8.3). The browser fields are read only when the header source is the packet source,
+    DGM_LENGTH is exactly the body's length, PACKET_OFFSET is 0 (a first fragment) and the header's FIRST flag is set
+    with MORE clear; the body must then parse as SOURCE_NAME, DESTINATION_NAME and a Transaction to the browse
+    mailslot. Any failure is presence only."""
     if dport != 138 or len(data) < 14:
         raise _Bad
-    dgm_type, _flags, _tid, hdr_src = struct.unpack("!BBH4s", data[:8])
+    dgm_type, flags, _tid, hdr_src, _sport, dgm_len, offset = struct.unpack("!BBH4sHHH", data[:14])
     if dgm_type != _NB138_DIRECT_GROUP:
         raise _Drop("third_party")
-    fields = (_browse_fields(bytes(data[14:]), walk)
-              if hdr_src == ipaddress.IPv4Address(src).packed else None)
+    body = bytes(data[14:])
+    fields = None
+    if (hdr_src == ipaddress.IPv4Address(src).packed and dgm_len == len(body) and offset == 0
+            and flags & 0x03 == 0x02):      # FIRST set, MORE clear: the whole datagram, in one piece
+        fields = _browse_fields(body, walk)
     if fields is None:
         return Fact(ip=src, source="netbios-browse")
     flags_value, major, minor = fields
@@ -570,7 +575,8 @@ def _netbios138(data, src, dport, walk) -> Fact:
 def _browse_fields(body: bytes, walk) -> tuple[int, int, int] | None:
     """The HostAnnouncement's server-type flags and OS major.minor, or None when any check fails. MS-BRWS: after
     the 14-byte datagram header come SOURCE_NAME and DESTINATION_NAME (34 bytes each), then an SMB Transaction
-    (``\\xffSMB``, command 0x25) whose DataOffset word points at the browser data."""
+    (``\\xffSMB``, command 0x25). MS-CIFS 2.2.4.33.1: WordCount is at least 14, and DataOffset (word 12, byte 57
+    from the SMB header) points past the parameter words and the byte count, at the browser data."""
     if len(body) < 2 * _NB138_NAME_LEN:
         return None
     try:
@@ -579,11 +585,16 @@ def _browse_fields(body: bytes, walk) -> tuple[int, int, int] | None:
         return None
     if body[smb:smb + 4] != _SMB_MAGIC or body[smb + 4:smb + 5] != bytes([_SMB_TRANSACTION]):
         return None
-    if len(body) < smb + _SMB_DATA_OFFSET + 2:
+    if len(body) < smb + 32 + 1:
+        return None
+    word_count = body[smb + 32]
+    if word_count < _SMB_MIN_WORDS or len(body) < smb + _SMB_DATA_OFFSET + 2:
         return None
     data_offset = int.from_bytes(body[smb + _SMB_DATA_OFFSET:smb + _SMB_DATA_OFFSET + 2], "little")
+    if data_offset < 32 + 1 + 2 * word_count + 2:     # past the words and the 2-byte byte count
+        return None
     host = smb + data_offset
-    if data_offset < 32 + 1 + 2 or len(body) < host + _NB138_HOST_MIN or body[host] != _NB138_COMMAND:
+    if len(body) < host + _NB138_HOST_MIN or body[host] != _NB138_COMMAND:
         return None
     flags_value = int.from_bytes(body[host + _NB138_FLAGS.start:host + _NB138_FLAGS.stop], "little")
     if flags_value == 0:

@@ -127,27 +127,35 @@ def nb137_query(name: str) -> bytes:
 
 
 def nb138(source_ip: str, body: bytes, *, header_source: str | None = None,
-          dgm_length: int | None = None, dgm_type: int = 0x11) -> bytes:
+          dgm_length: int | None = None, dgm_type: int = 0x11, flags: int = 0x02,
+          packet_offset: int = 0) -> bytes:
+    """A NetBIOS datagram (RFC 1002 §4.4.1): type, FLAGS (FIRST set, MORE clear), DGM_ID, source IP, source port,
+    DGM_LENGTH and PACKET_OFFSET, then the body. The first and only fragment of a direct-group announcement."""
     length = len(body) if dgm_length is None else dgm_length
-    head = struct.pack("!BBH4sHHH", dgm_type, 0, 1, ipaddress.ip_address(header_source or source_ip).packed,
-                       138, length, 0)
+    head = struct.pack("!BBH4sHHH", dgm_type, flags, 1, ipaddress.ip_address(header_source or source_ip).packed,
+                       138, length, packet_offset)
     return head + body
+
+
+_MAILSLOT = b"\\MAILSLOT\\BROWSE\x00"
 
 
 def smb_transaction(data: bytes, *, command: int = 0x25, magic: bytes = b"\xffSMB",
                     data_offset: int | None = None) -> bytes:
-    """An SMB1 Transaction (command 0x25) request carrying `data`: the 32-byte header, WordCount 13, the parameter
-    words (DataOffset is word 11, at header offset 55), the byte count and then the data. MS-CIFS: DataOffset counts
-    bytes from the start of the SMB header."""
+    """An SMB_COM_TRANSACTION (0x25) request carrying `data`, in the MS-CIFS 2.2.4.33.1 request layout: the 32-byte
+    SMB header, WordCount 17, the parameter words (a Flags word, a 4-byte Timeout, SetupCount 3 with the setup words
+    1, 1, 2), the byte count, the mailslot name and then the data. DataOffset is word 12 (byte 57 from the SMB
+    header) and counts bytes from the start of that header."""
     head = magic + bytes([command]) + bytes(27)                        # the 32-byte SMB header
-    words = (struct.pack("<HHHH", 0, len(data), 0, 0)                  # total param/data count, maxima
-             + bytes([0, 0]) + struct.pack("<I", 0) + struct.pack("<H", 0)     # max setup, reserved, timeout, reserved
-             + struct.pack("<HHH", 0, 0, len(data))                    # param count/offset, data count
-             + struct.pack("<H", 0)                                    # DataOffset, patched just below
-             + bytes([0, 0]))                                          # SetupCount 0, reserved
-    offset = 32 + 1 + len(words) + 2 if data_offset is None else data_offset   # data follows the byte count
-    words = words[:22] + struct.pack("<H", offset) + words[24:]
-    return head + bytes([len(words) // 2]) + words + struct.pack("<H", len(data)) + data
+    setup = struct.pack("<HHH", 1, 1, 2)                               # write mailslot, priority 1, class 2
+    words = (struct.pack("<HHHHBBHIHHHHHBB", 0, len(data), 0, 0, 0, 0, 0, 0, 0, 0, 0,  # counts, flags, timeout
+                         len(data), 0, 3, 0) + setup)                  # data count, DataOffset patched below, setup
+    offset = (32 + 1 + len(words) + 2 + len(_MAILSLOT)
+              if data_offset is None else data_offset)                # data follows the mailslot name
+    words = words[:24] + struct.pack("<H", offset) + words[26:]
+    assert len(words) == 34
+    return (head + bytes([len(words) // 2]) + words
+            + struct.pack("<H", len(_MAILSLOT) + len(data)) + _MAILSLOT + data)
 
 
 def host_announcement(source_ip: str, *, command: int = 1, flags: int = 0x0400, major: int = 10,
@@ -367,6 +375,61 @@ def test_a_netbios_registration_with_a_full_additional_name_is_kept():
     assert out.counts["kept"]["netbios"] == 1 and out.facts[0].netbios_suffix == 0x20
 
 
+def test_a_netbios_response_with_the_broadcast_bit_set_is_still_dropped():
+    """Mb1: R=1 alone decides; a response that also sets B is never a kept registration."""
+    packet = bytearray(nb137())
+    struct.pack_into("!H", packet, 2, 0x8000 | (5 << 11) | 0x0110)     # R=1, RD and B set
+    out = decode([udp_frame(SRC, 137, 137, bytes(packet), dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    assert not out.facts and out.counts["dropped_third_party"] == 1
+
+
+def test_a_netbios_registration_with_a_nonzero_answer_count_is_dropped():
+    """Mb3: a registration request is 1/0/1; an answer record makes it a different message."""
+    packet = bytearray(nb137())
+    struct.pack_into("!H", packet, 6, 1)              # ANCOUNT 1
+    out = decode([udp_frame(SRC, 137, 137, bytes(packet), dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    assert not out.facts and out.counts["dropped_third_party"] == 1
+
+
+def test_a_netbios_question_name_without_its_0x20_lead_is_a_clean_drop():
+    """Mb4: the question name is always first-level encoded: 0x20, 32 encoded bytes, 0x00."""
+    packet = bytearray(nb137())
+    packet[12] = 0x1F
+    out = decode([udp_frame(SRC, 137, 137, bytes(packet), dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    assert not out.facts and out.counts["dropped_malformed"] == 1
+
+
+def test_a_netbios_question_name_without_its_0x00_end_is_a_clean_drop():
+    """Mb5: the encoded name ends with a 0x00 byte, not whatever the next field starts with."""
+    packet = bytearray(nb137())
+    packet[12 + 33] = 0x01
+    out = decode([udp_frame(SRC, 137, 137, bytes(packet), dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    assert not out.facts and out.counts["dropped_malformed"] == 1
+
+
+def test_a_netbios_question_with_a_wrong_qtype_is_a_clean_drop():
+    """Mb6: the question asks for QTYPE NB (0x0020) and QCLASS IN (1)."""
+    packet = bytearray(nb137())
+    struct.pack_into("!H", packet, 46, 0x0021)
+    out = decode([udp_frame(SRC, 137, 137, bytes(packet), dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    assert not out.facts and out.counts["dropped_malformed"] == 1
+
+
+def test_a_netbios_answer_with_a_wrong_record_length_is_a_clean_drop():
+    """Mb7: the additional record is an NB record: type 0x0020, class IN, RDLENGTH 6."""
+    packet = bytearray(nb137())
+    packet += b"\x00" * 6                              # enough bytes for the declared length
+    struct.pack_into("!H", packet, 60, 12)             # RDLENGTH 12, not 6
+    out = decode([udp_frame(SRC, 137, 137, bytes(packet), dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    assert not out.facts and out.counts["dropped_malformed"] == 1
+
+
+def test_a_netbios_release_opcode_with_the_broadcast_bit_is_dropped():
+    """Mb8: only a registration (5) or a refresh (8) is kept; an opcode 6 release is third party."""
+    out = decode([udp_frame(SRC, 137, 137, nb137(opcode=6), dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    assert not out.facts and out.counts["dropped_third_party"] == 1
+
+
 def test_a_netbios_query_is_presence_only_and_its_name_is_never_decoded(monkeypatch):
     calls = spy_names(monkeypatch)
     out = decode([udp_frame(SRC, 137, 137, nb137_query("ALICE-PC"), dst_ip="192.0.2.255",
@@ -420,9 +483,86 @@ def test_a_netbios_announcement_whose_data_offset_points_outside_is_presence_onl
     announce[0], announce[22], announce[23] = 1, 10, 0
     announce[24:28] = (0x0400).to_bytes(4, "little")
     smb = bytearray(smb_transaction(bytes(announce)))
-    struct.pack_into("<H", smb, 32 + 1 + 22, 0xFFFF)          # DataOffset, at word 11
+    struct.pack_into("<H", smb, 32 + 1 + 24, 0xFFFF)          # DataOffset, word 12 (byte 57 from the SMB header)
     body = wire_name("ALICE-PC", 0) + wire_name("WORKGROUP", 0x1D) + bytes(smb)
     out = decode([udp_frame(SRC, 138, 138, nb138(SRC, body), dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    assert out.facts[0].browser_flags is None
+
+
+# MUST-FIX 1: the whole datagram, written out of the MS-CIFS 2.2.4.33.1 and MS-BRWS tables byte by byte, never
+# built by the helpers. NetBIOS datagram header (0x11, FIRST set, source 192.0.2.5:138, length 187); SOURCE_NAME
+# ALICE-PC<00> and DESTINATION_NAME WORKGROUP<1d>; an SMB Transaction (WordCount 17, Flags word, 4-byte Timeout,
+# SetupCount 3 with 1/1/2, byte count 50) whose DataOffset word 12 (byte 57) is 86, past the mailslot name; then
+# the HostAnnouncement data: command 0x01, update count 720000, name, OS 10.0, server type 0x00011003, browser
+# protocol 15.1, signature 0xAA55.
+HOST_ANNOUNCEMENT_HEX = """
+11 02 49 5b c0 00 02 05 00 8a 00 bb 00 00
+20 45 42 45 4d 45 4a 45 44 45 46 43 4e 46 41 45 44 43 41 43 41 43 41 43 41 43 41 43 41 43 41 41 41 00
+20 46 48 45 50 46 43 45 4c 45 48 46 43 45 50 46 46 46 41 43 41 43 41 43 41 43 41 43 41 43 41 42 4e 00
+ff 53 4d 42 25 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+11 00 00 21 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 21 00 56 00 03 00 01 00 01 00 02
+00 32 00 5c 4d 41 49 4c 53 4c 4f 54 5c 42 52 4f 57 53
+45 00 01 00 80 fc 0a 00 53 59 4e 54 48 2d 50 43 20 20 20 20 20 20 20 20 0a 00 03 10 01 00 0f 01 55 aa 00
+"""
+
+
+def test_a_real_ms_brws_host_announcement_literal_keeps_flags_and_os():
+    """MUST-FIX 1: a real HostAnnouncement must not be presence only. The datagram is the literal above, so the
+    fixture builders can never agree with the parser on a wrong word; the DataOffset is word 12, byte 57."""
+    datagram = bytes.fromhex(HOST_ANNOUNCEMENT_HEX)
+    out = decode([udp_frame(SRC, 138, 138, datagram, dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    fact = out.facts[0]
+    assert fact.source == "netbios-browse"
+    assert (fact.browser_flags, fact.os_major, fact.os_minor) == (0x00011003, 10, 0)
+
+
+def test_a_netbios_datagram_whose_length_disagrees_with_its_body_is_presence_only():
+    """MINOR 2: DGM_LENGTH is exactly the datagram body's length; a later fragment or a wrong count is presence only."""
+    body = host_announcement(SRC)[14:]
+    out = decode([udp_frame(SRC, 138, 138, nb138(SRC, body, dgm_length=len(body) + 1),
+                            dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    assert out.facts[0].browser_flags is None
+
+
+def test_a_netbios_datagram_that_is_a_later_fragment_is_presence_only():
+    """MINOR 2: PACKET_OFFSET 0 is the first fragment, whose body starts with the SMB header."""
+    body = host_announcement(SRC)[14:]
+    out = decode([udp_frame(SRC, 138, 138, nb138(SRC, body, packet_offset=16),
+                            dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    assert out.facts[0].browser_flags is None
+
+
+@pytest.mark.parametrize("flags", [0x00, 0x01, 0x03], ids=["first-clear", "more-set", "first-clear-more-set"])
+def test_a_netbios_datagram_without_first_set_and_more_clear_is_presence_only(flags):
+    """MINOR 2: only the first and only fragment (FIRST set, MORE clear: flags & 0x03 == 0x02) is read."""
+    body = host_announcement(SRC)[14:]
+    out = decode([udp_frame(SRC, 138, 138, nb138(SRC, body, flags=flags),
+                            dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    assert out.facts[0].browser_flags is None
+
+
+def test_a_netbios_announcement_whose_data_offset_is_inside_the_header_is_presence_only():
+    """Mc3: DataOffset must pass the parameter words and the byte count, not point into the SMB header."""
+    body = bytearray(host_announcement(SRC)[14:])
+    smb = 2 * 34
+    body[smb + 33] = 1                          # TotalParameterCount's low byte: what a too-low offset could hit
+    struct.pack_into("<H", body, smb + 57, 33)  # DataOffset (word 12) back into the transaction's own words
+    out = decode([udp_frame(SRC, 138, 138, nb138(SRC, bytes(body)), dst_ip="192.0.2.255",
+                            dst_mac=BROADCAST)])
+    assert out.facts[0].browser_flags is None
+
+
+def test_a_netbios_announcement_with_a_wrong_browser_command_is_presence_only():
+    """Mc4: the byte at DataOffset must be the browser command 0x01."""
+    out = decode([udp_frame(SRC, 138, 138, host_announcement(SRC, command=0x0F),
+                            dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    assert out.facts[0].browser_flags is None
+
+
+def test_a_netbios_announcement_with_zero_flags_is_presence_only():
+    """Mc5: the server-type flags cannot all be zero; a zero word is not a browser announcement."""
+    out = decode([udp_frame(SRC, 138, 138, host_announcement(SRC, flags=0),
+                            dst_ip="192.0.2.255", dst_mac=BROADCAST)])
     assert out.facts[0].browser_flags is None
 
 
@@ -492,6 +632,15 @@ def test_a_bad_udp_length_drops_only_that_packet():
     assert out.facts[0].ip == "192.0.2.7"
 
 
+def test_a_udp_length_that_disagrees_with_the_ip_length_is_dropped():
+    """D15: four bytes sit after the UDP data but inside the IP length; the UDP length must equal IP total - IHL."""
+    payload = udp(SRC, "239.255.255.250", 1900, 1900, ssdp_notify()) + b"\x00\x00\x00\x00"
+    frame = eth("01:00:5e:7f:ff:fa", SRC_MAC, 0x0800,
+                ipv4(SRC, "239.255.255.250", 17, payload))
+    out = decode([frame])
+    assert not out.facts and out.counts["dropped_malformed"] == 1
+
+
 def test_a_fragment_is_dropped_by_its_own_check():
     """§8.2: MF set (or a fragment offset) is never a whole datagram."""
     out = decode([udp_frame(SRC, 1900, 1900, ssdp_notify(), dst_ip="239.255.255.250",
@@ -512,6 +661,14 @@ def test_an_ssdp_datagram_from_the_ssdp_port_that_is_not_a_notify_is_dropped():
     assert not out.facts and out.counts["dropped_third_party"] == 1
 
 
+def test_an_ssdp_response_line_from_the_ssdp_port_is_dropped():
+    """D8: a search response (HTTP/1.1 200 OK) carrying NT and NTS: only the NOTIFY line itself stops it."""
+    response = (b"HTTP/1.1 200 OK\r\nNT: urn:schemas-upnp-org:device:MediaRenderer:1\r\n"
+                b"NTS: ssdp:alive\r\nSERVER: Linux/5.4 UPnP/1.0 MiniDLNA/1.0\r\n\r\n")
+    out = decode([udp_frame(SRC, 1900, 1900, response, dst_ip="239.255.255.250")])
+    assert not out.facts and out.counts["dropped_third_party"] == 1
+
+
 def test_a_udp_header_cut_before_its_own_fields_is_dropped():
     """§8.2: a UDP length is checked against the IP length; a short header is malformed, never a crash."""
     out = decode([eth(BROADCAST, SRC_MAC, 0x0800, ipv4(SRC, "192.0.2.255", 17, b"\x00\x35\x00\x35\x00"))])
@@ -521,6 +678,15 @@ def test_a_udp_header_cut_before_its_own_fields_is_dropped():
 def test_a_dns_packet_over_the_record_cap_is_dropped():
     head = struct.pack("!HHHHHH", 0, 0x8000, 0, 65, 0, 0)      # 65 answers, over MAX_DNS_RECORDS
     out = decode([udp_frame(SRC, 5353, 5353, head, dst_ip="224.0.0.251")])
+    assert not out.facts and out.counts["dropped_malformed"] == 1
+
+
+def test_a_dns_packet_over_the_record_cap_with_well_formed_records_is_dropped():
+    """D10: 65 records, every one walkable, so only the record cap stops the packet (not a bad first record)."""
+    first = rr(label("a"), 16, b"")                            # a TXT owner naming the compression target
+    rest = b"\xc0\x0c" + struct.pack("!HHIH", 16, 1, 120, 0)   # a pointer owner, a TXT class, no data
+    records = [first] + [rest] * 64                            # 65 answers
+    out = decode([udp_frame(SRC, 5353, 5353, dns(1, [], records), dst_ip="224.0.0.251")])
     assert not out.facts and out.counts["dropped_malformed"] == 1
 
 
