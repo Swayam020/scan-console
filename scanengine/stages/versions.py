@@ -258,11 +258,11 @@ def _keep_finished(ctx: StageContext, out: Path, order: list[str], futures) -> d
             finished = []
             counts["derive_failed"] = f"versions.json not written: {type(exc).__name__}"
     not_finished.sort(key=lambda h: ip_key(h["ip"]))
-    out = {"probed": len(finished), "finished": finished, "not_finished": not_finished,
-           "failed_hosts": len(failed), "failed": failed, **counts}
+    counts_out = {"probed": len(finished), "finished": finished, "not_finished": not_finished,
+                  "failed_hosts": len(failed), "failed": failed, **counts}
     if quiet_skipped:        # review r1 nit 8: no key under `off`, so main's Stop counts stay byte-equal
-        out["quiet_skipped"] = len(quiet_skipped)
-    return out
+        counts_out["quiet_skipped"] = len(quiet_skipped)
+    return counts_out
 
 
 def derive(run_dir: Path) -> StageResult:

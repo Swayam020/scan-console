@@ -66,6 +66,7 @@ ceiling (NAABU_TIMEOUT / NMAP_TIMEOUT, retry included) bounds it, like the first
 """
 import json
 import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -79,7 +80,7 @@ from scanengine.intensity import slots_of
 from scanengine.parsers import jsonl, parse_naabu, parse_nmap
 from scanengine.scope import Scope, ip_key, parse_ipv4
 from scanengine.stages import (StageContext, StageResult, confirmed_only, note_not_checked,
-                               timeout_reason, usable, without_quiet)
+                               timeout_reason, usable, without_quiet, without_quiet_read)
 
 NMAP_TOP_MAX = 1000          # the nmap grammar's --top-ports ceiling
 CAPPED = f"full range needs naabu; nmap scanned the top {NMAP_TOP_MAX}"
@@ -121,6 +122,8 @@ SPARING_PORTS = (22, 445, 3389)
 FALLBACK_REASON = "signature ports not listed"
 # a retry gets what is left of the ceiling the first try was given; under this, none at all
 RETRY_FLOOR = 60
+# review r2 R2-b: the extra call's re-read could not read the set, so the signature ports were not listed
+QUIET_UNREADABLE = "quiet set unreadable"
 _clock = time.monotonic          # a test swaps in a fake clock
 
 
@@ -210,10 +213,15 @@ def _fail_closed(run_dir: Path, ips: list[str], result: StageResult, why: str) -
     return StageResult("partial", counts, reason)
 
 
-def _drop_quiet(ctx: StageContext, ips: list[str], quiet_rows: list | None) -> list[str]:
+def _drop_quiet(ctx: StageContext, ips: list[str], quiet_rows: list | None,
+                unreadable: list | None = None) -> list[str]:
     """Review r1 must-fix 4: re-read the quiet set for one call's list; the left-out rows go to the stage.
-    An unreadable set leaves the list empty, so the caller makes no call (fail closed)."""
-    kept, rows = without_quiet(ctx.guard, ips)
+    An unreadable set leaves the list empty, so the caller makes no call (fail closed). Review r2 R2-b: when
+    `unreadable` is given, a set that cannot be read marks it, so the caller falls back as a failed signature
+    call would (the call that would have listed the signature ports was not made)."""
+    kept, rows, readable = without_quiet_read(ctx.guard, ips)
+    if not readable and unreadable is not None:
+        unreadable.append(True)
     if quiet_rows is not None:
         quiet_rows += rows
     return kept
@@ -237,7 +245,9 @@ def _nmap_only(ctx: StageContext, ips: list[str], top: str, extra: list[int], fr
     # XML merged in by derive. `full` here is capped at the top 1000, so it gets the call too.
     # DQ1: on the addresses the site does not list fragile; the site-fragile ones get their own
     # call with the profile's and the site's ports alone (none: no call)
-    rest = _drop_quiet(ctx, _split(ips, frag), quiet_rows)
+    rest_ips = _split(ips, frag)
+    unreadable: list = []
+    rest = _drop_quiet(ctx, rest_ips, quiet_rows, unreadable)
     outcome = _nmap_extra(ctx, rest, extra, FIRST) if extra and rest else None
     frag = _drop_quiet(ctx, frag, quiet_rows)          # must-fix 4: each extra call re-reads
     frag_outcome = _nmap_extra(ctx, frag, own, FRAG) if own and frag else None
@@ -246,7 +256,9 @@ def _nmap_only(ctx: StageContext, ips: list[str], top: str, extra: list[int], fr
     if capped:
         result.counts["capped"] = CAPPED
     failed = _note_extra(result, outcome)
-    return _note_fragile(result, frag_outcome, len(frag)), failed
+    # R2-b: the call that would have listed the signature ports was not made: fall back as its failure would
+    why = failed or (QUIET_UNREADABLE if extra and rest_ips and unreadable else None)
+    return _note_fragile(result, frag_outcome, len(frag)), why
 
 
 def _note_extra(result: StageResult, outcome, spec: _Extra = FIRST) -> str | None:
@@ -306,7 +318,9 @@ def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bo
     # way (AI1, Z3); `full` lists every port already and extra_ports gives it none. DQ1: on the
     # addresses the site does not list fragile; the site-fragile ones get their own call with the
     # profile's and the site's ports alone (none: no call), merged the same way
-    rest = _drop_quiet(ctx, _split(ips, frag), quiet_rows)
+    rest_ips = _split(ips, frag)
+    unreadable: list = []
+    rest = _drop_quiet(ctx, rest_ips, quiet_rows, unreadable)
     outcome = _naabu_extra(ctx, rest, extra, privileged, found) if extra and rest else None
     # no extra list (`full` with naabu): every port was listed on every host, so the today split
     # of the confirmation buys nothing and main's one call stays (review m2)
@@ -344,7 +358,9 @@ def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bo
                              "TLS, SMB or SSH check")
         result.counts["failed_groups"] = failed_groups
     failed = _note_extra(result, outcome)
-    return _note_fragile(result, frag_outcome, len(frag)), failed
+    # R2-b: the call that would have listed the signature ports was not made: fall back as its failure would
+    why = failed or (QUIET_UNREADABLE if extra and rest_ips and unreadable else None)
+    return _note_fragile(result, frag_outcome, len(frag)), why
 
 
 def _unconfirmed(port: int) -> dict:
@@ -405,32 +421,42 @@ def _confirm(ctx: StageContext, found: dict[str, list[int]], frag: list[str] = (
     recorded and the others' results stand (PORTS-FAIL-1); a stop still propagates.
     Review r1 must-fix 4: the quiet set is read again before each group's call; a host that went quiet
     after naabu is left out (and returned so its naabu ports stay, unconfirmed), and a group with no
-    host left makes no call."""
+    host left makes no call. Review r2 R2-a: the read happens INSIDE each submitted job, right before
+    that job builds its call (as versions' one() does), so a mark that lands while an earlier group's
+    call runs is seen by every group that starts later, not only by groups built before any call ran."""
     raw = _confirm_calls(ctx, found, frag)
     grouped = slots_of(ctx.intensity, "nmap") > 1
-    calls: list[tuple[list[str], str, str, list[str]] | None] = []
+    lock = threading.Lock()
     quiet_hosts: list[str] = []
-    for ports, log, xml, hosts in raw:
+    failed_groups: list[dict] = []
+    failed: set[int] = set()
+    results: dict[int, int | None] = {}
+
+    def one(n: int):
+        """One group's job: re-read the set, leave quiet hosts out, rebuild the argv (one slot: the union
+        of the kept hosts' ports), make no call when none is left. Rows and the left-out hosts are
+        recorded under the lock; None is the no-call marker."""
+        nonlocal quiet_rows
+        ports, log, xml, hosts = raw[n]
         kept, rows = without_quiet(ctx.guard, sorted(hosts, key=ip_key))
-        if quiet_rows is not None:
-            quiet_rows += rows
-        quiet_hosts += sorted(set(hosts) - set(kept), key=ip_key)
+        dropped = sorted(set(hosts) - set(kept), key=ip_key)
+        with lock:
+            if quiet_rows is not None:
+                quiet_rows += rows
+            quiet_hosts.extend(dropped)
         if not kept:                          # every host of this group is quiet: no call (n4)
-            calls.append(None)
-            continue
+            return None
         if not grouped:                       # one call: the union of what is left
             ports = sorted({p for ip in kept for p in found[ip]})
-        calls.append((_confirm_argv(ports, kept, xml), log, xml, kept))
-    failed_groups: list[dict] = []
-    live = [n for n, call in enumerate(calls) if call is not None]
-    pool = ThreadPoolExecutor(max_workers=max(1, min(slots_of(ctx.intensity, "nmap"), len(live))))
+        return ctx.guard.call("nmap", _confirm_argv(ports, kept, xml), log, timeout=NMAP_TIMEOUT)
+
+    pool = ThreadPoolExecutor(max_workers=max(1, min(slots_of(ctx.intensity, "nmap"), len(raw))))
     try:
-        futures = {n: pool.submit(ctx.guard.call, "nmap", calls[n][0], calls[n][1], timeout=NMAP_TIMEOUT)
-                   for n in live}
+        futures = {n: pool.submit(one, n) for n in range(len(raw))}
         for n, future in futures.items():
             try:
-                rc = future.result()
-                reason = None if rc == 0 else f"nmap exited {rc}"
+                results[n] = future.result()
+                reason = None if results[n] in (None, 0) else f"nmap exited {results[n]}"
             except subprocess.TimeoutExpired:
                 reason = timeout_reason(NMAP_TIMEOUT)
             except Stopped:
@@ -443,18 +469,17 @@ def _confirm(ctx: StageContext, found: dict[str, list[int]], frag: list[str] = (
                 continue
             if not grouped:
                 return StageResult("failed", reason=reason), {}, {}, [], quiet_hosts
-            failed_groups.append({"group": n, "hosts": calls[n][3], "reason": reason})
+            failed.add(n)
+            failed_groups.append({"group": n, "hosts": raw[n][3], "reason": reason})
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
     confirmed: dict[str, list[dict]] = {}
     filtered: dict[str, list[dict]] = {}
-    failed = {g["group"] for g in failed_groups}
-    for n, call in enumerate(calls):
-        if call is None:                     # no host left to call for: nothing was asked
-            continue
-        _, _, xml, _ = call
+    for n, (_ports, _log, xml, _hosts) in enumerate(raw):
         if n in failed:                      # half-written XML of a failed group is not a result
             (ctx.run_dir / xml).unlink(missing_ok=True)
+            continue
+        if results.get(n) is None:           # no host left to call for: nothing was asked, no file
             continue
         parsed = parse_nmap(ctx.run_dir / xml)   # one parse: open and filtered rows together
         confirmed |= {ip: h["ports"] for ip, h in parsed.items()}

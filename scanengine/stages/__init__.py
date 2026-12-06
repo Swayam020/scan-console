@@ -47,7 +47,19 @@ def without_quiet(guard, items, ip_of=lambda item: item):
     and each left-out address gets one {"item": ip, "why": "quiet"} row (deduplicated, list order). An unreadable
     set leaves every item out: the caller makes no call (fail closed). An item that names no address (a -u URL with
     no readable socket, review r1 nit 7) writes no row: a row always names an address."""
+    kept, rows, _readable = without_quiet_read(guard, items, ip_of)
+    return kept, rows
+
+
+def without_quiet_read(guard, items, ip_of=lambda item: item):
+    """`without_quiet` plus whether the set could be read at all. Review r2 R2-b: the ports stage treats a set
+    its own re-read cannot read as a failed signature call (the call that re-read was for was not made)."""
     quiet = quiet_snapshot(guard)
+    kept, rows = _split_quiet(quiet, items, ip_of)
+    return kept, rows, quiet is not None
+
+
+def _split_quiet(quiet, items, ip_of):
     kept: list = []
     rows: list[dict] = []
     seen: set[str] = set()
