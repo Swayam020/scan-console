@@ -10,7 +10,7 @@ SERVICE_CONTROL_STOP = 0x1
 
 
 def hROpenSCManagerW(dce, lpMachineName="DUMMY\x00", lpDatabaseName="ServicesActive\x00",
-                     dwDesiredAccess=0xF003F):
+                     dwDesiredAccess=0x3F):
     _stub.record(("open_scm", dwDesiredAccess))
     return {"lpScHandle": "scm:1"}
 

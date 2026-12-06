@@ -16,6 +16,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from helpers import FIXTURES
 from scanengine.readers.winreg_inv import (
     ABSENT,
@@ -269,6 +271,23 @@ def test_an_already_running_service_is_left_alone():
     assert got["remote_registry"]["started"] is False
     assert got["remote_registry"]["before"] == {"state": "running", "start_type": "auto"}
     assert fake.service_calls() == [("service_status", "RemoteRegistry")]     # no start, no stop
+
+
+# P10: a state that is neither running nor stopped is not this read's to touch. RemoteRegistry is
+# trigger-started on Windows 8+, so another tool's connection leaves it start-pending for a moment;
+# pausing, stopping or an unknown state is likewise somebody else's work. The reader starts the
+# service ONLY from `stopped` (spec §3.1), so every other non-running state is read with no service
+# call at all and nothing to restore.
+@pytest.mark.parametrize("state", ["start-pending", "stop-pending", "paused", "unknown"])
+def test_a_service_that_is_neither_stopped_nor_running_is_read_without_any_service_call(state):
+    fake = _fixture("win10_22h2")
+    fake.service = {"state": state, "start_type": "demand"}
+    got = read_host(fake, IP, NOW)
+    assert fake.service_calls() == [("service_status", "RemoteRegistry")]
+    assert fake.service == {"state": state, "start_type": "demand"}      # the host untouched
+    assert got["ok"] is True
+    assert got["remote_registry"] == {"before": {"state": state, "start_type": "demand"},
+                                      "started": False, "restored": True}
 
 
 def test_a_restore_that_fails_is_reported_and_never_raises():

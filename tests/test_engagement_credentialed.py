@@ -147,8 +147,9 @@ def test_a_fragile_address_inside_the_clause_cannot_be_approved(tmp_path):
 def test_a_clause_over_the_address_cap_is_refused(site):
     """NEXT 623a minor 5: `cred_hosts` expands address by address, so the clause's total address
     count is capped before it can cost minutes and gigabytes (a /21 is 2048). The clause is parsed
-    before any range check, so a network outside the ranges still reaches the cap."""
-    write_doc(site, _clause_doc(site, hosts=("198.51.96.0/21",)))
+    before any range check, so a network outside the ranges still reaches the cap. 198.18.0.0/21 is
+    RFC 2544 benchmark space, the range ruling R24 gives for tests."""
+    write_doc(site, _clause_doc(site, hosts=("198.18.0.0/21",)))
     with pytest.raises(EngagementError, match="cap of 1024"):
         load_engagement(site, EID)
 

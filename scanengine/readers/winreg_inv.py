@@ -8,9 +8,11 @@ by `tests/test_winreg_inv_cli.py`. Three rules here, each pinned by a test in
 `tests/test_winreg_inv.py`:
 
 The service. A remote read needs `RemoteRegistry`, which on a workstation is stopped and sometimes
-disabled. It is started only where it has to be, a disabled one is set to `demand` for the read and
+disabled. It is started only when it is stopped, a disabled one is set to `demand` for the read and
 back to `disabled` afterwards, and all of it is undone in a `finally` a timeout cannot skip: one
-login, at most one start, one stop, never a retry. What the service looked like before comes back as
+login, at most one start, one stop, never a retry. Any other state that is not running — a service
+already starting, stopping or paused, or one whose state cannot be named — is another tool's work:
+the read is made with no service call at all. What the service looked like before comes back as
 `remote_registry`, `restored: false` included — a restore that failed is reported, never raised out
 of a read that otherwise worked, since the host and its programs are the reason for the call.
 
@@ -61,6 +63,9 @@ ABSENT = "absent"
 # The signal state is sticky: impacket has bare `except:` blocks, so a handler that raises `Abort`
 # can be swallowed. `_mapped` re-raises while this is set, and every loop checks it.
 _ABORTED = {"set": False}
+# While `read_host` is putting the service back, its signal handler only marks: a second signal
+# (the guard's, or the alarm at N) must not cut the restore short, or the host is left changed.
+_RESTORING = {"set": False}
 
 
 class RemoteError(Exception):
@@ -125,7 +130,11 @@ def read_host(remote: Remote, ip: str, now: str) -> dict:
     try:
         state, start_type = remote.service_status(SERVICE)
         before = {"state": state, "start_type": start_type}
-        if state != "running":
+        if state == "stopped":
+            # Only a stopped service is this read's to start (spec §3.1). Anything else that is not
+            # running — start-pending (Windows 8+ triggers RemoteRegistry, so another tool's start may
+            # be in flight), stop-pending, paused, unknown — is read with NO service call at all: it
+            # may be somebody else's work, and nothing about it is ours to change or stop.
             if start_type == "disabled":
                 # `demand` is what lets the one start through; put back below, never left changed.
                 was_type = start_type          # recorded BEFORE the change it describes
@@ -138,10 +147,14 @@ def read_host(remote: Remote, ip: str, now: str) -> dict:
     except (RemoteError, Abort) as exc:
         error = exc.kind if exc.kind in ERRORS else "other"   # a host that will not answer is data
     finally:
-        restored = True
-        if was_type is not None or start_tried:
-            restored = _restore(remote, was_type, start_tried, started)
-        _clear_abort()                     # the read is over: the next host starts un-aborted
+        _RESTORING["set"] = True           # a signal from here on only marks: every restore step runs
+        try:
+            restored = True
+            if was_type is not None or start_tried:
+                restored = _restore(remote, was_type, start_tried, started)
+        finally:
+            _RESTORING["set"] = False
+            _clear_abort()                 # the read is over: the next host starts un-aborted
     return {"ip": ip, "ok": error is None, "error": error, "read_at": now, "os": read["os"],
             "programs": read["programs"],
             "remote_registry": {"before": before, "started": started, "restored": restored}}
@@ -256,8 +269,10 @@ def _key(remote, parent, path: str):
 
 
 def _restore(remote: Remote, was_type: str | None, start_tried: bool, started: bool) -> bool:
-    """Put the service back: stop it when this read (or a start whose reply was cut) may have
-    started it, then undo a start-type change. A call that fails is one honest `restored: false`
+    """Put the service back: stop it when this read started it (or its start reply was cut), then
+    undo a start-type change. Both can only follow a `stopped` before-state, since `read_host`
+    starts the service only from there, so this never stops a service another tool was running.
+    A call that fails is one honest `restored: false`
     and no exception: the read worked, and the service can be fixed by hand. It runs with the
     abort acknowledged, so the restore itself is not refused by the sticky signal flag."""
     was_aborted = _clear_abort()
@@ -266,6 +281,7 @@ def _restore(remote: Remote, was_type: str | None, start_tried: bool, started: b
     done = True
     stop = started
     if not started and start_tried:          # a cut reply: the host may be running regardless
+        _clear_abort()                       # a mark from the read must not refuse this step
         try:
             state, _ = remote.service_status(SERVICE)
             stop = state != "stopped"
@@ -273,11 +289,13 @@ def _restore(remote: Remote, was_type: str | None, start_tried: bool, started: b
             done = False
             stop = True                      # a state we could not read is not proof it is stopped
     if stop:
+        _clear_abort()                       # clear before each call, so every step is sent once
         try:
             remote.stop_service(SERVICE)
         except (RemoteError, Abort):
             done = False
     if was_type is not None:                 # it was disabled before this read; put it back that way
+        _clear_abort()
         try:
             remote.set_start_type(SERVICE, was_type)
         except (RemoteError, Abort):
@@ -317,6 +335,7 @@ SERVICE_NO_CHANGE = 0xFFFFFFFF          # every field of the config a read has n
 SERVICE_CONTROL_STOP = 0x1              # the one control a read sends, and the only one it may send
 KEY_READ = 0x20019                      # read a registry key, nothing wider: no write, no delete
 SERVICE_READ_CHANGE_START_STOP = 0x37   # query config/status, change config, start and stop: least privilege
+SC_MANAGER_CONNECT = 0x1                # open the manager only: OpenServiceW needs nothing wider
 # The two failures that are an answer rather than a fault: the end of an enumeration, and a value the
 # host does not hold (`read_host` wants a None for that one, not a failed read).
 ENUM_DONE = ("ERROR_NO_MORE_ITEMS", "STATUS_NO_MORE_ITEMS")
@@ -515,7 +534,10 @@ class ImpacketRemote(Remote):
         from impacket.dcerpc.v5 import scmr
         dce = self._dce(SVCCTL, scmr.MSRPC_UUID_SCMR)
         if self._manager is None:
-            self._manager = scmr.hROpenSCManagerW(dce)["lpScHandle"]
+            # SC_MANAGER_CONNECT only: impacket's default also asks CREATE_SERVICE, which a read
+            # never needs (minor 3). The service handle below carries the rights it uses.
+            self._manager = scmr.hROpenSCManagerW(
+                dce, dwDesiredAccess=SC_MANAGER_CONNECT)["lpScHandle"]
         if name not in self._services:
             self._services[name] = scmr.hROpenServiceW(
                 dce, self._manager, name, dwDesiredAccess=SERVICE_READ_CHANGE_START_STOP)["lpServiceHandle"]
@@ -523,8 +545,10 @@ class ImpacketRemote(Remote):
 
     def service_status(self, name: str) -> tuple[str, str]:
         """Where the service is and how it is set to start, in the words `read_host` compares against.
-        A number no Windows version uses comes back "unknown", which no branch there changes: only a
-        `disabled` one may be touched, and only for the length of the read."""
+        A number no Windows version uses comes back "unknown". `read_host` starts the service ONLY
+        from "stopped" and only for the length of the read; every other state that is not "running"
+        is read with no service call at all, since a service already starting, stopping or paused may
+        be somebody else's work."""
         from impacket.dcerpc.v5 import scmr
         with self._mapped():
             dce = self._dce(SVCCTL, scmr.MSRPC_UUID_SCMR)
@@ -605,10 +629,13 @@ def _deadline(seconds: int):
     is what makes a timeout safe on a production host: the raise unwinds through `read_host`, whose
     `finally` stops the service this read started, and the out file is still written — as `timeout`,
     with the restore it actually managed. The guard kills the process at N + 15 s, after all of this
-    has had its turn."""
+    has had its turn. While `read_host` is restoring (`_RESTORING`), the handler only marks, so a
+    second signal cannot cut the restore short and leave the service changed."""
 
     def aborted(signum, frame):       # the two arguments the signal module hands a handler
-        _mark_aborted()               # sticky: a bare `except:` may swallow the raise below
+        _mark_aborted()               # sticky: a bare `except:` may swallow a raise
+        if _RESTORING["set"]:
+            return                    # while restoring, only mark: every restore step must still run
         raise Abort("timeout")
 
     held = {sig: signal.signal(sig, aborted)
@@ -658,12 +685,18 @@ def main(argv, remote_factory=ImpacketRemote) -> int:
         return EXIT_USAGE
     args.out.parent.mkdir(parents=True, exist_ok=True)   # a bad path fails before a login does
     remote = remote_factory(args.target, args.user, args.domain, password, args.timeout)
+    record, entered = None, False
     try:
         with _deadline(args.timeout):
             remote.connect()                      # one login, and never a retry of it
+            entered = True                        # read_host is about to run: it may change the host
             record = read_host(remote, args.target, _now())
-    except (RemoteError, Abort) as exc:    # it never got as far as a call: the same object, less said
-        record = _refused(args.target, exc.kind)
+    except (RemoteError, Abort) as exc:
+        if record is None:                        # a record read_host returned is kept, never replaced
+            # A login that never happened touched nothing (`_refused`). A read that was entered and
+            # did not return may have started the service: `_unfinished`, whose restored is false.
+            record = (_unfinished(args.target, exc.kind) if entered
+                      else _refused(args.target, exc.kind))
     try:
         _write(args.out, record)              # the answer lands BEFORE a close can stall
     finally:
@@ -676,6 +709,15 @@ def _refused(ip: str, kind: str) -> dict:
     that refuses its very first call: nothing read, nothing started, nothing to restore."""
     return {"ip": ip, "ok": False, "error": kind, "read_at": _now(), "os": None, "programs": [],
             "remote_registry": {"before": None, "started": False, "restored": True}}
+
+
+def _unfinished(ip: str, kind: str) -> dict:
+    """What a read that was entered and did not come back writes: it may have changed the service,
+    and this process cannot say it was put back — `restored: false` (unknown), never `_refused`'s
+    true. The restore itself runs in `read_host`'s finally; this is the record for a signal that cut
+    through that finally before it could finish."""
+    return {"ip": ip, "ok": False, "error": kind, "read_at": _now(), "os": None, "programs": [],
+            "remote_registry": {"before": None, "started": False, "restored": False}}
 
 
 def _write(out: Path, record: dict) -> None:

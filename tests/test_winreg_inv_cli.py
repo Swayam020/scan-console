@@ -25,6 +25,7 @@ Exit codes: 0 when the host answered, 3 when it answered with an error kind, 2 o
 host, RFC 5737 address, invented account and domain.
 """
 import ast
+import contextlib
 import json
 import os
 import signal
@@ -35,7 +36,8 @@ from pathlib import Path
 import pytest
 
 from helpers import FIXTURES
-from scanengine.readers.winreg_inv import RemoteError, main
+from scanengine.readers import winreg_inv
+from scanengine.readers.winreg_inv import Abort, RemoteError, main
 from test_winreg_inv import EXPECTED_OS, EXPECTED_PROGRAMS, FakeRemote
 
 REPO = Path(__file__).resolve().parents[1]
@@ -58,8 +60,36 @@ ALLOWED = {"rrp": frozenset({"hOpenLocalMachine", "hBaseRegOpenKey", "hBaseRegEn
 IMPORT_RULES = {"impacket.smbconnection": frozenset({"SMBConnection"}),
                 "impacket.dcerpc.v5": frozenset({"rrp", "scmr", "transport"}),
                 "impacket.version": frozenset({"VERSION"})}
-DYNAMIC = frozenset({"getattr", "__getattribute__", "__dict__", "__import__", "importlib"})
+DYNAMIC = frozenset({"getattr", "__getattribute__", "__dict__", "__import__", "importlib",
+                     "vars", "eval", "exec", "compile", "globals", "locals"})
 RAW_CALLS = frozenset({"request", "call"})
+# Every attribute name the reader may reach for, sorted and frozen: a new one is a reviewed edit
+# here. This is the ratchet that refuses an SMB file write (`self._smb.deleteFile`), a module
+# rebound to another name (`s.hRCreateServiceW`), a module passed as a parameter
+# (`m.hBaseRegDeleteKey`), `operator.attrgetter` and `sys.modules`, none of which the five r1
+# mutants named.
+FROZEN_ATTRIBUTES = (
+    "ArgumentParser", "ArgumentTypeError", "DCERPCTransportFactory", "IMPACKET_VERSION",
+    "MSRPC_UUID_RRP", "MSRPC_UUID_SCMR", "SIGALRM", "SIGINT", "SIGTERM", "VERSION", "__init__",
+    "__name__", "__version__", "_dce", "_dces", "_manager", "_mapped", "_service", "_services",
+    "_smb", "_started", "add", "add_argument", "alarm", "append", "argv", "astimezone", "bind",
+    "close", "close_key", "connect", "domain", "dumps", "enum_subkeys", "environ", "exit", "get",
+    "get_dce_rpc", "hBaseRegCloseKey", "hBaseRegEnumKey", "hBaseRegOpenKey", "hBaseRegQueryValue",
+    "hOpenLocalMachine", "hRChangeServiceConfigW", "hRCloseServiceHandle", "hRControlService",
+    "hROpenSCManagerW", "hROpenServiceW", "hRQueryServiceConfigW", "hRQueryServiceStatus",
+    "hRStartServiceW", "ip", "isoformat", "items", "kind", "login", "lower", "mkdir", "name",
+    "now", "open_hklm", "open_key", "out", "parent", "parse_args", "password", "password_env",
+    "query_value", "replace", "rstrip", "service_status", "setTimeout", "set_smb_connection",
+    "set_start_type", "signal", "start_service", "startswith", "stderr", "stop_service", "strip",
+    "target", "tighten_timeout", "timeout", "upper", "user", "values", "with_name", "write_text",
+)
+_ATTRIBUTES = frozenset(FROZEN_ATTRIBUTES)
+# The constants whose exact value the one write and the one control depend on: a wrong
+# SERVICE_NO_CHANGE would also write the service type and error control, and 0x3 is a reboot, not
+# a stop. A non-literal or missing definition is a violation too.
+PINNED_VALUES = {"SERVICE_NO_CHANGE": 0xFFFFFFFF, "SERVICE_CONTROL_STOP": 0x1,
+                 "KEY_READ": 0x20019, "SERVICE_READ_CHANGE_START_STOP": 0x37,
+                 "SC_MANAGER_CONNECT": 0x1}
 # the seven writes a reader could reach for by mistake, listed apart so a failure says which one
 FORBIDDEN = frozenset({"hBaseRegSetValue", "hBaseRegCreateKey", "hBaseRegDeleteKey",
                        "hBaseRegDeleteValue", "hBaseRegSaveKey", "hRCreateServiceW",
@@ -300,6 +330,47 @@ def test_a_connect_failure_is_an_object_in_the_out_file_and_exit_three(tmp_path,
     assert ("close",) in fake.calls                            # best effort, after the write
 
 
+# --- P12 (minor 1): the record main writes when an abort lands at the edge of read_host
+
+
+def test_an_abort_that_escapes_read_host_is_written_as_restored_unknown(tmp_path, monkeypatch):
+    """P12 A: a signal lands between entering read_host's finally and the restore it guards — a few
+    bytecodes wide. read_host was entered and did not return, so nothing is confirmed about the
+    service: the file must say restored false (unknown), never _refused's restored true."""
+    monkeypatch.setenv(PW_ENV, SECRET)
+
+    def aborts(*args, **kwargs):
+        raise Abort("timeout")
+
+    monkeypatch.setattr(winreg_inv, "read_host", aborts)
+    out = tmp_path / "host.json"
+    assert rc(cli_args(out), remote_factory=Factory(transport("win10_22h2"))) == 3
+    got = json.loads(_text_of(out))
+    assert got["ok"] is False and got["error"] == "timeout"
+    assert got["remote_registry"] == {"before": None, "started": False, "restored": False}
+
+
+def test_an_abort_after_read_host_returned_keeps_the_finished_read(tmp_path, monkeypatch):
+    """P12 B: a signal lands just after read_host returned, while `_deadline` still holds the
+    handlers. The record read_host returned is complete and restored, and it must be the one
+    written — _refused must never replace a read that finished."""
+    monkeypatch.setenv(PW_ENV, SECRET)
+
+    @contextlib.contextmanager
+    def aborts_on_exit(seconds):
+        yield
+        raise Abort("timeout")
+
+    monkeypatch.setattr(winreg_inv, "_deadline", aborts_on_exit)
+    out = tmp_path / "host.json"
+    assert rc(cli_args(out), remote_factory=Factory(transport("win10_22h2"))) == 0
+    got = json.loads(_text_of(out))
+    assert got["ok"] is True
+    assert got["os"] == EXPECTED_OS
+    assert got["remote_registry"] == {"before": {"state": "stopped", "start_type": "manual"},
+                                      "started": True, "restored": True}
+
+
 # --- a read the host refused, or a read that ran out of time
 
 
@@ -356,14 +427,41 @@ def _is_name(node: ast.AST, name: str) -> bool:
     return isinstance(node, ast.Name) and node.id == name
 
 
+def _pinned_value_violations(tree: ast.AST) -> list[str]:
+    """Every pinned constant must be defined to its exact literal: `SERVICE_NO_CHANGE = 0x10` would
+    also write the service type and error control, and `SERVICE_CONTROL_STOP = 0x3` is a reboot.
+    A non-literal value or a missing definition is a violation too."""
+    bad: list[str] = []
+    seen: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign):
+            continue
+        for target in node.targets:
+            if not isinstance(target, ast.Name) or target.id not in PINNED_VALUES:
+                continue
+            seen.add(target.id)
+            try:
+                value = ast.literal_eval(node.value)
+            except (ValueError, TypeError):
+                bad.append(f"{target.id} is not a literal constant")
+                continue
+            if value != PINNED_VALUES[target.id]:
+                bad.append(f"{target.id} = {value!r}, not {PINNED_VALUES[target.id]!r}")
+    bad += [f"{name} is not defined" for name in sorted(PINNED_VALUES) if name not in seen]
+    return bad
+
+
 def _pin_violations(source: str) -> list[str]:
     """Every way a source reaches past the reader's read-only surface; empty is the only pass.
 
-    Five rules, one per P6 bypass: (a) each impacket import is exactly an allowed statement with no
-    alias; (b) no dynamic attribute access; (c) the one `hRChangeServiceConfigW` call is five
-    positional args, no keywords, and changes only `dwStartType`; (d) the one `hRControlService` call
-    sends only STOP; (e) no raw `.request()`/`.call()`. The rrp/scmr name allow-list stays too, so
-    a forbidden entry point is refused even under an import spelling some later rule lets through."""
+    The r1 rules: (a) each impacket import is exactly an allowed statement with no alias; (b) no
+    dynamic name or attribute access; (c) the one `hRChangeServiceConfigW` call is five positional
+    args, no keywords, and changes only `dwStartType`; (d) the one `hRControlService` call sends only
+    STOP; (e) no raw `.request()`/`.call()`. The r2 ratchet adds: (f) every attribute name is on the
+    frozen list (an SMB file write, a rebound module, a module parameter, attrgetter and
+    sys.modules are all refused); (g) no `*`/`**` in any rrp/scmr call; (h) the pinned constants
+    are their exact values. The rrp/scmr name allow-list stays, so a forbidden entry point is
+    refused even under an import spelling some later rule lets through."""
     tree = ast.parse(source)
     bad: list[str] = []
     for node in ast.walk(tree):
@@ -389,9 +487,17 @@ def _pin_violations(source: str) -> list[str]:
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
                 and node.func.attr in RAW_CALLS:
             bad.append(f"raw opnum call: .{node.func.attr}()")
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and isinstance(node.func.value, ast.Name) \
+                and node.func.value.id in ("rrp", "scmr") \
+                and (any(isinstance(a, ast.Starred) for a in node.args)
+                     or any(k.arg is None for k in node.keywords)):
+            bad.append(f"{node.func.value.id}.{node.func.attr} may not take * or ** arguments")
         elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
                 and node.value.id in ALLOWED and node.attr not in ALLOWED[node.value.id]:
             bad.append(f"{node.value.id}.{node.attr} is not on the allow-list")
+        elif isinstance(node, ast.Attribute) and node.attr not in _ATTRIBUTES:
+            bad.append(f"attribute .{node.attr} is not on the frozen list")
     change = _calls_on(tree, "scmr", "hRChangeServiceConfigW")
     if len(change) != 1:
         bad.append(f"{len(change)} hRChangeServiceConfigW calls, exactly 1 allowed")
@@ -405,6 +511,7 @@ def _pin_violations(source: str) -> list[str]:
     elif len(control[0].args) != 3 or control[0].keywords \
             or not _is_name(control[0].args[2], "SERVICE_CONTROL_STOP"):
         bad.append("hRControlService may send only SERVICE_CONTROL_STOP")
+    bad += _pinned_value_violations(tree)
     return bad
 
 
@@ -420,6 +527,26 @@ def test_the_reader_calls_only_the_rpc_entry_points_the_plan_lists():
     assert "hRChangeServiceConfigW" in calls["scmr"], calls["scmr"]   # the one write, pinned below
     assert "hRControlService" in calls["scmr"], calls["scmr"]
     assert not calls["rrp"] & FORBIDDEN and not calls["scmr"] & FORBIDDEN
+
+
+def test_every_attribute_the_reader_uses_is_on_the_frozen_list():
+    """Minor 2 ratchet: the full sorted set of attribute names the module reaches for is pinned, so a
+    new one — an SMB method, a rebound module, attrgetter — is a reviewed edit to FROZEN_ATTRIBUTES,
+    never a silent addition."""
+    attrs = sorted({node.attr for node in ast.walk(ast.parse(_text_of(SOURCE)))
+                    if isinstance(node, ast.Attribute)})
+    assert attrs == sorted(FROZEN_ATTRIBUTES)
+
+
+def test_the_service_constants_are_the_exact_values_windows_uses():
+    """Minor 2: the one write and the one control are only safe if their constants are the right
+    numbers; a SERVICE_NO_CHANGE of 0x10 would also write the service type and error control, and a
+    SERVICE_CONTROL_STOP of 0x3 is a reboot, not a stop."""
+    assert winreg_inv.SERVICE_NO_CHANGE == 0xFFFFFFFF
+    assert winreg_inv.SERVICE_CONTROL_STOP == 0x1
+    assert winreg_inv.KEY_READ == 0x20019
+    assert winreg_inv.SERVICE_READ_CHANGE_START_STOP == 0x37
+    assert winreg_inv.SC_MANAGER_CONNECT == 0x1
 
 
 # --- the five P6 mutants: each is the source a reviewer could write, and the pin must refuse it
@@ -462,6 +589,53 @@ def test_the_pin_refuses_a_control_other_than_stop(_source):
     """P6-5: `hRControlService(..., 0x3)` is a reboot; the third argument must be the STOP name."""
     source = _source.replace("SERVICE_CONTROL_STOP)", "0x3)")
     assert any("hRControlService" in v for v in _pin_violations(source))
+
+
+# --- P13: the twelve r2 spellings; each edits a private copy of the reader and must be refused
+CLOSE_ASSIGN = "            self._manager, self._services = None, {}\n"
+CHANGE_ARGS = "SERVICE_NO_CHANGE, START_CODES[start_type], SERVICE_NO_CHANGE)"
+P13_MUTANTS = {
+    "smb_delete_file": lambda s: s.replace(
+        CLOSE_ASSIGN, CLOSE_ASSIGN + "            self._smb.deleteFile('ADMIN$', 'x.txt')\n"),
+    "smb_put_file": lambda s: s.replace(
+        CLOSE_ASSIGN, CLOSE_ASSIGN + "            self._smb.putFile('C$', 'x.exe', open)\n"),
+    "rebind_module": lambda s: s + (
+        "\ndef _p(dce, h):\n    from impacket.dcerpc.v5 import scmr\n"
+        "    s = scmr\n    return s.hRCreateServiceW(dce, h, 'x', 'x')\n"),
+    "module_as_param": lambda s: s + (
+        "\ndef _w(m, dce, k):\n    return m.hBaseRegDeleteKey(dce, k, 'x')\n"),
+    "starred_change": lambda s: s.replace(
+        CHANGE_ARGS, "SERVICE_NO_CHANGE, *self._rest, SERVICE_NO_CHANGE)"),
+    "stop_const_value": lambda s: s.replace(
+        "SERVICE_CONTROL_STOP = 0x1 ", "SERVICE_CONTROL_STOP = 0x3 "),
+    "nochange_const_value": lambda s: s.replace(
+        "SERVICE_NO_CHANGE = 0xFFFFFFFF", "SERVICE_NO_CHANGE = 0x00000010"),
+    "attrgetter": lambda s: s + (
+        "\ndef _a(dce, k):\n    import operator\n"
+        "    from impacket.dcerpc.v5 import rrp\n"
+        "    return operator.attrgetter('hBaseRegDeleteKey')(rrp)(dce, k, 'x')\n"),
+    "vars": lambda s: s + (
+        "\ndef _v(dce, k):\n    from impacket.dcerpc.v5 import rrp\n"
+        "    return vars(rrp)['hBaseRegDeleteKey'](dce, k, 'x')\n"),
+    "sys_modules": lambda s: s + (
+        "\ndef _s(dce, k):\n"
+        "    return sys.modules['impacket.dcerpc.v5.rrp'].hBaseRegDeleteKey(dce, k, 'x')\n"),
+    "raw_request_bound_name": lambda s: s + (
+        "\ndef _r(dce):\n    from impacket.dcerpc.v5 import rrp\n"
+        "    send = dce.request\n    return send(rrp.BaseRegDeleteKey())\n"),
+    "transport_new_tool": lambda s: s + (
+        "\ndef _t(ip, smb):\n    from impacket.dcerpc.v5 import transport\n"
+        "    return transport.SMBTransport(ip, filename='\\\\atsvc')\n"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(P13_MUTANTS))
+def test_the_pin_refuses_each_r2_spelling(name, _source):
+    """Minor 2: each P13 spelling passed the r2 pin. With the frozen attribute list, the * / **
+    refusal and the pinned constant values, each is refused now."""
+    mutant = P13_MUTANTS[name](_source)
+    assert mutant != _source, f"{name}: the mutation did not apply"
+    assert _pin_violations(mutant) != [], f"{name}: the pin passed it"
 
 
 def test_impacket_is_imported_inside_a_function_and_nowhere_else():

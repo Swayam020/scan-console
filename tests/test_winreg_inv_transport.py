@@ -115,12 +115,27 @@ def test_the_real_transport_reads_the_stub_host_end_to_end(stub):
                      f"ncacn_np:{IP}[\\pipe\\winreg]",
                      b"367ABB81-9844-35F1-AD32-98F038001003|2.0":
                      f"ncacn_np:{IP}[\\pipe\\svcctl]"}
-    # least privilege, spelled as numbers: KEY_READ on both handle opens, 0x37 on the service
+    # least privilege, spelled as numbers: KEY_READ on both handle opens, 0x37 on the service, and
+    # SC_MANAGER_CONNECT only on the manager (minor 3: impacket's default also asked CREATE_SERVICE)
     assert ("open_hklm", 0x20019) in stub.LOG
     opens = [item for item in stub.LOG if item[0] == "open"]
     assert opens and all(access == 0x20019 for _kind, _path, access in opens)
+    assert ("open_scm", 0x1) in stub.LOG
     assert ("open_service", SERVICE, 0x37) in stub.LOG
     assert SECRET not in repr(record)
+
+
+def test_a_disabled_host_changes_only_its_start_type(stub):
+    """Minor 2: the one config write carries SERVICE_NO_CHANGE in every field but dwStartType, so a
+    wrong constant cannot turn the read into a service-type or error-control change. The record is
+    (service type, start type, error control, binary path), and a disabled host is moved to demand
+    (3) for the read and back to disabled (4) afterwards."""
+    stub.SERVICE.update(state=1, start=4)             # stopped, disabled
+    record = _read(stub)
+    assert record["ok"] is True
+    assert ("change", "svc:RemoteRegistry", 0xFFFFFFFF, 3, 0xFFFFFFFF, None) in stub.LOG   # demand
+    assert ("change", "svc:RemoteRegistry", 0xFFFFFFFF, 4, 0xFFFFFFFF, None) in stub.LOG   # back
+    assert stub.now() == {"state": 1, "start": 4}
 
 
 def test_a_missing_uninstall_view_is_absence_not_a_failed_read(stub):
@@ -180,6 +195,30 @@ def test_a_sigterm_mid_call_restores_writes_the_out_file_and_is_not_ok(stub, tmp
     assert got["remote_registry"]["restored"] is True      # and this read stopped it again
     assert stub.now() == {"state": 1, "start": 3}
     assert ("control", "svc:RemoteRegistry", 1) in stub.LOG
+    # after an abort the SMB socket timeout is shortened to 5 s, so the restore and the out-file
+    # write fit inside the guard's N+15 s instead of each RPC waiting the full N (nit 2)
+    assert ("setTimeout", 5) in stub.LOG
+
+
+def test_a_signal_during_the_restore_still_puts_the_start_type_back(stub, monkeypatch):
+    """P11 (minor 1): the guard's second signal — the window end, or the alarm at N — lands inside
+    the restore's stop RPC. While restoring the handler only marks, and the mark is cleared before
+    each restore step, so the start-type restore is still sent and a disabled service is disabled
+    again. Before the fix the sticky mark refused the next restore call and left it at demand."""
+    from impacket.dcerpc.v5 import scmr
+    real_control = scmr.hRControlService
+
+    def control_then_signal(dce, hService, dwControl):
+        real_control(dce, hService, dwControl)         # the stop takes effect on the host ...
+        os.kill(os.getpid(), signal.SIGTERM)           # ... and a signal cuts the reply
+        return {}
+
+    monkeypatch.setattr(scmr, "hRControlService", control_then_signal)
+    stub.SERVICE.update(state=1, start=4)              # stopped, disabled
+    record = _read(stub)
+    assert record["ok"] is True
+    assert stub.now() == {"state": 1, "start": 4}      # stopped AND disabled again
+    assert ("change", "svc:RemoteRegistry", 0xFFFFFFFF, 4, 0xFFFFFFFF, None) in stub.LOG
 
 
 def test_an_abort_swallowed_by_a_bare_except_is_raised_again_at_the_transport(stub):
