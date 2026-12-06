@@ -13,6 +13,7 @@ import { ICON, svgIcon } from './icons.js';
 import { mountLedger } from './ledger.js';
 import { emptyHTML } from './empty.js';
 import { mirrorScan } from './scanmirror.js';   // SAFETY item 4: the empty view's Scan button copies #scan-btn
+import { targetsHTML } from './pages/targets.js';   // NEXT 467: the run's target-name panel (loopback: meta is empty on LAN)
 import { PLANNED, tagHTML as plannedTag } from './pages/planned.js';
 import { readSlot, feedEndedBy, shownRunBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, CHECKING } from './pages/unconfirmed.js';   // SAFETY T07d: the manager's slot (LAN never reads it)
 import { UNCONF } from './pages/unconfirmed.js';   // NEXT 217: the one stop word (the line above is pinned)
@@ -609,7 +610,7 @@ const PAGES = {
         <section class="panel"><div class="panel-h"><h2 id="feed-h">Happening now</h2><span class="muted" style="font-size:var(--fs-xs)">newest first</span></div><div class="panel-b"><ul class="feed" id="feedlist" aria-live="polite"></ul></div></section>
       </div></div>
     <div class="live-more">${totalsBlock()}<section class="panel ledger" id="ledger" data-testid="device-ledger" aria-label="Devices and their known vulnerabilities"></section>
-      <section class="panel" data-testid="fix-first"><div class="panel-h"><h2>Fix first</h2><a href="#/fix" style="font-size:var(--fs-sm)">The whole plan</a></div><div class="panel-b"><ol class="fix" id="fixlist"></ol></div></section>${coverageHTML()}</div></div>`,
+      <section class="panel" data-testid="fix-first"><div class="panel-h"><h2>Fix first</h2><a href="#/fix" style="font-size:var(--fs-sm)">The whole plan</a></div><div class="panel-b"><ol class="fix" id="fixlist"></ol></div></section>${coverageHTML()}${targetsHTML(feed.meta)}</div></div>`,
   devices: () => { const ds = feed.devices(); const counts = Object.fromEntries(CLASSES.map((c) => [c.id, ds.filter((v) => classOf(v) === c.id).length]));
     return `<div class="page">${totalsBlock()}${head('Devices', `<span data-inline-devhead>${devHead()}</span>`, '<span class="refresh" id="refresh"><span class="live-dot"></span>New results <button class="btn small" id="refresh-btn">Show them</button></span>')}
       <div class="toolbar"><input class="search" id="q" placeholder="Search a name, an address or a CVE id" aria-label="Search devices">
@@ -738,7 +739,7 @@ function flush() {
     buf.devices = [];
   }
   // NEXT 235 (pen 30 Nov): the worst over the whole device, not this batch; mid-run the count says so (model.feedProblem)
-  // review cd90b7eb 1: a stage waits as 'queued' (app/views.py); not while a Stop is out or unconfirmed (seedFeed's hold)
+  // review cd90b7eb 1: a stage waits as 'queued'; not while a Stop is out or unconfirmed (seedFeed's hold)
   const later = ['queued', 'running'].includes(feed.state.stages?.find((x) => x.name === 'analyse')?.state) && !stopping() && !stopFailed();
   for (const [id] of buf.vulns) { const v = feed.device(id); if (!v) continue; const p = model.feedProblem(v.vulns, v.findings, feed.state.phase.live, later);
     if (p.show) feedPush(`<button class="linkish" data-dev="${esc(id)}">${esc(nameOf(v))}</button>: ${p.words}, ${p.worst === 'unknown' ? `worst: ${sevMark('unknown', 'no score')}` : `worst ${sevMark(p.worst, LEVEL_LABEL[p.worst].toLowerCase())}`}${p.kev ? ` · known exploited${p.kevWord ? `, ${p.kevWord}` : ''}` : ''}`, p.worst === 'critical' ? 'crit' : ''); }
@@ -970,7 +971,7 @@ function wireTop() {
   if (boot.site) sel.title = full(boot.site);
   sel.addEventListener('change', () => { const u = new URL(location.href); u.searchParams.set('site', sel.value); u.searchParams.delete('run'); location.href = u.toString(); });
   const scan = $('#scan-btn');                           // loopback only (the LAN shell has none): one click checks the network, then the confirm screen
-  if (scan && scanMod) { document.addEventListener('click', markTabCall, true); scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState, callRefused: endTabCall }); }   // the tab's own Scan click (pen ruling)
+  if (scan && scanMod) { document.addEventListener('click', markTabCall, true); scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState, callRefused: () => { endTabCall(); stopBox?.update(); }, stopAsked: () => { stopBox?.update(); } }); }   // the tab's own Scan click (pen ruling); NEXT 468 r1: a refused start, or the refusal's Stop, has the top bar's Stop read again
   // demo walk item 1 (28 Nov): the template ships "Checking…" (nothing reads ready before the first read); freed only to say why, so it
   // says so in its own words too, never "Checking…" on a button that can be clicked
   else if (scan) { const w = [...scan.childNodes].reverse().find((n) => n.nodeType === 3 && n.nodeValue.trim()); if (w) w.nodeValue = 'Scan page not loaded';

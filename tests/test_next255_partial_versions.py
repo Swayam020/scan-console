@@ -490,7 +490,6 @@ def test_must2_without_a_count_the_listed_hosts_are_counted():
 def test_s3_finished_lists_are_never_printed():
     import ipaddress
     from jinja2 import Environment
-    from app import views
     from scanengine.run import COUNTS_NOT_SHOWN
     hosts = [str(ipaddress.IPv4Address("198.51.100.0") + i) for i in range(1, 255)] + \
             [str(ipaddress.IPv4Address("203.0.113.0") + i) for i in range(1, 255)] + \
@@ -506,7 +505,7 @@ def test_s3_finished_lists_are_never_printed():
     env.filters["count_cell"] = lambda kv: count_cell(*kv)          # NEXT 507: the cell prints client words through report.count_cell
     cell = env.from_string(src[start:end] + "{{ counts_cell(c) }}").render(c=counts, counts_not_shown=COUNTS_NOT_SHOWN)
     shown = json.dumps({k: v for k, v in counts.items() if k not in COUNTS_NOT_SHOWN})       # analyst.py's S: fact filter
-    for text in (views.counts_text(counts), cell, shown):
+    for text in (cell, shown):
         assert not any(h in text for h in hosts), text[:200]
         assert len(text) < 400
 
@@ -709,7 +708,7 @@ def test_must_a_a_rule_it_cannot_judge_is_held(tmp_path):
     assert _findings(snap) == {} and snap["totals"]["findings"] == 0      # nothing can be judged: every hit held
 
 
-# -- review cc5b300f SHOULD: the loopback host page follows the same hold -------------------------------------------------------
+# -- review cc5b300f SHOULD: the loopback pages follow the same hold (the host page went with NEXT 458a) -------------------------------------------------------
 def _host_page(tmp_path, *, lan=False, out=False, page="hosts/192.0.2.20", raw=False, **held):
     import re
     from fastapi.testclient import TestClient
@@ -732,28 +731,6 @@ def _host_page(tmp_path, *, lan=False, out=False, page="hosts/192.0.2.20", raw=F
     if raw:
         return r.status_code, r.text
     return r.status_code, re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", r.text))
-
-
-@pytest.mark.parametrize("held", [dict(live=True), dict(marker=True), dict(window=True), dict(out=True)],
-                         ids=["stop-out-run", "stop-unconfirmed", "window-end", "manager-stop-out"])
-def test_host_page_holds_cves_and_products_while_held(tmp_path, held):
-    import re
-    status, text = _host_page(tmp_path, **held)
-    assert status == 200
-    assert not re.search(r"CVE-\d{4}-\d+", text), text[:400]
-    assert not any(p in text for p in ("nginx", "OpenSSH")), text[:400]
-    assert "wait until the stop is confirmed" in text
-    assert "vuln-kev-banner" not in text and "Known-exploited" not in text
-
-
-def test_host_page_shows_them_once_the_stop_is_confirmed(tmp_path):
-    import re
-    status, text = _host_page(tmp_path)
-    assert status == 200 and re.search(r"CVE-\d{4}-\d+", text) and ("nginx" in text or "OpenSSH" in text)
-
-
-def test_host_page_pin_lan_has_no_host_page(tmp_path):
-    assert _host_page(tmp_path, lan=True, marker=True)[0] == 404
 
 
 # -- review fb8f15f0 round 4 (critical-reviewer CHANGES; pen 30 Nov) ---------------------------------------------------------------
@@ -883,40 +860,6 @@ def test_should1_a_confirmed_stop_keeps_the_hit_names(tmp_path):
 
 
 # SHOULD-2: the loopback host page holds names, the port's service name, a held role and the identity evidence too.
-@pytest.mark.parametrize("held", [dict(live=True), dict(marker=True), dict(window=True), dict(out=True)],
-                         ids=["stop-out-run", "stop-unconfirmed", "window-end", "manager-stop-out"])
-def test_should2_host_page_holds_names_service_role_and_evidence(tmp_path, held, monkeypatch):
-    real = _stopped_in_versions
-
-    def planted(tmp, **kw):
-        run_dir, snap = real(tmp, **kw)
-        _set_device(run_dir, "192.0.2.20", role="pam-vault",
-                    names={"netbios": "VAULT-PSM01", "rdp": "VAULT-PSM01", "tls": ["intranet.example.org"]},
-                    evidence=["192.0.2.20 / 192.0.2.23: same certificate intranet.example.org"])
-        return run_dir, snap
-
-    monkeypatch.setitem(globals(), "_stopped_in_versions", planted)
-    status, text = _host_page(tmp_path, **held)
-    assert status == 200
-    for word in ("VAULT-PSM01", "intranet.example.org", "pam-vault", "ssl/http", "192.0.2.23"):
-        assert word not in text, word
-
-
-def test_should2_host_page_shows_them_once_the_stop_is_confirmed(tmp_path, monkeypatch):
-    real = _stopped_in_versions
-
-    def planted(tmp, **kw):
-        run_dir, snap = real(tmp, **kw)
-        _set_device(run_dir, "192.0.2.20", role="pam-vault",
-                    names={"netbios": "VAULT-PSM01", "rdp": "VAULT-PSM01", "tls": ["intranet.example.org"]})
-        return run_dir, snap
-
-    monkeypatch.setitem(globals(), "_stopped_in_versions", planted)
-    status, text = _host_page(tmp_path)
-    assert status == 200 and "VAULT-PSM01" in text and "ssl/http" in text
-
-
-
 # -- review 2f6613f0 r4 (critical-reviewer CHANGES) ----------------------------------------------------------------------------------
 def test_r4_the_hold_is_an_allow_list_and_every_condition_is_in_exactly_one_set():
     """A condition is safe only when named in SAFE_CONDITIONS (data no stopped step after ports wrote, or the smb/tls/ssh/wazuh
@@ -949,58 +892,26 @@ def test_r4_a_finished_hosts_smb_signing_finding_is_held(tmp_path, held, lan):
     assert out["totals"]["findings"] == len(got)
 
 
-@pytest.mark.parametrize("held", [dict(live=True), dict(marker=True), dict(window=True), dict(out=True)],
-                         ids=["stop-out-run", "stop-unconfirmed", "window-end", "manager-stop-out"])
-def test_r4_host_page_holds_smb_signing(tmp_path, held, monkeypatch):
-    real = _stopped_in_versions
-
-    def planted(tmp, **kw):
-        run_dir, snap = real(tmp, **kw)
-        _set_device(run_dir, "192.0.2.20", smb_signing="not-required", smb=None)
-        return run_dir, snap
-
-    monkeypatch.setitem(globals(), "_stopped_in_versions", planted)
-    status, text = _host_page(tmp_path, **held)
-    assert status == 200 and "not-required" not in text
-
-
-def test_r4_host_page_shows_smb_signing_once_the_stop_is_confirmed(tmp_path, monkeypatch):
-    real = _stopped_in_versions
-
-    def planted(tmp, **kw):
-        run_dir, snap = real(tmp, **kw)
-        _set_device(run_dir, "192.0.2.20", smb_signing="not-required", smb=None)
-        return run_dir, snap
-
-    monkeypatch.setitem(globals(), "_stopped_in_versions", planted)
-    status, text = _host_page(tmp_path)
-    assert status == 200 and "not-required" in text
-
-
-
 # r4 SHOULD-2 (pen ruling b): the pages one click from the host page show only the notice while held, through one shared check
 HELD_PAGE = [dict(live=True), dict(marker=True), dict(window=True), dict(out=True)]
 HELD_PAGE_IDS = ["stop-out-run", "stop-unconfirmed", "window-end", "manager-stop-out"]
 NOTICE = "Held until the stop is confirmed"
 
 
-@pytest.mark.parametrize("page", ["hosts", "findings", "unclassified"])
+# NEXT 458a: the hosts table and the findings page are gone; the unknowns page (until 458b) is the old page left that holds
 @pytest.mark.parametrize("held", HELD_PAGE, ids=HELD_PAGE_IDS)
-def test_r4_hosts_table_and_findings_page_show_only_the_notice_while_held(tmp_path, held, page):
+def test_r4_the_unknowns_page_shows_only_the_notice_while_held(tmp_path, held):
     import re
-    status, text = _host_page(tmp_path, page=page, **held)
+    status, text = _host_page(tmp_path, page="unclassified", **held)
     assert status == 200 and NOTICE in text, text[:400]
     for leak in ("VAULT-PSM01", "nginx", "OpenSSH", "pam-vault", "Known-exploited", "SMB signing", "192.0.2.20"):
         assert leak not in text, (leak, text[:400])
     assert not re.search(r"CVE-\d{4}-\d+", text)
 
 
-@pytest.mark.parametrize("page", ["hosts", "findings", "unclassified"])
-def test_r4_hosts_table_and_findings_page_once_the_stop_is_confirmed(tmp_path, page):
-    status, text = _host_page(tmp_path, page=page)
+def test_r4_the_unknowns_page_once_the_stop_is_confirmed(tmp_path):
+    status, text = _host_page(tmp_path, page="unclassified")
     assert status == 200 and NOTICE not in text
-    if page != "unclassified":
-        assert ("192.0.2.20" in text) if page == "hosts" else ("Legacy TLS offered" in text), text[:400]
 
 
 @pytest.mark.parametrize("name", ["inventory.json", "findings.json", "diff.json"])
@@ -1056,10 +967,9 @@ def test_r4_the_shared_check_fails_closed(tmp_path, monkeypatch):
 
 def test_r4_one_shared_check_for_every_held_page():
     import inspect
-    from app import web_hosts
-    src = inspect.getsource(web_hosts._versions_held)
-    assert "versions_held(" in src and "stop_unconfirmed" not in src
-
+    from app import web_runs, web_unclassified
+    for src in (inspect.getsource(web_unclassified), inspect.getsource(web_runs.run_file)):
+        assert "versions_held(" in src and "stop_unconfirmed" not in src
 
 
 # -- review c7291fb3 r5 (critical-reviewer CHANGES) ----------------------------------------------------------------------------------
@@ -1123,23 +1033,6 @@ def test_r5_rule_stats_file_planted_is_held(tmp_path, held, monkeypatch):
     assert status == 409 and NOTICE in text and "vuln-kev-banner" not in text
 
 
-@pytest.mark.parametrize("held", [dict(marker=True), dict(window=True), dict(out=True)],
-                         ids=["stop-unconfirmed", "window-end", "manager-stop-out"])
-def test_r5_run_page_holds_the_cve_tiles(tmp_path, held):
-    status, text = _host_page(tmp_path, page="", **held)
-    assert status == 200 and "CVE results wait until the stop is confirmed" in text, text[:300]
-    _, raw = _host_page(tmp_path / "raw", page="", raw=True, **held)
-    assert 'id="vuln-held"' in raw and "not looked up" not in text          # r6 NIT 2: the held branch itself
-    assert "Confirmed" not in text.split("CVEs", 1)[-1][:400]
-    assert "unreadable" not in text.split("CVEs", 1)[-1][:400]
-
-
-def test_r5_run_page_shows_the_cve_tiles_once_the_stop_is_confirmed(tmp_path):
-    status, text = _host_page(tmp_path, page="")
-    assert status == 200 and "CVE results wait until the stop is confirmed" not in text and "Confirmed" in text
-
-
-
 # -- review 950ff657 r6 (critical-reviewer APPROVE-WITH-NITS; pen: r7 before the merge) ------------------------------------------
 def test_r6_a_missing_run_json_is_not_held(tmp_path, monkeypatch):
     """r6 NIT 4: only a missing run.json means there is nothing to hold (no versions stage on record): the file is served."""
@@ -1158,19 +1051,3 @@ def test_r6_a_missing_run_json_is_not_held(tmp_path, monkeypatch):
     app = create_app(run_dir.parents[1], run_dir.parents[2] / "sites", port=8765)
     r = TestClient(app, base_url="http://127.0.0.1:8765").get(f"/runs/{run_dir.parent.name}/{run_dir.name}/files/inventory.json")
     assert r.status_code == 200 and _json.loads(r.text)
-
-
-def test_r6_a_held_run_with_no_vulns_stage_gets_no_cve_panel(tmp_path, monkeypatch):
-    """r6 NIT 3b: the held CVE note only where the run had a vulns stage; a run without one keeps having no CVE panel."""
-    real = _stopped_in_versions
-
-    def no_vulns(tmp, **kw):
-        run_dir, snap = real(tmp, **kw)
-        state = json.loads((run_dir / "run.json").read_text())
-        state["stages"].pop("vulns", None)
-        (run_dir / "run.json").write_text(json.dumps(state))
-        return run_dir, snap
-
-    monkeypatch.setitem(globals(), "_stopped_in_versions", no_vulns)
-    status, raw = _host_page(tmp_path, page="", raw=True, marker=True)
-    assert status == 200 and 'id="vuln-held"' not in raw

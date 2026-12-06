@@ -1,8 +1,8 @@
 """NEXT 351 (1 Dec, 336 review r0 #5): a SIEM read the site's settings leave out (siem none: the wazuh stage skipped with the
 reason "site has no SIEM configured", area_words.CONFIGURED_OFF) is "not part of this scan", never a step that was skipped or
 did not run: in the agent area's sentence (the console, through area_words._not_checked_reason), the
-run page's Stages note and row chip (run.html + the app.js twin), the Live step strip (dash/atlas/main.js) and the analyst's
-gap list. Every other skip keeps its words. The area WORD stays "not checked in this scan" (pen ruling (d)). RFC 5737 only."""
+Live step strip (dash/atlas/main.js), the new UI's home panel (pages/home.js) and the analyst's
+gap list. (The old run page and its app.js twin went with NEXT 458a.) Every other skip keeps its words. The area WORD stays "not checked in this scan" (pen ruling (d)). RFC 5737 only."""
 import json
 import re
 import sys
@@ -10,7 +10,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import test_report_context as t                                                    # noqa: E402
-from test_web_runs import DONE_ID, SEVEN, SITE, build, plant_run, stages_note  # noqa: E402
 
 from scanengine import analyst                                                      # noqa: E402
 import scanengine.area_words as aw                                                  # noqa: E402
@@ -53,59 +52,13 @@ def test_the_console_says_it():
     assert "agent" not in {k for k, _ in AREAS}
 
 
-# ---- the run page (run.html) and its live twin (app.js) ----
-
-def _stages(**over):
-    got = {name: StageState(state="done") for name in SEVEN}
-    got.update(over)
-    return got
-
-
-def test_the_run_page_note_counts_it_apart(tmp_path, monkeypatch):
-    _app, _launcher, client = build(tmp_path, monkeypatch)
-    plant_run(tmp_path / "runs", DONE_ID, stages=_stages(wazuh=StageState(state="skipped", reason=NO_SIEM)))
-    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
-    assert stages_note(body) == "1 stage not part of this scan"
-    row = re.search(r'<tr data-stage="wazuh">(.*?)</tr>', body, re.S).group(1)
-    assert f'<span class="state">{CHIP}</span>' in row and "Skipped" not in row
-    track = re.search(r'<li data-track-stage="wazuh".*?<span class="when">([^<]*)</span>', body, re.S)
-    assert track and track.group(1) == CHIP
-
-
-def test_the_run_page_with_both_kinds(tmp_path, monkeypatch):
-    _app, _launcher, client = build(tmp_path, monkeypatch)
-    plant_run(tmp_path / "runs", DONE_ID, stages=_stages(wazuh=StageState(state="skipped", reason=NO_SIEM),
-                                                         smb=StageState(state="skipped", reason="nxc not installed")))
-    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
-    assert stages_note(body) == "1 stage skipped · 1 stage not part of this scan"
-    smb = re.search(r'<tr data-stage="smb">(.*?)</tr>', body, re.S).group(1)
-    assert '<span class="state">Skipped</span>' in smb                            # every other skip keeps "Skipped"
-
-
-def test_a_head_match_is_still_skipped_on_the_run_page(tmp_path, monkeypatch):
-    _app, _launcher, client = build(tmp_path, monkeypatch)
-    plant_run(tmp_path / "runs", DONE_ID, stages=_stages(wazuh=StageState(state="skipped", reason=NO_SIEM + "; x")))
-    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
-    assert stages_note(body) == "1 stage skipped"
+# ---- the JS twins (the old run page and its app.js twin went with NEXT 458a) ----
 
 
 def _js_list(src: str, name: str) -> list[str]:
     m = re.search(rf"const {name} = \[([^\]]*)\]", src)
     assert m, f"{name} not found"
     return [a or b for a, b in re.findall(r'"([^"]+)"|\'([^\']+)\'', m.group(1))]
-
-
-def test_app_js_twin_holds_the_same_reasons_and_words():
-    js = (ROOT / "app/static/app.js").read_text()
-    assert sorted(_js_list(js, "CONFIGURED_OFF")) == sorted(CONFIGURED_OFF)
-    assert f'const CONFIGURED_LABEL = "{CHIP}";' in js
-    from app import views
-    assert getattr(views, "CONFIGURED_LABEL", None) == CHIP
-    # the label, the light and the note all read the one test
-    assert "const offStage = (s) => s.state === \"skipped\" && CONFIGURED_OFF.includes(s.reason);" in js
-    assert "stageLabel(stage)" in js and "STAGE_LABELS[stage.state] || stage.state;" not in js
-    assert "not part of this scan`" in js
-    assert 'all.filter((s) => s.state === "skipped" && !offStage(s))' in js
 
 
 def test_the_atlas_strip_twin():

@@ -24,7 +24,7 @@ that names no path and no address). `?since=<cursor>` is answered with exactly `
 (the page swaps the snapshot; there is no delta to get wrong, so a stale or unknown cursor is a reset,
 never a partial stream). A `since` that is not one 64-digit lowercase hex cursor is a 400, checked
 before anything is read. While the run is `starting` or `running` the snapshot also carries
-`progress` (`scanprogress.progress_fields`, the run page's own step estimate).
+`progress` (`scanprogress.progress_fields`, the console's own step estimate).
 
 LAN live (LAN-LIVE-26N): the same rules, through the LAN allow-list only. The LAN body is
 `lan_view(snapshot(..., lan=True))` as before (no audit, no logs), `progress` in it only as plain words
@@ -230,8 +230,8 @@ def feed(request: Request, site: str, run_id: str):
     if snap is None:
         raise _no_such_run()
     if snap["run"]["state"] in feedview.LIVE:
-        # run_dir_for's path is runs_root/site/run_id, the key the run page's /status and the state
-        # route use, so a figure shown on one never goes back on another (scanprogress keeps the
+        # run_dir_for's path is runs_root/site/run_id, the key the state route uses, so a figure
+        # shown on one answer never goes back on another (scanprogress keeps the
         # highest shown per run folder and stage)
         snap["progress"] = progress_fields(status, run_dir)
     if c.readonly:                              # the allow-listed body, and the hash of exactly that

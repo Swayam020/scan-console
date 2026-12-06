@@ -1,11 +1,10 @@
 {% extends "base.html" %}
-{# NEXT 255 review 2f6613f0 r4 SHOULD-2: a run page (devices, findings) while a Stop in the version check is not yet done and
+{# NEXT 255 review 2f6613f0 r4 SHOULD-2: the unknowns page while a Stop in the version check is not yet done and
    confirmed: only the notice, nothing the stopped step kept (web_runs.versions_held). Loopback only. #}
 {% block title %}{{ what }} · {{ run_id }} · {{ site }} · SecureWatch Scan{% endblock %}
 {% block content %}
 <div class="page-head">
-  <p class="crumbs"><a href="/runs">Runs</a> ·
-    <a href="/runs/{{ site }}/{{ run_id }}">{{ run_id }}</a> · {{ what|lower }}</p>
+  <p class="crumbs"><a href="/ui?site={{ site|urlencode }}&amp;run={{ run_id|urlencode }}">Console</a> · {{ run_id }} · {{ what|lower }}</p>
   <h1>{{ what }} · {{ site }}</h1>
 </div>
 <p class="notice notice-warn" id="held">{{ notice }}</p>

@@ -1,13 +1,12 @@
 """The scan manager: start, status, stop and recovery, with tests/fake_engine.py as the engine.
 
 Every child here is the fake engine, so these tests cover the manager's own bookkeeping — the
-command line it builds, the one active slot, the kill path, the run listing, the recovery pass —
+command line it builds, the one active slot, the kill path, the recovery pass —
 without a single scanning tool. Synthetic data only (RFC 5737 ranges); no network, no real scan.
 
-Two shapes the brief leaves open are pinned here so the page tasks can rely on them: a status()
+One shape the brief leaves open is pinned here so the console can rely on it: a status()
 dict carries run.json's own keys (`state`, `stages`, the id under `id`) plus elapsed_s and
-current_stage, and a history() row is that same shape for its run, flat or nested under "run" —
-`row_fields` reads either.
+current_stage (history() and log_tail() went with the old pages that read them, NEXT 458a).
 """
 import io
 import json
@@ -25,7 +24,7 @@ import pytest
 from app import manager as manager_module
 from app.manager import KILLED_BY_CONSOLE, RunInProgress, ScanManager, ScanRequest
 from helpers import carries_env
-from scanengine.run import RUN_SCHEMA, RunState, StageState
+from scanengine.run import RunState, StageState
 
 FAKE_ENGINE = Path(__file__).resolve().parent / "fake_engine.py"
 REPO_ROOT = FAKE_ENGINE.parents[1]
@@ -63,6 +62,17 @@ def dead_pid() -> int:
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
     proc.wait(timeout=60)
     return proc.pid
+
+
+LIVE_PID = 9999                     # stands for a live process of the box, never one this suite shares
+
+
+def live_foreign_pid(monkeypatch, pid: int = LIVE_PID) -> int:
+    """`_pid_alive` says this one pid is alive (round 3 nit 5: never 1, this console's own pid or its parent's — those
+    read "cannot tell"), so FakeProc's argv for it decides the identity, as for a live pid on the box."""
+    real = manager_module._pid_alive
+    monkeypatch.setattr(manager_module, "_pid_alive", lambda p: p == pid or real(p))
+    return pid
 
 
 def alive(pid: int) -> bool:
@@ -198,17 +208,6 @@ def assert_no_tool_left(run_dir: Path, *, tag: str | None = None,
     name, value = ("FAKE_QS_TAG", tag) if tag is not None else ("FAKE_RUNS", str(run_dir.parents[1]))
     assert _wait_no_carriers(name, value), \
         f"a process of run {run_dir.name} outlived the stop: {env_carriers(name, value)}"
-
-
-def row_fields(row: dict) -> dict:
-    """A history() row's run fields, whether the row flattens run.json or nests it under "run"."""
-    nested = row.get("run")
-    return {**(nested if isinstance(nested, dict) else {}), **row}
-
-
-def row_id(row: dict):
-    fields = row_fields(row)
-    return fields.get("id") or fields.get("run_id")
 
 
 def plant_run(runs_root: Path, run_id: str, *, site: str = SITE, state: str = "done",
@@ -1249,11 +1248,17 @@ def test_stop_of_a_run_with_no_folder_at_all_is_still_refused(runs_root, fake_pr
     assert ScanManager(runs_root).stop(SITE, "20261112_160000") is False
 
 
-def test_stop_does_not_touch_a_run_whose_engine_is_still_running(runs_root, fake_proc):
-    """engine.pid alive: another console, or this one's own run, is still driving those tools."""
-    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS, pid=os.getpid())
+def test_stop_does_not_touch_a_run_whose_engine_is_still_running(runs_root, fake_proc, monkeypatch):
+    """engine.pid alive: another console, or this one's own run, is still driving those tools. Round 3 nit 5: a live
+    foreign pid, never this console's own (whose pid is "cannot tell" since round 3 nit 3), so the live-engine branch
+    the name describes is the one under test."""
+    pid = live_foreign_pid(monkeypatch)
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS, pid=pid)
     plant_pgids(run_dir, 4013)
-    seen = fake_proc(leaders={4013}, exes={4013: "/usr/bin/nmap"})
+    # NEXT 468 r1 m3: a live engine is a live pid whose argv is the engine's (the one identity check, `_is_engine`)
+    seen = fake_proc(leaders={4013}, exes={4013: "/usr/bin/nmap"},
+                     argvs={pid: [sys.executable, "-m", "scanengine.cli", "run"]})
+    assert ScanManager._engine_pid_state(run_dir) == (True, False, False)    # the live-engine branch, not "cannot tell"
     assert ScanManager(runs_root).stop(SITE, RUN_ID) is False
     assert seen.killed == []
     assert RunState.load(run_dir).state == "running"
@@ -1276,10 +1281,14 @@ def test_stop_a_real_run_whose_engine_was_killed_externally(harness, runs_root):
     assert RunState.load(run_dir).state == "stopped"
 
 
-def test_recover_marks_a_dead_running_run_interrupted_and_leaves_the_rest(runs_root):
+def test_recover_marks_a_dead_running_run_interrupted_and_leaves_the_rest(runs_root, fake_proc, monkeypatch):
     mine = plant_run(runs_root, RUN_ID, state="running",
                      stages={"discover": StageState(state="running", started=STARTED)})
-    live = plant_run(runs_root, "20261112_153000", state="running", pid=os.getpid())
+    pid = live_foreign_pid(monkeypatch)          # round 3 nit 5: a live foreign pid, not this console's own ("cannot tell")
+    live = plant_run(runs_root, "20261112_153000", state="running", pid=pid)
+    # NEXT 468 r1 m3: that live pid is an engine by the one identity check (its argv), as `_outside_run` reads it
+    fake_proc(argvs={pid: [sys.executable, "-m", "scanengine.cli", "run"]})
+    assert ScanManager._engine_pid_state(live) == (True, False, False)      # a live engine, never "cannot tell"
     finished = plant_run(runs_root, "20261112_144500")       # state done
     (runs_root / SITE / "notarun").mkdir()                   # junk, and a run without a pid file
     manager = ScanManager(runs_root)
@@ -1329,43 +1338,6 @@ def test_status_reports_a_run_whose_engine_died_as_interrupted_with_its_elapsed_
     assert status["current_stage"] == "discover"   # the stage it never got out of
 
 
-def test_history_is_newest_first_and_skips_junk(runs_root):
-    plant_run(runs_root, "20261112_145000")
-    plant_run(runs_root, "20261112_150000")
-    plant_run(runs_root, "20261112_144500", site=OTHER_SITE)
-    (runs_root / SITE / "notarun").mkdir()                             # not a run id
-    (runs_root / SITE / "audit.jsonl").write_text("{}\n")              # not a folder
-    (runs_root / SITE / "20261112_130000").mkdir()                     # no run.json in it
-    junk = runs_root / SITE / "20261112_120000"
-    junk.mkdir()
-    (junk / "run.json").write_text("{ not json")                       # unreadable
-    manager = ScanManager(runs_root)
-    # the unreadable run is listed, not hidden: a scan was launched and something went wrong, and a
-    # history that drops it says it never happened (brief item 6/7)
-    assert [row_id(r) for r in manager.history()] == ["20261112_150000", "20261112_145000",
-                                                      "20261112_144500", "20261112_120000"]
-    assert [row_fields(r).get("site") for r in manager.history()] == [SITE, SITE, OTHER_SITE, SITE]
-    assert row_fields(manager.history()[-1])["state"] == "unreadable"
-    assert [row_id(r) for r in manager.history(site=SITE)] == ["20261112_150000",
-                                                              "20261112_145000",
-                                                              "20261112_120000"]
-    assert manager.history(site="nosite") == []
-
-
-def test_a_run_from_a_newer_major_engine_is_listed_as_unreadable_not_misread(runs_root):
-    """SCH1-min in the console: a run.json of a newer major (a field agent's run copied in) is a
-    run this console cannot read, so it lists as unreadable, never as a run it guessed at."""
-    run = plant_run(runs_root, "20261112_145000", state="done")
-    raw = json.loads((run / "run.json").read_text())
-    (run / "run.json").write_text(json.dumps({**raw, "schema_version": "2.0"}))
-    manager = ScanManager(runs_root)
-    assert [row_fields(r)["state"] for r in manager.history()] == ["unreadable"]
-    major, minor = RUN_SCHEMA.split(".")
-    raw["schema_version"] = f"{major}.{int(minor) + 1}"     # a newer minor still reads
-    (run / "run.json").write_text(json.dumps(raw))
-    assert [row_fields(r)["state"] for r in manager.history()] == ["done"]
-
-
 def test_an_engine_that_refuses_to_start_leaves_its_stderr_in_last_error(harness, runs_root):
     h = harness(env={"FAKE_REFUSE": "1"})
     assert h.manager.start(request()) == (SITE, RUN_ID)
@@ -1386,60 +1358,6 @@ def test_item16_a_launch_failure_with_an_empty_log_is_not_an_empty_error(harness
         f"the engine exited without writing anything to {h.log_paths[0]}")
     assert h.manager.active() is None
     assert not (runs_root / SITE / RUN_ID).exists()
-
-
-def test_log_tail_is_the_running_stage_log_then_the_engine_log(runs_root):
-    running = plant_run(runs_root, RUN_ID, state="running", pid=os.getpid(),
-                        stages={"discover": StageState(state="running"),
-                                "ports": StageState(state="queued")})
-    tool_log = "".join(f"line {n}\n" for n in range(1, 41))
-    (running / "discover.log").write_text(tool_log)
-    (running / "ports.log").write_text("a queued stage has no log yet\n")
-    (runs_root / SITE / f".{RUN_ID}.engine.log").write_text("engine: starting discover\n")
-    manager = ScanManager(runs_root)
-    assert manager.log_tail(SITE, RUN_ID) == tool_log         # the stage under way, not the engine
-    tail = manager.log_tail(SITE, RUN_ID, max_bytes=8)
-    assert len(tail.encode()) <= 8 and tail.endswith("line 40\n")
-    finished = plant_run(runs_root, "20261112_150000")        # no stage running: the engine log
-    (runs_root / SITE / ".20261112_150000.engine.log").write_text("engine: run finished\n")
-    assert manager.log_tail(SITE, "20261112_150000") == "engine: run finished\n"
-    plant_run(runs_root, "20261112_144500")                   # a run folder with nothing logged
-    assert manager.log_tail(SITE, "20261112_144500") == ""
-    assert manager.log_tail("../x", RUN_ID) == ""             # a bad name tails nothing
-    assert manager.log_tail(SITE, "20261112_160000") == ""    # nor does a run that is not there
-
-
-def test_log_tail_follows_the_newest_log_of_a_multi_tool_stage(runs_root):
-    """ports writes naabu.log then ports.log, tls and ssh one log per target under tls/ and ssh/:
-    the tail is whichever of the running stage's logs was written last."""
-    running = plant_run(runs_root, RUN_ID, state="running", pid=os.getpid(),
-                        stages={"tls": StageState(state="running")})
-    (running / "tls").mkdir()
-    (running / "tls" / "192.0.2.5_443.log").write_text("first target\n")
-    newer = running / "tls" / "192.0.2.6_443.log"
-    newer.write_text("second target\n")
-    os.utime(running / "tls" / "192.0.2.5_443.log", (1, 1))
-    manager = ScanManager(runs_root)
-    assert manager.log_tail(SITE, RUN_ID) == "second target\n"
-    ports = plant_run(runs_root, "20261112_150000", state="running", pid=os.getpid(),
-                      stages={"ports": StageState(state="running")})
-    (ports / "naabu.log").write_text("naabu found 3 ports\n")
-    assert manager.log_tail(SITE, "20261112_150000") == "naabu found 3 ports\n"
-
-
-def test_log_tail_follows_the_winreg_stages_per_host_log(runs_root):
-    """M6b-win Task 8: the reader writes one log per approved host under winreg/, so the console
-    tails the newest of them while the stage runs."""
-    running = plant_run(runs_root, RUN_ID, state="running", pid=os.getpid(),
-                        stages={"winreg": StageState(state="running")})
-    (running / "winreg").mkdir()
-    older = running / "winreg" / "192.0.2.20.log"
-    older.write_text("reading 192.0.2.20\n")
-    newer = running / "winreg" / "192.0.2.21.log"
-    newer.write_text("reading 192.0.2.21\n")
-    os.utime(older, (1, 1))
-    manager = ScanManager(runs_root)
-    assert manager.log_tail(SITE, RUN_ID) == "reading 192.0.2.21\n"
 
 
 def test_the_console_makes_a_first_time_site_folder_owner_only(tmp_path):
@@ -1539,39 +1457,43 @@ def test_pid_alive_this_process_is_alive(kill_spy):
 
 
 @pytest.mark.parametrize("pid", ["0", "-1"])
-def test_a_running_run_with_engine_pid_zero_or_less_reads_interrupted(runs_root, kill_spy, pid):
+def test_a_running_run_with_engine_pid_zero_or_less_is_cannot_tell(runs_root, kill_spy, pid):
+    """NEXT 468 round 3 nit 3: 0 and negatives are junk pids (1 or lower), "cannot tell" everywhere, exactly as
+    exactly 1, this console's own pid or its parent's: never a dead engine, and never signalled."""
     run_dir = plant_run(runs_root, RUN_ID, state="running",
                         stages={"discover": StageState(state="running", started=STARTED)})
     (run_dir / "engine.pid").write_text(f"{pid}\n")
-    assert ScanManager(runs_root, clock=lambda: CLOCK).status(SITE, RUN_ID)["state"] == "interrupted"
+    assert ScanManager._engine_pid_state(run_dir) == (False, False, True)
+    assert ScanManager(runs_root, clock=lambda: CLOCK).status(SITE, RUN_ID)["state"] == "running"
     assert kill_spy.calls == []
 
 
 @pytest.mark.parametrize("pid", ["0", "-1"])
-def test_recover_treats_engine_pid_zero_or_less_as_gone(runs_root, kill_spy, fake_proc, pid):
-    """Reconcile: the engine is gone, so the run is interrupted and its recorded groups — only
-    those, through the same checked kill — are killed."""
+def test_recover_treats_engine_pid_zero_or_less_as_cannot_tell(runs_root, kill_spy, fake_proc, pid):
+    """Round 3 nit 3: a junk engine.pid (0, -1) is not a dead engine, so recovery leaves the run as it was and
+    kills none of its groups (only a dead identity is dead)."""
     run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
                         stages={"discover": StageState(state="running", started=STARTED)})
     (run_dir / "engine.pid").write_text(f"{pid}\n")
     plant_pgids(run_dir, 4031)
     seen = fake_proc(leaders={4031}, exes={4031: "/usr/bin/nmap"})
-    assert ScanManager(runs_root).recover() == [RUN_ID]
-    assert seen.killed == [4031]
-    assert RunState.load(run_dir).state == "interrupted"
+    assert ScanManager(runs_root).recover() == []
+    assert seen.killed == []
+    assert RunState.load(run_dir).state == "running"
     assert kill_spy.calls == []                              # no os.kill(0 or -1, ...) ever
 
 
 @pytest.mark.parametrize("pid", ["0", "-1"])
-def test_stop_treats_engine_pid_zero_or_less_as_gone(runs_root, kill_spy, fake_proc, pid):
+def test_stop_treats_engine_pid_zero_or_less_as_cannot_tell(runs_root, kill_spy, fake_proc, pid):
+    """Round 3 nit 3: the direct dead-engine stop refuses a junk engine.pid and kills nothing."""
     run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
                         stages={"discover": StageState(state="running", started=STARTED)})
     (run_dir / "engine.pid").write_text(f"{pid}\n")
     plant_pgids(run_dir, 4032)
     seen = fake_proc(leaders={4032}, exes={4032: "/usr/bin/nmap"})
-    assert ScanManager(runs_root).stop(SITE, RUN_ID) is True
-    assert seen.killed == [4032]
-    assert RunState.load(run_dir).state == "stopped"
+    assert ScanManager(runs_root).stop(SITE, RUN_ID) is False
+    assert seen.killed == []
+    assert RunState.load(run_dir).state == "running"
     assert kill_spy.calls == []
 
 
@@ -1678,10 +1600,10 @@ def os_spies(monkeypatch, kill_spy):
     return {"kill": kill_spy, "killpg": killpg_calls, "getsid": sid}
 
 
-def _odd_pgids_run(runs_root, pid="0"):
+def _odd_pgids_run(runs_root):
     run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
                         stages={"discover": StageState(state="running", started=STARTED)})
-    (run_dir / "engine.pid").write_text(f"{pid}\n")
+    (run_dir / "engine.pid").unlink()          # a dead engine: no pid proving one lives (0 is "cannot tell", round 3)
     (run_dir / "tool-pgids").write_text("".join(f"{line}\n" for line in [*ODD_PGID_LINES, str(GOOD_PGID)]))
     return run_dir
 
@@ -1796,7 +1718,7 @@ def test_recover_names_the_junk_lines_in_the_reason_and_the_audit_log(runs_root,
 def test_recover_with_a_clean_pgid_list_says_nothing_more(runs_root, os_spies):
     run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
                         stages={"discover": StageState(state="running", started=STARTED)})
-    (run_dir / "engine.pid").write_text("0\n")
+    (run_dir / "engine.pid").unlink()          # a dead engine: no pid proving one lives (0 is "cannot tell", round 3)
     plant_pgids(run_dir, GOOD_PGID)
     assert ScanManager(runs_root).recover() == [RUN_ID]
     assert RunState.load(run_dir).stages["discover"].reason == "console restarted"
@@ -1821,7 +1743,7 @@ def test_a_dead_engine_stop_names_the_junk_lines_in_the_reason_and_the_audit_log
 def test_a_dead_engine_stop_with_a_clean_pgid_list_keeps_its_reason(runs_root, os_spies):
     run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
                         stages={"discover": StageState(state="running", started=STARTED)})
-    (run_dir / "engine.pid").write_text("0\n")
+    (run_dir / "engine.pid").unlink()          # a dead engine: no pid proving one lives (0 is "cannot tell", round 3)
     plant_pgids(run_dir, GOOD_PGID)
     assert ScanManager(runs_root).stop(SITE, RUN_ID) is True
     assert RunState.load(run_dir).stages["discover"].reason == "engine gone, stopped by console"
@@ -1851,7 +1773,7 @@ BAD_BYTES = {"ff-fe-80": b"\xff\xfe\x80", "latin-1": b"caf\xe9", "surrogate": b"
 def _bytes_pgids_run(runs_root, bad: bytes):
     run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
                         stages={"discover": StageState(state="running", started=STARTED)})
-    (run_dir / "engine.pid").write_text("0\n")
+    (run_dir / "engine.pid").unlink()          # a dead engine: no pid proving one lives (0 is "cannot tell", round 3)
     (run_dir / "tool-pgids").write_bytes(bad + b"\n" + str(GOOD_PGID).encode() + b"\n")
     return run_dir
 
@@ -1944,7 +1866,7 @@ def _junk_sweep_bound(runs_root, os_spies, *, clock=time.thread_time) -> bool:
 def _many_junk_run(runs_root, lines):
     run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
                         stages={"discover": StageState(state="running", started=STARTED)})
-    (run_dir / "engine.pid").write_text("0\n")
+    (run_dir / "engine.pid").unlink()          # a dead engine: no pid proving one lives (0 is "cannot tell", round 3)
     (run_dir / "tool-pgids").write_text("".join(f"{line}\n" for line in [*lines, str(GOOD_PGID)]))
     return run_dir
 

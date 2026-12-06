@@ -159,6 +159,9 @@
 .sc-msg h2 { font-size: 1.625rem; line-height: 1.15; }
 .sc-bad h2 { color: var(--d3-crit); }
 .sc-bad .panel-b > p:first-of-type { color: var(--ink); }
+/* NEXT 468 r1: what the earlier scan's Stop answered (text only), above the next screen */
+.sc-said { margin: 0 0 var(--s2); font-weight: 600; }
+.sc-said.bad { color: var(--bad); }
 .sc-lines { padding: 10px; border: 1px solid var(--d3-carbon-rule); border-radius: 10px; }
 .sc-line { font-size: var(--fs-sm); color: var(--steel); overflow-wrap: anywhere; line-height: 1.6; }
 .sc-log { margin: 0; padding: var(--s3); max-height: 320px; overflow: auto; background: var(--log-bg); color: var(--log-ink); border: 1px solid var(--log-border); border-radius: 10px; font: 400 var(--fs-xs)/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }

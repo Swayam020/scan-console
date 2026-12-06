@@ -28,7 +28,7 @@ SCRIPT_TOOLS = {"winreg-inv": "impacket-python"}
 # reader is the one tool a run only needs when the site and its approval ask for it.
 CREDENTIALED_TOOLS = ("winreg-inv",)
 # The tools a stage calls: since M5, every tool in BINARIES, plus the script tools. Only these are
-# a gap worth a dashboard warning (a test keeps this in step with the guard.call sites in stages/).
+# a gap worth a console warning (a test keeps this in step with the guard.call sites in stages/).
 # ping joins as optional, the way arp-scan is: the discover sweep stands without it, the
 # TTL family hint is simply not said.
 STAGE_TOOLS = ("nmap", "nuclei", "naabu", "arp-scan", "nxc", "httpx", "testssl", "ssh-audit",

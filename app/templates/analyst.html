@@ -1,14 +1,40 @@
 {% extends "base.html" %}
-{# The analyst's validated notes (M4b). Advisory: the findings page is the record. Every value here
-   came from a model reading scanned data, so it is autoescaped like everything else. #}
-{% from "base.html" import run_links %}
-{% macro cites(list) %}{% for c in list %} {% set href = link(c) %}{% if href %}<a class="cite" href="{{ href }}">[{{ c }}]</a>{% else %}<span class="cite">[{{ c }}]</span>{% endif %}{% endfor %}{% endmacro %}
+{# The run's analyst (M4b; Start moved here from the old run page, NEXT 458a; loopback only, until 458c puts it in /ui).
+   Advisory: the run's findings are the record. Every value here came from a model reading scanned data, so it is
+   autoescaped like everything else; a citation is a plain tag (the old findings and device pages are gone). #}
+{% from "base.html" import token_field %}
+{% macro cites(list) %}{% for c in list %} <span class="cite">[{{ c }}]</span>{% endfor %}{% endmacro %}
 {% block title %}Analyst · {{ run_id }} · {{ site }} · SecureWatch Scan{% endblock %}
 {% block content %}
 <div class="page-head">
-  <p class="crumbs"><a href="/runs">Runs</a> · <a href="/runs/{{ site }}/{{ run_id }}">{{ run_id }}</a> · analyst</p>
+  <p class="crumbs"><a href="/ui?site={{ site|urlencode }}&amp;run={{ run_id|urlencode }}#/reports">Console</a> · {{ run_id }} · analyst</p>
   <h1>Analyst notes</h1>
 </div>
+<section class="panel" id="analyst-panel">
+  {% if analyst.error %}
+  {# The site would not load, so whether it names an analyst is unknown, not "no" (audit 17): no request to POST. #}
+  <p class="notice notice-warn" id="analyst-site-error">Analyst: {{ analyst.error }}.</p>
+  {% elif not analyst.configured %}
+  <p class="notice" id="analyst-none">No analyst is configured for this site{% if a %}; these notes are from an earlier one{% endif %}.</p>
+  {% else %}
+  {% if analyst.status and analyst.status.startswith("failed") %}
+  <p class="notice notice-bad" id="analyst-error">Analyst {{ analyst.status }}</p>
+  {% elif analyst.status == "running" %}
+  <p class="notice notice-warn" id="analyst-running"
+     data-analyst-status-url="/runs/{{ site }}/{{ run_id }}/analyst/status">The analyst is reading this
+    run — usually two to six minutes. This page updates itself when it is done.</p>
+  {% endif %}
+  {% if run_running %}
+  <p class="notice" id="analyst-wait">The scan is still running: the analyst can read it once it has finished.</p>
+  {% elif analyst.status != "running" %}
+  <form method="post" action="/runs/{{ site }}/{{ run_id }}/analyst" class="actions">
+    {{ token_field() }}
+    <button type="submit" class="button">{% if analyst.notes %}Ask again{% else %}Ask the analyst{% endif %}</button>
+  </form>
+  {% endif %}
+  {% endif %}
+</section>
+{% if a %}
 {# One footnote line; the model and the time stay in analyst.json (the audit trail), and what
    validation dropped is only behind the collapsed details at the foot of the page. #}
 <p class="help" id="advisory">Automated analysis, checked against this scan's data; the run's findings are the record.</p>
@@ -25,4 +51,5 @@
 {% for r in a.rule_proposals %}<li><code>{{ r.rule.id }}</code> ({{ r.rule.severity }}): {{ r.rule.title }} — would match {{ r.matches | join(", ") }}. {{ r.why }}{{ cites(r.cites) }}<br><code>when: {{ r.rule.when | tojson }}</code></li>{% endfor %}</ul></section>{% endif %}
 {% if a.dropped %}<details class="panel"><summary>Dropped by validation ({{ a.dropped | length }})</summary><ul>
 {% for d in a.dropped %}<li>{{ d.section }}: {{ d.reason }}</li>{% endfor %}</ul></details>{% endif %}
+{% endif %}
 {% endblock %}

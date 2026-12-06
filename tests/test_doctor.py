@@ -27,7 +27,7 @@ probes are pinned by as firmly as their answers: a call that injects neither ask
 analyst endpoint anything and names neither afterwards, and a call that injects no `exceptions`
 says nothing about a site's exceptions file. The four checks of Task 7 are of the site folder
 rather than of the host: the descriptor, the approvals, the scope files and a loaded exceptions
-file's problems. The approvals are read as the scope page reads them (`app/web_scope.py:74-92`) —
+file's problems. The approvals are read as the scan form reads them (`app/web_scans.py:96-127`) —
 the loader, then `check`, at this instant, with the approval's own first range and first profile
 standing in for the run — and the descriptor from this site's own `env.json`
 (`scanengine/environment.py:404-414`), which a caller may equally hand in the one it has read.
@@ -877,8 +877,8 @@ def test_an_unconfirmed_kind_names_the_confirm_step_for_that_kind(tmp_path):
 
 def test_an_approval_edited_after_it_was_signed_is_a_failing_check_not_a_traceback(tmp_path):
     """`load_engagement` **raises** for a file whose checksum no longer matches
-    (`scanengine/engagement.py:186-193`), and the scope page turns that into a row saying invalid
-    with the reason (`app/web_scope.py:84-87`); the doctor owes the reader the same. The loader's
+    (`scanengine/engagement.py:186-193`), and the scan form turns that into a row saying invalid
+    with the reason (`app/web_scans.py:107-112`); the doctor owes the reader the same. The loader's
     sentence, unchanged, and blocking — an approval nobody can trust is the very problem `cmd_run`
     refuses on (`scanengine/cli.py:148-165`)."""
     lab = make_site(tmp_path / "sites", "edited")
@@ -898,7 +898,7 @@ def test_an_approval_edited_after_it_was_signed_is_a_failing_check_not_a_traceba
 def test_an_approval_of_names_and_no_range_is_read_not_crashed_on(tmp_path):
     """An approval may name hostnames and no range at all (`scanengine/engagement.py`: hosts-only).
     It has no first range to stand in for a run, so it is judged without the range test, the way
-    the scope page judges it (`app/web_scope.py`), and its line names what it approves."""
+    the scan form judges it (`app/web_scans.py`), and its line names what it approves."""
     lab = make_site(tmp_path / "sites", "names", with_engagement=False)
     (lab.dir / "scope.hosts").write_text("*.example.com\n", encoding="utf-8")
     lab = load_site("names", root=tmp_path / "sites")

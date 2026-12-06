@@ -628,19 +628,15 @@ def test_minor2_run_notice_names_the_left_out_stages():
     assert views.run_notice({**st, "state": "done"})["partial_left_out"] == []
 
 
-@pytest.mark.parametrize("page", ["hosts.html", "host.html", "findings.html", "unclassified.html"])
+# NEXT 458a (3 Dec): the old hosts, host, findings and run pages were deleted, so the unknowns page is the kept
+# artefact page that carries the left-out notice (the run page's own notice went with it; the feed's is pinned by
+# feedview's tests and /ui reads the feed).
+@pytest.mark.parametrize("page", ["unclassified.html"])
 def test_minor2_the_artefact_pages_show_a_left_out_notice(page):
     from app import views
     tpl = (Path(views.__file__).parent / "templates" / page).read_text()
     assert "{% if run_finished and partial_left_out %}" in tpl
     assert "{{ partial_left_out|join(\", \") }} left out" in tpl
-
-
-def test_minor2_the_run_page_shows_a_left_out_notice():
-    from app import web_runs
-    tpl = (Path(web_runs.__file__).parent / "templates" / "run.html").read_text()
-    assert "{% if state == \"partial\" and left_out %}" in tpl and "{{ left_out|join(\", \") }} left out" in tpl
-    assert '"left_out": left_out_labels(status.get("stages"))' in Path(web_runs.__file__).read_text()
 
 
 # MINOR 3: M13 and M19 (mutations that survived).
@@ -850,20 +846,23 @@ def test_r3_pF_recorded_set_not_applied_is_refused(tmp_path, monkeypatch):
 
 
 
-from test_web_hosts import DEVICES, FINDINGS, HOSTS_URL, RUN_ID, SITE, build, plant   # noqa: E402
+from test_web_unclassified import RUN_ID, SITE, UNKNOWN_CAM, build, plant   # noqa: E402
 
 R3_LEFT = {"discover": StageState(state="done"), "ports": StageState(state="done"),
         "versions": StageState(state="skipped", reason="time budget: about 50 min needed, 10 min left of 1 h"),
         "web": StageState(state="skipped", reason="authorised time ends first: about 9 min needed, 2 min left"),
         "analyse": StageState(state="done", counts={"devices": 3, "findings": 3, "rule_errors": 0})}
-R3_URLS = [HOSTS_URL, f"{HOSTS_URL}/192.0.2.10", f"/runs/{SITE}/{RUN_ID}/findings", f"/runs/{SITE}/{RUN_ID}/unclassified",
-        f"/runs/{SITE}/{RUN_ID}"]
+# the old hosts, host, findings and run pages went with NEXT 458a: the unknowns page is the old page left that says it
+R3_URLS = [f"/runs/{SITE}/{RUN_ID}/unclassified"]
 R3_WANT = "versions (time budget), web (authorised time ends first) left out"
 
 
 def _r3_bodies(tmp_path, state, stages):
-    runs_root, made = build(tmp_path)
-    plant(runs_root, RUN_ID, devices=DEVICES, findings=FINDINGS, state=state, stages=stages)
+    runs_root, _sites, made = build(tmp_path)
+    run_dir = plant(runs_root, RUN_ID, devices=[UNKNOWN_CAM])
+    st = RunState.load(run_dir)
+    st.state, st.stages = state, dict(stages)
+    st.save(run_dir)
     out = {}
     for u in R3_URLS:
         r = made.get(u)
@@ -876,7 +875,7 @@ def test_r3_pH_partial_run_every_page_names_left_out_and_never_failed(tmp_path):
         assert code == 200, u
         assert R3_WANT in body, u
         assert "versions failed" not in body and "time budget failed" not in body, u
-        assert "50 min needed" not in body or u.endswith(RUN_ID), u     # figures only on the run page's stage list
+        assert "50 min needed" not in body, u                           # names only, never the figures
 
 
 @pytest.mark.parametrize("word", ["done", "stopped", "interrupted", "imported", "running"])

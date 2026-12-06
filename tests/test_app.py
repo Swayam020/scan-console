@@ -63,47 +63,21 @@ def build_client(tmp_path, monkeypatch):
     return app, TestClient(app, base_url="http://127.0.0.1:8765")
 
 
-def test_a_missing_winreg_reader_never_warns_on_the_dashboard(monkeypatch):
-    """nit 8 (the plan's Task 6 test): a site with no cred: block can never use the reader, so the
-    dashboard's one warning line leaves the credentialed tools out. Dropping
-    `and name not in tools.CREDENTIALED_TOOLS` from app.main.missing_tools must fail this."""
-    from app import main
-    from scanengine import tools
-    infos = {name: tools.ToolInfo(name, f"/usr/bin/{name}", False) for name in tools.STAGE_TOOLS}
-    infos["winreg-inv"] = tools.ToolInfo("winreg-inv", None, False)
-    monkeypatch.setattr(main.tools, "inventory", lambda *a, **k: dict(infos))
-    assert main.missing_tools() == []                    # the reader alone is no warning
-    infos["nmap"] = tools.ToolInfo("nmap", None, False)
-    assert main.missing_tools() == ["nmap"]              # an ordinary tool still is
-
-
-def test_dashboard_get_root_is_html_with_empty_state(tmp_path, monkeypatch):
+def test_root_redirects_to_the_console_and_the_console_is_html(tmp_path, monkeypatch):
+    # NEXT 458a: /classic (the old dashboard and its run list) is gone; / is the way in, /ui the console
     _app, client = build_client(tmp_path, monkeypatch)
-    resp = client.get("/classic")
-    assert resp.status_code == 200
-    assert "text/html" in resp.headers["content-type"]
-    assert "SecureWatch Scan" in resp.text            # base shell title (the visible name, Swayam 29 Nov)
-    assert "New scan" in resp.text                # the empty state still offers a scan
-    assert RUN_ID not in resp.text                # nothing was planted
-
-
-def test_dashboard_lists_a_planted_run(tmp_path, monkeypatch):
-    _app, client = build_client(tmp_path, monkeypatch)
-    plant_run(tmp_path / "runs", counts={"devices": 3, "findings": 2, "addresses": 3,
-                                         "rule_errors": 0})
-    resp = client.get("/classic")
-    assert resp.status_code == 200
-    assert RUN_ID in resp.text                    # the run's id (links to it)
-    assert RANGE in resp.text                     # the range it scanned
-    assert "quick" in resp.text                    # its profile
-    assert "done" in resp.text                    # it is shown as finished
+    resp = client.get("/", follow_redirects=False)
+    assert resp.status_code in (302, 303, 307) and resp.headers["location"].startswith("/ui")
+    ui = client.get("/ui")
+    assert ui.status_code == 200 and "text/html" in ui.headers["content-type"]
+    assert client.get("/classic").status_code == 404
 
 
 def test_the_page_carries_its_own_icon_as_an_inline_svg(tmp_path, monkeypatch):
     """No file to fetch and no 404 to explain: every page names its own mark, as a percent-encoded
     SVG so the attribute cannot be broken out of and the tab shows something."""
     _app, client = build_client(tmp_path, monkeypatch)
-    link = re.search(r'<link rel="icon" href="([^"]*)">', client.get("/classic").text)
+    link = re.search(r'<link rel="icon" href="([^"]*)">', client.get("/scans/new").text)
     assert link, "no favicon link on the page"
     href = link.group(1)
     assert href.startswith("data:image/svg+xml,")
@@ -123,14 +97,14 @@ def test_favicon_ico_is_answered_with_nothing_to_serve(tmp_path, monkeypatch):
 
 def test_wrong_host_is_rejected_with_bad_host(tmp_path, monkeypatch):
     _app, client = build_client(tmp_path, monkeypatch)
-    resp = client.get("/classic", headers={"host": "evil.example:8765"})
+    resp = client.get("/ui", headers={"host": "evil.example:8765"})
     assert resp.status_code == 400
     assert resp.text == "bad host"
 
 
 def test_localhost_host_is_allowed(tmp_path, monkeypatch):
     _app, client = build_client(tmp_path, monkeypatch)
-    resp = client.get("/classic", headers={"host": "localhost:8765"})
+    resp = client.get("/ui", headers={"host": "localhost:8765"})
     assert resp.status_code == 200
 
 
@@ -163,17 +137,3 @@ def test_server_refuses_a_non_loopback_host_without_starting_uvicorn(monkeypatch
     with pytest.raises(SystemExit) as exc:
         server.main(["--host", "0.0.0.0"])
     assert exc.value.code == 2
-
-
-def test_the_scope_page_shows_scope_hosts_only_when_it_exists(tmp_path, monkeypatch):
-    """The 4th scope file is optional, so its read-only block is too: no file, no block; the
-    file's own text when the site has one."""
-    _app, client = build_client(tmp_path, monkeypatch)
-    resp = client.get(f"/sites/{SITE}/scope")
-    assert resp.status_code == 200
-    assert "scope.hosts" not in resp.text           # the fixture site has three files only
-    (tmp_path / "sites" / SITE / "scope.hosts").write_text("app.example.com\n", encoding="utf-8")
-    resp = client.get(f"/sites/{SITE}/scope")
-    assert resp.status_code == 200
-    assert "scope.hosts" in resp.text               # the block names the file...
-    assert "app.example.com" in resp.text           # ...and shows its text

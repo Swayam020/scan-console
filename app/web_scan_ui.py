@@ -15,7 +15,13 @@ The route never retries or resends (QSPN-DRAFT-2): one POST is at most one launc
 `ScanManager.stop_own`, which stops this console's own live run of that id and nothing else: 202
 `{stopped, status}` once the run is confirmed stopped (or done), else a 409 that names why; any other
 click field with it is a 400, and an exception from the stop is a 409 `not_stopped` (fail closed).
-One POST is at most one stop; the route never sends a signal of its own.
+When `stop_own` finds the engine already dead (a `stale` answer, NEXT 468), the route hands the same
+run id to `ScanManager.stop_stale_run`, the tested dead-engine cleanup: 202 `{stopped, status:
+"cleaned"|"nothing", cleanup}` only when its report says the run's tool record was read, named no junk
+line and left no recorded group alive (allow-only, `_cleanup_answer`); a record that could not be read
+(or a junk line) is a 409 `unchecked`, nothing killed and the start refusal kept (r1 m2); a group the kill
+could not stop is a 409 `not_stopped` carrying the cleanup's counts; a stale answer with nothing to clean
+keeps the plain 409 it always had. One POST is at most one stop; the route never sends a signal of its own.
 
 `action=cancel` (Scan #34, SAFETY) takes only `answer`, the id of the proposal the page showed, and
 hands it to `ScanManager.cancel_answer`, which drops that held `ask` or `choose` and nothing else: 200
@@ -23,8 +29,10 @@ hands it to `ScanManager.cancel_answer`, which drops that held `ask` or `choose`
 It launches, stops and signals nothing.
 
 `GET /api/scan/state` is the page's one poll: the phase (`quickstart_phase`), the held answer as the
-engine wrote it with its id while it is the phase's, the log tail of a call that left no answer, and
-the run (`manager.status`) once there is a run folder to read. Every answer these handlers make,
+engine wrote it with its id while it is the phase's, the log tail of a call that left no answer, the
+run (`manager.status`) once there is a run folder to read, and `stop_ready`: the `{site, run_id}` of
+a dead engine's run whose recorded tool groups refused a start (`manager.stop_needed`, NEXT 468), so
+/ui offers that run's Stop — the same `action=stop` POST — while it can still clear them. Every answer these handlers make,
 their own errors included, is `Cache-Control: no-store` and strict JSON (a NaN anywhere becomes
 null; an answer the body cannot be encoded with is not shown). The framework's own refusals before a
 handler runs (a 405, a 422 for a malformed form, the host guard's 400/403) are not these handlers'
@@ -59,6 +67,12 @@ STOP_REFUSED = {
     "stopping": "this scan is already being stopped",
     "not_started": "the scan has not started yet: Stop appears once it has",
     "not_stopped": "the scan did not confirm it stopped: stop it by hand",
+    # NEXT 468 r1 (m2), round 2 nit 2: name what could not be checked, every case: the tool record, engine.pid, or the
+    # engine's identity (a live pid whose argv cannot be read, or a junk pid): nothing was killed, its refusal stays
+    "unchecked": ("that scan's tool record, engine.pid, or the engine's identity cannot be checked, so nothing was stopped: "
+                  "check by hand that none of its tools is still running"),
+    # round 2 nit 3: another stop of this console is out, not this scan's: never "this scan is already being stopped"
+    "stop_out": "another stop is still finishing: press Stop again in a moment",
 }
 STOPPED = ("stopped", "done")
 UNFINISHED = ("queued", "running")          # a stage in either is not one of the finished steps
@@ -117,6 +131,27 @@ def scan(request: Request, token: str = Form(default=""), action: str = Form(def
     return _answer(202, {"run_id": run_id})
 
 
+def _count(report: dict, key: str) -> int | None:
+    """report[key] when it is a plain int of 0 or more (never a bool), else None."""
+    value = report.get(key)
+    return value if type(value) is int and value >= 0 else None
+
+
+def _cleanup_answer(run: str, report) -> Response:
+    """NEXT 468 r1 (m2): the answer to `stop_stale_run`'s report, allow-only. 202 `cleaned` / `nothing` only for a report
+    that says, in its own words, that the tool record was read (`unchecked` False), named no junk line (`junk` 0) and left no
+    group (`left` 0). A record that could not be read, or a junk line, is 409 `unchecked`; a group left is 409 `not_stopped`;
+    a report of any other shape is `not_stopped` too (fail closed). The fixed words, never a path."""
+    if not isinstance(report, dict):
+        return _answer(409, {"error": "not_stopped", "detail": STOP_REFUSED["not_stopped"]})
+    counts = {key: _count(report, key) for key in ("cleared", "already_gone", "left", "junk")}
+    if report.get("unchecked") is not False or counts["junk"] != 0:
+        return _answer(409, {"error": "unchecked", "detail": STOP_REFUSED["unchecked"], "cleanup": report})
+    if None in counts.values() or counts["left"] != 0:   # a group the kill could not stop never reads as stopped
+        return _answer(409, {"error": "not_stopped", "detail": STOP_REFUSED["not_stopped"], "cleanup": report})
+    return _answer(202, {"stopped": run, "status": "cleaned" if counts["cleared"] else "nothing", "cleanup": report})
+
+
 def _cancel(c: Console, answer: str, **others: str) -> Response:
     """The Cancel on a proposal (#34): `answer` handed to `cancel_answer` verbatim. Any other click
     field is a 400 and nothing is called; a stale one is the 409 every stale click gets."""
@@ -129,10 +164,17 @@ def _cancel(c: Console, answer: str, **others: str) -> Response:
     return _answer(200, {"cancelled": answer})
 
 
-def _stop(c: Console, run: str, **others: str) -> Response:
+def _stop(c: Console, run: str, *, site: str = "", **others: str) -> Response:
     """The stop click: `run` handed to `stop_own` verbatim (an empty one is stale without a call).
-    Any other click field is a 400 and nothing is called. Whatever `stop_own` raises is logged by its
-    class and answered `not_stopped`: a stop that cannot say it stopped never reads as stopped."""
+    Any other click field is a 400 and nothing is called; `site` is the one a refused start's
+    offered Stop carries (r1 n6), and the cleanup requires it to match the offer (round 2 nit 5: no
+    site, no cleanup, never a guessed folder). Whatever `stop_own`
+    raises is logged by its class and answered `not_stopped`: a stop that cannot say it stopped never
+    reads as stopped. On its `stale` answer alone (NEXT 468), `stop_stale_run` cleans a dead engine's
+    run and the answer says what it cleared; a cleanup that raises is answered `not_stopped` by class,
+    never as cleaned. While any stop of this console is already out (`stop_out()` with no names, r1
+    n2: a cleanup from another tab), a second Stop answers `stopping` (round 2 nit 3: its own words,
+    another stop is still finishing), not `stale`, and runs none."""
     if any(others.values()):
         return _answer(400, {"error": "fields", "detail": STOP_FIELDS_SENT})
     if not run:
@@ -146,6 +188,20 @@ def _stop(c: Console, run: str, **others: str) -> Response:
         result = "not_stopped"
     if result in STOPPED:
         return _answer(202, {"stopped": run, "status": result})
+    if result == "stop_out":                # round 2 nit 3: another stop is out; the /ui's known code, its own words
+        return _answer(409, {"error": "stopping", "detail": STOP_REFUSED["stop_out"]})
+    if result == "stale":                   # NEXT 468: the engine is already dead; clear what it left
+        if c.manager.stop_out():            # r1 n2: another tab's cleanup is out: it, not this click, clears the run
+            return _answer(409, {"error": "stopping", "detail": STOP_REFUSED["stop_out"]})
+        try:
+            report = c.manager.stop_stale_run(run, site=site or None)
+        except Exception as exc:            # noqa: BLE001 — fail closed, the text never shown; broad: fail closed: the cleanup's own text is never shown
+            LOG.error("dead-engine cleanup of run %r failed (%s)", run, type(exc).__name__, exc_info=True)
+            return _answer(409, {"error": "not_stopped", "detail": STOP_REFUSED["not_stopped"]})
+        if report is not None:
+            return _cleanup_answer(run, report)
+        if c.manager.stop_out():            # r1 n2: a cleanup that started meanwhile is out: not today's stale answer
+            return _answer(409, {"error": "stopping", "detail": STOP_REFUSED["stop_out"]})
     return _answer(409, {"error": result if result in STOP_REFUSED else "not_stopped",
                          "detail": STOP_REFUSED.get(result, STOP_REFUSED["not_stopped"])})
 
@@ -217,7 +273,8 @@ def state(request: Request):
     for anything else None/False/False/False/None, except `stopping` True and the stop's `kind` on an
     idle or answered phase while this console's stop is still answering, T08b r3), and `stop_note`: the sentence while a failed
     stop's tool lives on or cannot be checked (O-1), else null; `stop_failed_run`: 'site/run id' of that failed stop's run, else
-    null (NEXT 201 edge)."""
+    null (NEXT 201 edge); `stop_ready`: `{site, run_id}` of a dead engine's run whose recorded tool groups refused a start
+    (NEXT 468, `manager.stop_needed`), else null — the page offers that run's Stop while it is set."""
     if request.url.query:
         raise HTTPException(status_code=400, detail=NO_QUERY, headers=NO_STORE)
     c = console(request)
@@ -240,7 +297,8 @@ def state(request: Request):
     body = {"phase": phase["phase"], "site": phase.get("site"), "run_id": phase.get("run_id"),
             "here": phase.get("here") is True, "answer": obj, "answer_id": answer_id,
             "log_tail": log_tail, "run": _run(c, phase.get("site"), phase.get("run_id")),
-            **stop_fields(phase), "stop_note": phase.get("stop_note"), "stop_failed_run": _failed_run(phase)}
+            **stop_fields(phase), "stop_note": phase.get("stop_note"), "stop_failed_run": _failed_run(phase),
+            "stop_ready": c.manager.stop_needed()}
     # the bytes really sent: _strict checks the answer at its own depth, with ASCII escapes, so a lone
     # surrogate (an engine's os.fsdecode'd path, json.dumps'd; a run.json's own string) or an answer
     # one level inside the nesting limit passes it and still fails here. Rather than a 500 with no
