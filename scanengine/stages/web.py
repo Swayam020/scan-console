@@ -561,9 +561,10 @@ def _url_ip(url: str) -> str:
 
 
 def _quiet_url(url: str, quiet) -> bool:
-    """NEXT 624b: is this -u URL's address quiet? An unreadable set (None) counts as quiet (fail closed)."""
+    """NEXT 624b: is this -u URL's address quiet? An unreadable set (None) counts as quiet (fail closed), even for a
+    URL with no readable socket: review r1 nit 7."""
     ip = _url_ip(url)
-    return bool(ip) and (quiet is None or ip in quiet)
+    return quiet is None or (bool(ip) and ip in quiet)
 
 
 def _sort_key(host: str) -> tuple[int, ...]:
@@ -686,9 +687,15 @@ def run(ctx: StageContext) -> StageResult:
             except subprocess.TimeoutExpired:
                 return StageResult("failed", reason=timeout_reason(HTTPX_TIMEOUT), counts=counts)
             if rc != 0:
-                return StageResult("failed", reason=f"httpx exited {rc}")
+                return StageResult("failed", reason=f"httpx exited {rc}", counts=counts)
         for nm in names_order:      # one call per name: the guard lets a call name one host
-            probes = name_groups[nm]
+            # NEXT 624b (§4.5, review r1 must-fix 4): re-read before each name call too: the stage's first read
+            # was before the plain httpx call, so a mark that lands after it must never reach this one. An empty
+            # group makes no call (n4); its rows are recorded (r1 nit 12: before this call's own returns).
+            probes, rows = without_quiet(ctx.guard, name_groups[nm], ip_of=lambda p: p.ip)
+            note_not_checked(counts, rows)
+            if not probes:
+                continue
             args = [a for p in probes for a in ("-u", p.ip_url)]
             args += ["-H", f"Host: {nm}", "-sni", nm, *HTTPX_FLAGS, "-o", f"httpx-{nm}.json"]
             try:
@@ -696,7 +703,7 @@ def run(ctx: StageContext) -> StageResult:
             except subprocess.TimeoutExpired:
                 return StageResult("failed", reason=timeout_reason(HTTPX_TIMEOUT), counts=counts)
             if rc != 0:
-                return StageResult("failed", reason=f"httpx exited {rc}")
+                return StageResult("failed", reason=f"httpx exited {rc}", counts=counts)
             name_files.append((nm, ctx.run_dir / f"httpx-{nm}.json", probes))
         unparsed = (_merge_httpx(ctx.run_dir, name_files) if name_files
                     else jsonl(ctx.run_dir / "httpx.json")[1])
@@ -999,7 +1006,11 @@ def run(ctx: StageContext) -> StageResult:
         earlier call gave up on (each struck service noted on its row)."""
         quiet = quiet_snapshot(ctx.guard)
         base = [u for u in job.ask if not _quiet_url(u, quiet)]
-        rows = [{"item": _url_ip(u), "why": QUIET} for u in job.ask if _quiet_url(u, quiet)]
+        rows = []
+        for u in job.ask:
+            ip = _url_ip(u)
+            if ip and _quiet_url(u, quiet):     # r1 nit 7: a row always names an address
+                rows.append({"item": ip, "why": QUIET})
         if rows:
             with lock:
                 note_not_checked(counts, rows)

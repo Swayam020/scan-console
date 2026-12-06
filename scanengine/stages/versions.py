@@ -160,10 +160,7 @@ def _run_per_host(ctx: StageContext, targets: dict[str, list[int]], slots: int,
             for f in futures:
                 f.cancel()
     if stop is not None:                     # the pool has shut down: every call returned, raised or never started
-        quiet_rows += [{"item": ip, "why": QUIET} for ip in _quiet_skips(order, futures)]
-        stop = _stopped_with_finished(ctx, out, order, futures, stop)
-        note_not_checked(stop.counts, quiet_rows)
-        raise stop
+        raise _stopped_with_finished(ctx, out, order, futures, stop, quiet_rows)
     quiet_rows += [{"item": ip, "why": QUIET} for ip, r in zip(order, reasons, strict=True)
                    if r is QUIET_SKIP]
     failed = [{"ip": ip, "reason": r} for ip, r in zip(order, reasons, strict=True)
@@ -194,7 +191,8 @@ NOT_RECORDED = "its read finished, but the results could not be recorded after t
 NOT_SORTED = "stopped; whether its read finished could not be told"
 
 
-def _stopped_with_finished(ctx: StageContext, out: Path, order: list[str], futures, stop: Stopped) -> Stopped:
+def _stopped_with_finished(ctx: StageContext, out: Path, order: list[str], futures, stop: Stopped,
+                           quiet_rows: list[dict] | None = None) -> Stopped:
     """NEXT 255 [SAFETY: the Stop path]: what a Stop during the per-host calls leaves, judged once the pool is shut down.
     A host is finished only when its future is done, not cancelled, raised nothing and returned None (`one`'s success: rc 0
     and its XML clean). Every other host's XML is deleted first: a call the Stop killed may have left half a file, or a whole
@@ -202,9 +200,14 @@ def _stopped_with_finished(ctx: StageContext, out: Path, order: list[str], futur
     finished hosts only, or not written when none finished (as before). The Stop is returned to be raised, never swallowed,
     with the stage's counts on it; the stage stays "stopped" (pipeline._attempt) and the run is stopped by the guard's flag.
     Review ac9e0d6a S5: nothing in here may replace the Stop. Any failure at all (a file that will not delete, a derive or its
-    clean-up that raises) leaves every host not finished, with the reason in the counts, and the same Stop goes up."""
+    clean-up that raises) leaves every host not finished, with the reason in the counts, and the same Stop goes up.
+    Review 9132548d r1 nit 9: the quiet rows and their `not_checked` merge are written inside this same try, so a failure
+    in either can never replace the Stop."""
     try:
         stop.counts = _keep_finished(ctx, out, order, futures)
+        if quiet_rows is not None:
+            quiet_rows += [{"item": ip, "why": QUIET} for ip in _quiet_skips(order, futures)]
+            note_not_checked(stop.counts, quiet_rows)
     except Exception as exc:                          # noqa: BLE001  (any failure: the Stop must go up); broad: any failure: the Stop must go up
         stop.counts = {"probed": 0, "finished": [], "failed_hosts": 0, "failed": [],
                        "not_finished": [{"ip": ip, "reason": NOT_SORTED} for ip in order],
@@ -255,8 +258,11 @@ def _keep_finished(ctx: StageContext, out: Path, order: list[str], futures) -> d
             finished = []
             counts["derive_failed"] = f"versions.json not written: {type(exc).__name__}"
     not_finished.sort(key=lambda h: ip_key(h["ip"]))
-    return {"probed": len(finished), "finished": finished, "not_finished": not_finished,
-            "failed_hosts": len(failed), "failed": failed, "quiet_skipped": len(quiet_skipped), **counts}
+    out = {"probed": len(finished), "finished": finished, "not_finished": not_finished,
+           "failed_hosts": len(failed), "failed": failed, **counts}
+    if quiet_skipped:        # review r1 nit 8: no key under `off`, so main's Stop counts stay byte-equal
+        out["quiet_skipped"] = len(quiet_skipped)
+    return out
 
 
 def derive(run_dir: Path) -> StageResult:

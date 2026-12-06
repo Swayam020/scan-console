@@ -535,6 +535,20 @@ def _quiet_now(ctx: StageContext, ip: str) -> bool:
     return quiet is None or ip in quiet
 
 
+def _quiet_round(ctx: StageContext, rnd, quiet_rows: list | None = None) -> list:
+    """§4.5, one mass round: take ONE snapshot for the round and use set membership (review r1 must-fix 5). A
+    per-target `_quiet_now` copies the whole set every time, and `t not in kept` scans the kept list, so a
+    /16-sized set made the round quadratic (probe C: 22 s at 4,096 targets and 65,536 quiet). An unreadable set
+    leaves every target out (fail closed); each left-out target is recorded."""
+    quiet = quiet_snapshot(ctx.guard)
+    kept, dropped = [], []
+    for t in rnd:
+        (dropped if quiet is None or t[0] in quiet else kept).append(t)
+    if quiet_rows is not None:
+        quiet_rows += [{"item": t[0], "why": QUIET} for t in dropped]
+    return kept
+
+
 MASS_UNWRITABLE = ("run path cannot be written as a testssl targets line (a space, '+', non-ASCII "
                    "or another character outside [A-Za-z0-9._:/-]); ran one testssl per target")
 
@@ -700,11 +714,7 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=(),
     judged: list[tuple[tuple, bool]] = []     # (target, its batch ran out of the guard's budget)
     mass_rounds = 0
     for k, rnd in enumerate(rounds, 1):
-        # NEXT 624b: re-read before each round's call; a mark that landed after the stage's read is recorded.
-        kept = [t for t in rnd if not _quiet_now(ctx, t[0])]
-        if quiet_rows is not None:
-            quiet_rows += [{"item": t[0], "why": QUIET} for t in rnd if t not in kept]
-        rnd = kept
+        rnd = _quiet_round(ctx, rnd, quiet_rows)
         if len(rnd) < 2:                      # a lone target: the sequential path, a testssl to itself
             n_checked, n_failed, n_skipped = _sequential(ctx, rnd, issues, errors, skip_reasons,
                                                          quiet_rows)

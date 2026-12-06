@@ -2608,20 +2608,26 @@ def test_624b_quiet_is_a_grow_only_audited_set(ctx, tmp_path):
     g = rate_guard_all(ctx, tmp_path)
     assert g.quiet_set() == frozenset()                       # nothing marked yet
     g.vet("httpx", ["-u", "http://192.0.2.5:80", "-json"])   # the run names it
+    g.vet("httpx", ["-u", "http://192.0.2.7:80", "-json"])   # and a second address (r1 must-fix 2)
     assert g.quiet("192.0.2.5", "no_answer") is True          # newly added
-    assert g.quiet_set() == frozenset({"192.0.2.5"})
-    snap = g.quiet_set()
-    assert type(snap) is frozenset                            # a snapshot, not the live set
+    first = g.quiet_set()
+    assert first == frozenset({"192.0.2.5"})
+    assert type(first) is frozenset                           # a snapshot, not the live set
+    assert g.quiet("192.0.2.7", "slow") is True               # a second address: the set only grows
+    second = g.quiet_set()
+    assert second == frozenset({"192.0.2.5", "192.0.2.7"})
+    assert first < second                                     # every snapshot is a superset of the last
     assert g.quiet("192.0.2.5", "slow") is False              # already quiet: still audited, still one address
-    assert g.quiet_set() == frozenset({"192.0.2.5"})
+    third = g.quiet_set()
+    assert third == second and second <= third
     lines = self_fix_lines(tmp_path)
-    assert [x["action"] for x in lines] == ["quiet", "quiet"]
+    assert [x["action"] for x in lines] == ["quiet", "quiet", "quiet"]
     assert {k: lines[0][k] for k in ("result", "tool", "action", "signal", "ip")} == {
         "result": "SELF-FIX", "tool": "selffix", "action": "quiet",
         "signal": "no_answer", "ip": "192.0.2.5"}
-    assert lines[1]["signal"] == "slow"
+    assert lines[1]["signal"] == "slow" and lines[1]["ip"] == "192.0.2.7"
     with pytest.raises(AttributeError):
-        snap.add("192.0.2.6")                                 # the snapshot cannot change the guard
+        third.add("192.0.2.6")                                # the snapshot cannot change the guard
 
 
 def test_624b_quiet_survives_widen_scope(ctx, tmp_path):
@@ -2640,11 +2646,16 @@ def test_624b_quiet_survives_widen_scope(ctx, tmp_path):
     ("198.51.100.5", "no_answer"),        # an address this scope does not allow
     ("192.0.2.5", "clean"),               # not a network signal
     ("192.0.2.5", "quiet_refused"),
+    ("192.0.2.5", "lossy"),               # §4.5: neither alone ever quiets a device (r1 nit 10)
+    ("192.0.2.5", "limited"),             # (the classifier owns the rule; the door refuses the word)
     (["192.0.2.5"], "no_answer"),         # not even an address
     (AlwaysEqual("192.0.2.5"), "no_answer"),   # a str subclass whose __eq__ always says yes
+    ("192.0.2.5", AlwaysEqual("no_answer")),   # a str-subclass signal
 ])
 def test_624b_quiet_refuses_bad_inputs_and_audits_each_refusal(ctx, tmp_path, ip, signal):
     g = rate_guard_all(ctx, tmp_path)
+    # r1 nit 11: name the address first, so only the check under test can refuse
+    g.vet("httpx", ["-u", "http://192.0.2.5:80", "-json"])
     with pytest.raises(Refused):
         g.quiet(ip, signal)
     assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"

@@ -299,6 +299,10 @@ WALL_REFUSAL = "final-check wall: the call could not start before the wall"
 # IPv4s, so no scanned host's text can reach a SELF-FIX line.
 SELF_FIX = "selffix"                       # the doors' and the stage fixes' name on their audit lines
 NETWORK_SIGNALS = ("no_answer", "lossy", "slow", "limited")   # §4.1's only signals a slow-down acts on
+# §4.5: only these two ever quiet a device. A `lossy` or `limited` alone never does; the classifier (624c2) owns the
+# rule (no_answer twice, or no_answer plus slow), and the door refuses any other word so a later caller cannot add
+# `lossy`/`limited` by accident (review r1 nit 10).
+QUIET_SIGNALS = ("no_answer", "slow")
 CUT_FAMILIES = ("web", "port")
 FAMILY_KEYS = {"web": ("web_rps", "web_device_rps"), "port": ("port_rate", "port_device_rate")}
 SELF_FIX_ACTIONS = ("slowed", "host_slowed", "quiet", "cleaned", "chunked", "re_called", "serialised",
@@ -2627,7 +2631,7 @@ class Guard:
         (still audited). Refused (audited) for a signal the doors do not act on, or an address that is not a
         canonical IPv4 this run's scope allows and a vetted call named. The five quiet gates of §5 read this set
         (624c1); nothing in production calls this door yet (the classifier, 624c2, is its caller)."""
-        if type(signal) is not str or signal not in NETWORK_SIGNALS:
+        if type(signal) is not str or signal not in QUIET_SIGNALS:
             self._audit({"result": "REFUSED", "tool": SELF_FIX, "reason": DOOR_HOST_REFUSAL})
             raise Refused(DOOR_HOST_REFUSAL)
         if type(ip) is not str or parse_ipv4(ip) is None or str(parse_ipv4(ip)) != ip \
