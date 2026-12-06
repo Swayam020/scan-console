@@ -12,9 +12,12 @@ bytes are read by `read_aws_credentials`, the one reader, through creds.read_sec
 applies the file-kind rules to the descriptor the bytes came from; the file is never handed to
 botocore (spec §3 l.38-40).
 """
+import hashlib
+import json
 import os
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from scanengine.creds import CredError, key_name, read_secret_file
@@ -249,15 +252,23 @@ def read_aws_credentials(path: Path) -> AwsCredentials:
     key, a duplicate, a missing key or any other line is a refusal naming the field (a key from the
     fixed AWS setting list) or the line's number, never quoting file text."""
     where = "cloud_cred.aws.credentials_file"
+    problem = None
     try:
         data = read_secret_file(Path(path), where)
     except CredError as exc:
         # the kind check's own words name the field and the path, never a byte it read
-        raise CloudRefusal("credentials_file", f"{exc}") from None
+        problem = str(exc)
+    if problem is not None:
+        # raised outside the except: holding the string, not the exception, keeps __context__ empty (r2 minor 1).
+        raise CloudRefusal("credentials_file", problem)
+    text = None
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
-        raise CloudRefusal("credentials_shape", "credentials file must be UTF-8 text") from None
+        pass
+    if text is None:
+        # outside the except as well: a UnicodeDecodeError carries the whole file in `.object` (r2 minor 1).
+        raise CloudRefusal("credentials_shape", "credentials file must be UTF-8 text")
     profile = None
     values: dict[str, str] = {}
     for number, raw in enumerate(text.splitlines(), start=1):
@@ -283,7 +294,16 @@ def local_check(site, eng, now) -> CloudPass:
     """Spec §4 step 1, in order, each step failing closed: the approval is live (its window holds
     and the site's scope hash still matches), then scope (a non-empty allowed set, and a role_arn in
     partition `aws` whose account is allowed), THEN the credentials file. Scope refusals therefore
-    happen before the credentials file is read, and nothing here touches the network."""
+    happen before the credentials file is read, and nothing here touches the network. The pass record
+    carries no credential value; `_local_check` hands the credentials to `run_account_gate` so the
+    file is read once (r2 nit 6)."""
+    passed, _ = _local_check(site, eng, now)
+    return passed
+
+
+def _local_check(site, eng, now) -> tuple[CloudPass, AwsCredentials]:
+    """`local_check`'s body plus the credentials it read once, for `run_account_gate` (r2 nit 6): the second
+    reader would be a second chance for the file to change and a second parse of the secret."""
     from scanengine.site import SiteError, scope_sha256_with_deny
     if not eng.start <= now <= eng.end:
         raise CloudRefusal("approval_window", "the engagement window does not cover now")
@@ -310,5 +330,399 @@ def local_check(site, eng, now) -> CloudPass:
             raise CloudRefusal("role_partition", "role_arn must be an arn:aws:iam role ARN")
         if parsed.group("account") not in accounts:
             raise CloudRefusal("role_account", "role_arn names an account outside the allowed set")
-    read_aws_credentials(cred.credentials_file)
-    return CloudPass(accounts=accounts)
+    source = read_aws_credentials(cred.credentials_file)
+    return CloudPass(accounts=accounts), source
+
+
+# --- the account gate (spec §4): request, strict output, runner seam -----------------------------------------------
+#
+# The helper protocol is duplicated here on purpose: this module must not import botocore or boto3 (botocore is a
+# dev/test dependency of the gate tests only, pyproject.toml; the product modules stay botocore-free, spec §5
+# l.100-101), and the helper must not import scanengine (it runs with -I in Prowler's venv). The canonical hash
+# function is therefore written twice; the two forms are pinned equal by a test.
+
+HELPER_VERSION = 1
+HELPER_TIMEOUT_SECONDS = 60
+HELPER_MAX_OUTPUT_CHARS = 65536
+# The assumed session the helper must return (its ROLE_SESSION_NAME, pinned equal by a test): the assumed-role ARN's
+# session part is exactly this name, never any other (n2).
+ROLE_SESSION_NAME = "scan-cloud-gate"
+# The helper's AssumeRole duration (its SESSION_DURATION_SECONDS, pinned equal by a test): the gate accepts an expiry
+# only inside (now, now + this + the skew allowance] (m2).
+HELPER_SESSION_SECONDS = 3600
+SESSION_EXPIRY_SKEW_SECONDS = 300
+# The pinned canonical hash of the additions policy document (spec §4 l.79-82): None until the laptop's
+# line-by-line read of Prowler's additions policy (proposal step 0) lands under docs/ with its hash. A gate without
+# a pin fails closed before the helper starts; the check never trusts an unpinned additions document.
+ADDITIONS_POLICY_SHA256: str | None = None
+# The fixed write-action list for the SimulatePrincipalPolicy second proof (spec §4 l.67-70). The spec names no
+# literal list: this is the builder's pin (pen Q3, DEFAULT accepted), NOT copied from Prowler (the build is offline
+# and the reviewed additions-policy document is not in the tree yet; the reviewer may replace it). Source: exemplars
+# from each IAM action family a read-only scan's additions policy must never grant (the m6 review named the missing
+# families): compute (EC2 run/terminate/snapshot modify, RDS modify, Lambda create), storage (S3 put/delete object,
+# put bucket policy/ACL), network (security-group create/authorize), IAM (create user/access key, attach policy, put
+# role/user policy, PassRole), encryption (KMS create grant), audit/logging (CloudTrail stop logging, Config stop
+# recorder), threat detection (GuardDuty delete detector); role chaining (sts:AssumeRole); IAM self-escalation
+# (CreatePolicyVersion, SetDefaultPolicyVersion, AttachRolePolicy, UpdateAssumeRolePolicy, CreateRole, PutUserPolicy,
+# AddUserToGroup, Create/UpdateLoginProfile); remote execution (SSM SendCommand/StartSession, Lambda
+# Invoke/UpdateFunctionCode, EC2 Instance Connect); exfiltration by sharing (snapshot modify attribute, bucket ACL);
+# destruction (KMS key deletion, leaving the organization); and the data reads Prowler does not need (secrets,
+# object get, KMS decrypt; [J], a wrong guess only refuses). Each is a real destructive or escalation action; one
+# allowed result fails the gate. The simulate call does not paginate and MaxItems defaults to 100 (a test caps this).
+SIMULATE_WRITE_ACTIONS = (
+    "ec2:RunInstances",
+    "ec2:TerminateInstances",
+    "ec2:CreateSecurityGroup",
+    "ec2:AuthorizeSecurityGroupIngress",
+    "ec2:CreateSnapshot",
+    "ec2:ModifyInstanceAttribute",
+    "s3:PutObject",
+    "s3:DeleteObject",
+    "s3:PutBucketPolicy",
+    "iam:CreateUser",
+    "iam:AttachUserPolicy",
+    "iam:CreateAccessKey",
+    "iam:PutRolePolicy",
+    "iam:PassRole",
+    "rds:ModifyDBInstance",
+    "lambda:CreateFunction",
+    "kms:CreateGrant",
+    "cloudtrail:StopLogging",
+    "guardduty:DeleteDetector",
+    "config:StopConfigurationRecorder",
+    # role chaining
+    "sts:AssumeRole",
+    # IAM self-escalation
+    "iam:CreatePolicyVersion",
+    "iam:SetDefaultPolicyVersion",
+    "iam:AttachRolePolicy",
+    "iam:UpdateAssumeRolePolicy",
+    "iam:CreateRole",
+    "iam:PutUserPolicy",
+    "iam:AddUserToGroup",
+    "iam:CreateLoginProfile",
+    "iam:UpdateLoginProfile",
+    # remote execution
+    "ssm:SendCommand",
+    "ssm:StartSession",
+    "lambda:InvokeFunction",
+    "lambda:UpdateFunctionCode",
+    "ec2-instance-connect:SendSSHPublicKey",
+    # exfiltration by sharing
+    "ec2:ModifySnapshotAttribute",
+    "s3:PutBucketAcl",
+    # destruction
+    "kms:ScheduleKeyDeletion",
+    "organizations:LeaveOrganization",
+    # data reads Prowler does not need ([J]; a wrong guess only refuses)
+    "secretsmanager:GetSecretValue",
+    "s3:GetObject",
+    "kms:Decrypt",
+)
+
+# The helper's refusal codes (its REFUSAL_CODES, kept equal by a test). Duplicated rather than imported for the
+# import boundary above; an unknown code from the helper is refused as helper_refused, never passed through.
+HELPER_REFUSAL_CODES = frozenset({
+    "request_shape", "role_arn_shape",
+    "assume_role_denied", "assume_role_error",
+    "identity_denied", "identity_error", "identity_account", "identity_root", "identity_federated",
+    "identity_not_user", "identity_role",
+    "policy_denied", "policy_error", "policy_truncated", "policy_set", "policy_inline",
+    "policy_additions",
+    "simulate_denied", "simulate_error", "simulate_truncated", "simulate_results", "simulate_allowed",
+    "simulate_context", "iam_session_denied", "helper_internal",
+})
+# Fixed operator-facing details for codes where the next step is not obvious. Only fixed text, never a value.
+HELPER_REFUSAL_DETAILS = {
+    "policy_additions": "the additions policy does not match the pinned document",
+    "iam_session_denied": "this session token cannot call the IAM list APIs; use role_arn or the user's long-lived key",
+}
+HELPER_OUTPUT_DETAIL = "the account gate helper did not answer with one protocol line"
+# An expiry outside (now, now + session + skew] is usually this machine's clock (r2 nit 7): its own detail text,
+# same code, so the operator does not go looking at the helper's protocol.
+HELPER_EXPIRY_DETAIL = ("the assumed session's expiry is outside the expected window "
+                        "(check this machine's clock)")
+HELPER_REFUSED_DETAIL = "the account gate helper refused"
+HELPER_FAILED_DETAIL = "the account gate helper did not answer"
+HELPER_OK_FIELDS = frozenset({
+    "version", "ok", "account", "arn", "user_id", "access_key_id", "secret_access_key",
+    "session_token", "expiration", "role_assumed",
+})
+HELPER_REFUSAL_FIELDS = frozenset({"version", "ok", "code"})
+
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
+ACCESS_KEY_RE = re.compile(r"[A-Z0-9]{16,128}")
+EXTERNAL_ID_RE = re.compile(r"[\w+=,.@:/-]{2,1224}", re.ASCII)
+# The strict IAM role/user shapes (NEXT 464a n2): the IAM charset, path and 512-char cap before any call, and the
+# last path segment is the role's or user's own name (<= 64 chars). re.ASCII: \w is ASCII, as AWS's charset is (n3).
+IAM_ROLE_ARN_RE = re.compile(
+    r"arn:aws:iam::(?P<account>[0-9]{12}):role/(?P<name>[\w+=,.@/-]{1,512})", re.ASCII)
+IAM_USER_ARN_RE = re.compile(
+    r"arn:aws:iam::(?P<account>[0-9]{12}):user/(?P<name>[\w+=,.@/-]{1,576})", re.ASCII)
+
+
+def canonical_policy_sha256(document) -> str:
+    """The additions policy's canonical form (spec §4 l.80-82): sorted keys, no whitespace, UTF-8, SHA-256."""
+    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def pinned_additions_sha256() -> str:
+    """The reviewed additions policy's hash, or a refusal: an unpinned gate must not start the helper."""
+    pinned = ADDITIONS_POLICY_SHA256
+    if not isinstance(pinned, str) or SHA256_RE.fullmatch(pinned) is None:
+        raise CloudRefusal("additions_policy_unpinned",
+                           "the pinned additions policy hash is missing or malformed")
+    return pinned
+
+
+def _role_name(role_arn: str | None) -> str | None:
+    """The IAM role name a strict role ARN names, or None; the path's last segment is the name (n2)."""
+    match = IAM_ROLE_ARN_RE.fullmatch(role_arn) if isinstance(role_arn, str) else None
+    if match is None:
+        return None
+    path = match.group("name")
+    if path.startswith("/") or path.endswith("/") or "//" in path:
+        return None
+    name = path.rsplit("/", 1)[-1]
+    return name if 1 <= len(name) <= 64 else None
+
+
+def read_external_id(path: Path) -> str:
+    """The external id file at use time (m6): the credentials-file kind rules, UTF-8, exactly one AWS external id
+    (`[\\w+=,.@:/-]{2,1224}`), and no file byte ever echoed."""
+    where = "cloud_cred.aws.external_id_file"
+    problem = None
+    try:
+        data = read_secret_file(Path(path), where)
+    except CredError as exc:
+        problem = str(exc)
+    if problem is not None:
+        raise CloudRefusal("external_id_file", problem)
+    text = None
+    try:
+        text = data.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        pass
+    if text is None:
+        # the decode failure's `.object` is the whole external id, so the refusal is raised after the block
+        # (r2 minor 1).
+        raise CloudRefusal("external_id_shape", "the external id file must be UTF-8 text")
+    if EXTERNAL_ID_RE.fullmatch(text) is None:
+        raise CloudRefusal("external_id_shape", "the external id file must hold one AWS external id")
+    return text
+
+
+@dataclass(frozen=True)
+class HelperRequest:
+    """The one JSON request the helper receives. The source secret and the external id are out of the repr."""
+    source: AwsCredentials = field(repr=False)
+    role_arn: str | None
+    external_id: str | None = field(repr=False)
+    accounts: tuple[str, ...]
+    additions_policy_sha256: str
+    write_actions: tuple[str, ...]
+    version: int = HELPER_VERSION
+
+    def wire_json(self) -> str:
+        """The exact bytes the helper reads on stdin. The only place the source secret is serialised."""
+        return json.dumps({
+            "version": self.version,
+            "source": {"access_key_id": self.source.access_key_id,
+                       "secret_access_key": self.source.secret_access_key,
+                       "session_token": self.source.session_token},
+            "role_arn": self.role_arn,
+            "external_id": self.external_id,
+            "accounts": list(self.accounts),
+            "additions_policy_sha256": self.additions_policy_sha256,
+            "write_actions": list(self.write_actions),
+        }, separators=(",", ":"))
+
+
+@dataclass(frozen=True)
+class GateResult:
+    """The gate's pass record after the helper: the allowed set, the caller the helper proved, and the credentials
+    the run will use. The credentials are out of the repr, so a logged result never shows a secret."""
+    accounts: frozenset[str]
+    account: str
+    arn: str
+    user_id: str
+    credentials: AwsCredentials = field(repr=False)
+    role_assumed: bool
+    expiration: datetime | None = None
+
+
+def _one_line(text) -> str:
+    if not isinstance(text, str) or len(text) > HELPER_MAX_OUTPUT_CHARS:
+        raise CloudRefusal("helper_output", HELPER_OUTPUT_DETAIL)
+    lines = [line for line in text.splitlines() if line.strip()]
+    if len(lines) != 1:
+        raise CloudRefusal("helper_output", HELPER_OUTPUT_DETAIL)
+    return lines[0]
+
+
+def _helper_refusal(payload: dict) -> None:
+    if set(payload) != HELPER_REFUSAL_FIELDS:
+        raise CloudRefusal("helper_output", HELPER_OUTPUT_DETAIL)
+    code = payload.get("code")
+    if not isinstance(code, str) or code not in HELPER_REFUSAL_CODES:
+        raise CloudRefusal("helper_refused", HELPER_REFUSED_DETAIL)
+    raise CloudRefusal(code, HELPER_REFUSAL_DETAILS.get(code))
+
+
+def _helper_text(value, minimum: int, maximum: int) -> str:
+    if not isinstance(value, str) or not minimum <= len(value) <= maximum:
+        raise CloudRefusal("helper_output", HELPER_OUTPUT_DETAIL)
+    return value
+
+
+def _helper_credentials(payload: dict) -> AwsCredentials:
+    key = payload["access_key_id"]
+    secret = payload["secret_access_key"]
+    token = payload["session_token"]
+    if not isinstance(key, str) or ACCESS_KEY_RE.fullmatch(key) is None:
+        raise CloudRefusal("helper_output", HELPER_OUTPUT_DETAIL)
+    if not isinstance(secret, str) or not 1 <= len(secret) <= 256:
+        raise CloudRefusal("helper_output", HELPER_OUTPUT_DETAIL)
+    if token is not None and (not isinstance(token, str) or not 1 <= len(token) <= 4096):
+        raise CloudRefusal("helper_output", HELPER_OUTPUT_DETAIL)
+    return AwsCredentials(key, secret, token)
+
+
+def _check_returned_role(arn: str, credentials: AwsCredentials, role_assumed: bool,
+                         request: HelperRequest, account: str) -> None:
+    name = _role_name(request.role_arn)
+    if role_assumed is not True or name is None:
+        raise CloudRefusal("identity_role", "the helper did not assume the requested role")
+    role_match = IAM_ROLE_ARN_RE.fullmatch(request.role_arn)
+    if role_match is None or role_match.group("account") != account:
+        # the returned account must be the one the role ARN names (m1): real STS cannot diverge, but the pass
+        # record and 464c's per-finding check key on it.
+        raise CloudRefusal("identity_account", "the helper's account is not the role ARN's account")
+    expected = f"arn:aws:sts::{account}:assumed-role/{name}/"
+    if arn != expected + ROLE_SESSION_NAME:
+        # exactly our session name, never a prefix match (n2): a longer/other session is another principal.
+        raise CloudRefusal("identity_role", "the helper's caller is not the requested role session")
+    if credentials.session_token is None:
+        # the role path always runs on an assumed session, which always has a token (m2).
+        raise CloudRefusal("helper_output", HELPER_OUTPUT_DETAIL)
+    if credentials.access_key_id == request.source.access_key_id:
+        # the source key must never be the session the later steps run as (spec §3 l.41-44, r1 N1)
+        raise CloudRefusal("helper_output", HELPER_OUTPUT_DETAIL)
+
+
+def _check_returned_user(arn: str, credentials: AwsCredentials, role_assumed: bool,
+                         request: HelperRequest, account: str) -> None:
+    if role_assumed is not False:
+        raise CloudRefusal("identity_not_user", "the helper's caller is not an IAM user")
+    match = IAM_USER_ARN_RE.fullmatch(arn)
+    if match is None or match.group("account") != account:
+        raise CloudRefusal("identity_not_user", "the helper's caller is not an IAM user")
+    if (credentials.access_key_id, credentials.secret_access_key, credentials.session_token) != (
+            request.source.access_key_id, request.source.secret_access_key, request.source.session_token):
+        raise CloudRefusal("helper_output", HELPER_OUTPUT_DETAIL)
+
+
+def _role_expiration(value, now: datetime) -> datetime:
+    """The assumed session's expiry (m2): an ISO-8601 timestamp, timezone-aware, strictly after `now` and no later
+    than the session this helper can request plus a clock-skew allowance (spec §6 builds the budget from it)."""
+    parsed = None
+    if isinstance(value, str) and 1 <= len(value) <= 64:
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            parsed = None
+    if (parsed is None or parsed.tzinfo is None or parsed.utcoffset() is None
+            or not now < parsed <= now + timedelta(seconds=HELPER_SESSION_SECONDS + SESSION_EXPIRY_SKEW_SECONDS)):
+        raise CloudRefusal("helper_output", HELPER_EXPIRY_DETAIL)
+    return parsed
+
+
+def _gate_result(payload: dict, request: HelperRequest, now: datetime) -> GateResult:
+    account = payload["account"]
+    if not isinstance(account, str) or ACCOUNT_RE.fullmatch(account) is None:
+        raise CloudRefusal("helper_output", HELPER_OUTPUT_DETAIL)
+    if account not in request.accounts:
+        raise CloudRefusal("identity_account", "the caller's account is outside the approved set")
+    arn = _helper_text(payload["arn"], 20, 1024)
+    user_id = _helper_text(payload["user_id"], 1, 256)
+    credentials = _helper_credentials(payload)
+    role_assumed = payload["role_assumed"]
+    if not isinstance(role_assumed, bool):
+        raise CloudRefusal("helper_output", HELPER_OUTPUT_DETAIL)
+    expiration = payload["expiration"]
+    if request.role_arn is not None:
+        expiration = _role_expiration(expiration, now)
+        _check_returned_role(arn, credentials, role_assumed, request, account)
+    else:
+        if expiration is not None:
+            # the long-lived user path has no assumed session to expire (m2).
+            raise CloudRefusal("helper_output", HELPER_OUTPUT_DETAIL)
+        _check_returned_user(arn, credentials, role_assumed, request, account)
+    return GateResult(accounts=frozenset(request.accounts), account=account, arn=arn,
+                      user_id=user_id, credentials=credentials, role_assumed=role_assumed,
+                      expiration=expiration)
+
+
+_BAD_PAYLOAD = object()
+
+
+def parse_helper_output(text, request: HelperRequest, now: datetime) -> GateResult:
+    """The helper's one line, parsed strictly (spec §4 l.90-92): one JSON object, our version, exactly ok's fields
+    or exactly a known refusal, and a caller that matches the request. A refusal names a code, never the line.
+
+    The refusal is raised outside the except block, so no JSONDecodeError (whose .doc holds the line, and the line
+    carries the session secret) rides along as __context__ (m4)."""
+    line = _one_line(text)
+    try:
+        payload = json.loads(line)
+    except (ValueError, RecursionError):   # RecursionError: a deeply nested line, under the cap (m3)
+        payload = _BAD_PAYLOAD
+    if payload is _BAD_PAYLOAD:
+        raise CloudRefusal("helper_output", HELPER_OUTPUT_DETAIL)
+    if not isinstance(payload, dict):
+        raise CloudRefusal("helper_output", HELPER_OUTPUT_DETAIL)
+    version = payload.get("version")
+    if type(version) is not int or version != HELPER_VERSION:   # 1.0 is a float, not our version (n5)
+        raise CloudRefusal("helper_output", HELPER_OUTPUT_DETAIL)
+    ok = payload.get("ok")
+    if ok is False:
+        _helper_refusal(payload)
+    if ok is not True or set(payload) != HELPER_OK_FIELDS:
+        raise CloudRefusal("helper_output", HELPER_OUTPUT_DETAIL)
+    return _gate_result(payload, request, now)
+
+
+def run_account_gate(site, eng, now, run_helper) -> GateResult:
+    """Spec §4 steps 1-3: 464a's local_check, then the request for the helper, then its strict answer.
+
+    `run_helper(request, timeout_s) -> str` is the seam to §5's guard door (the 464c runner); this part spawns
+    nothing. A runner failure is helper_failed with fixed text; a named timeout from the runner passes through.
+    The helper's environment and interpreter path belong to the runner, not here."""
+    passed, source = _local_check(site, eng, now)
+    cred = getattr(site, "cloud_cred", None)
+    if cred is None:
+        raise CloudRefusal("credentials_missing", "site.yml has no cloud_cred block")
+    role_arn = cred.role_arn
+    if role_arn is not None and _role_name(role_arn) is None:
+        raise CloudRefusal("role_shape", "cloud_cred.aws.role_arn must name an IAM role")
+    external_id = None
+    if cred.external_id_file is not None:
+        if role_arn is None:
+            raise CloudRefusal("cred_shape", "cloud_cred.aws.external_id_file needs role_arn")
+        external_id = read_external_id(cred.external_id_file)
+    request = HelperRequest(source=source, role_arn=role_arn, external_id=external_id,
+                            accounts=tuple(sorted(passed.accounts)),
+                            additions_policy_sha256=pinned_additions_sha256(),
+                            write_actions=SIMULATE_WRITE_ACTIONS)
+    line = _BAD_PAYLOAD
+    try:
+        line = run_helper(request, HELPER_TIMEOUT_SECONDS)
+    except CloudRefusal:
+        raise
+    except Exception:  # broad: any runner failure is a named refusal, never its text
+        pass
+    if line is _BAD_PAYLOAD:
+        # raised outside the except block: a TimeoutExpired or other exception's text never becomes __context__ (m4)
+        raise CloudRefusal("helper_failed", HELPER_FAILED_DETAIL)
+    return parse_helper_output(line, request, now)
