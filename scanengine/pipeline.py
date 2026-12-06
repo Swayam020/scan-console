@@ -36,8 +36,8 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import cast
 
-from scanengine import analyst, autofragile, cdn, estimate as estimates, giveups, exceptions as site_exceptions, hvread, \
-    inventory, loadavg, report, rules, samehost, vulns
+from scanengine import analyst, autofragile, cdn, estimate as estimates, giveups, exceptions as site_exceptions, \
+    hvread, inventory, listen, loadavg, report, rules, samehost, vulns
 from scanengine.analyse import analyse
 from scanengine.analyst_validate import AnalystError
 from scanengine.grammar import Refused
@@ -292,6 +292,46 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
     registry = registry or default_registry()
     state.intensity = asdict(clamp_to_ceiling(ctx.intensity)[0])   # the first save below records it
     blocked = _apply_recorded(state, ctx)   # why the deep stages may not run, or None
+    listener = listen.begin(state, ctx)     # NEXT 495: the passive listener's thread, if this run listens (§6.1)
+    try:
+        blocked, vulns_devices = _stages(state, ctx, oui_table, registry, blocked, listener)
+    finally:
+        listener.finish()                   # §6.4: set the Event and join, however the stages ended; before analyse
+    final = state.stages["analyse"]
+    final_load = _load_counts()   # NEXT 514: analyse is scan work too; the report names it with the stages
+    final.state, final.started = "running", now_iso()
+    final.counts = dict(final_load)
+    state.save(ctx.run_dir)
+    try:
+        analysed = analyse(ctx.run_dir, ctx.config_dir, ctx.scope, oui_table,
+                               state.range, state.profile, site_rules=ctx.site_rules,
+                               coverage=getattr(ctx.site, "coverage", None),
+                               scope_sha256=_scope_now(ctx.site),
+                               exceptions=_site_exceptions(ctx.site), today=date.today(),
+                               devices=vulns_devices)             # NEXT 513: reuse the vulns stage's built inventory
+        # NEXT 514: the load analyse started under is merged over its own counts, as estimate_s is
+        final.counts = dict(final_load) | analysed if isinstance(analysed, dict) else analysed
+        final.state = "done"
+    except Exception as exc:  # broad: fail closed: an analyse bug is a failed stage; the run and findings survive
+        # fail closed: an analyse bug is a failed analyse stage; the run and the stages' findings survive
+        final.state, final.reason = "failed", f"{type(exc).__name__}: {exc}"
+    final.finished = now_iso()
+    state.save(ctx.run_dir)
+    for name in POST_STAGES:
+        if name in state.stages:
+            _post_stage(state, ctx, name)
+    state.state = "stopped" if cast(Guard, ctx.guard).stopped else (
+        "partial" if failed_scan_stages(state) or budget_skipped(state) or blocked is not None else "done")
+    state.finished = now_iso()
+    state.save(ctx.run_dir)
+    return state
+
+
+def _stages(state, ctx, oui_table: dict, registry: dict, blocked: str | None,
+            listener: "listen.Listener") -> tuple[str | None, list | None]:
+    """The stage loop and the vulns step, moved out of run_pipeline so its own try/finally can end the listener
+    (§6.4: finish after the vulns stage and before analyse). `blocked` is the first why-the-deep-stages-may-not-run
+    reason, carried in and out; listener tracks the hand-off and Stop for the passive listener (NEXT 495)."""
     handoff_failed = False                  # the hand-off ran and failed: the guard's flag is still held
     budget_s = getattr(ctx, "time_budget_s", None)
     used = 0.0                              # the counted stages' own monotonic durations (BUDGET_COUNTED)
@@ -385,6 +425,7 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             # review b077071e N2: no hypervisor read when the deep stages are skipped anyway
             handed = _hand_off(state, ctx, oui_table, stage, read=blocked is None)
             handoff_failed = handed is not None
+            listener.handoff_done(handed is not None)   # §6.5: a failed hand-off pauses the listener
             blocked = blocked if blocked is not None else handed   # the first reason stands
             if blocked is None:                     # NEXT 343 T7a-1 (MF5): the guard's tier plan, in its own try
                 _tier_build(state, ctx, stage)
@@ -394,34 +435,7 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
     vulns_devices = None
     if "vulns" in state.stages:
         vulns_devices = _vulns_stage(state, ctx, oui_table)
-    final = state.stages["analyse"]
-    final_load = _load_counts()   # NEXT 514: analyse is scan work too; the report names it with the stages
-    final.state, final.started = "running", now_iso()
-    final.counts = dict(final_load)
-    state.save(ctx.run_dir)
-    try:
-        analysed = analyse(ctx.run_dir, ctx.config_dir, ctx.scope, oui_table,
-                               state.range, state.profile, site_rules=ctx.site_rules,
-                               coverage=getattr(ctx.site, "coverage", None),
-                               scope_sha256=_scope_now(ctx.site),
-                               exceptions=_site_exceptions(ctx.site), today=date.today(),
-                               devices=vulns_devices)             # NEXT 513: reuse the vulns stage's built inventory
-        # NEXT 514: the load analyse started under is merged over its own counts, as estimate_s is
-        final.counts = dict(final_load) | analysed if isinstance(analysed, dict) else analysed
-        final.state = "done"
-    except Exception as exc:  # broad: fail closed: an analyse bug is a failed stage; the run and findings survive
-        # fail closed: an analyse bug is a failed analyse stage; the run and the stages' findings survive
-        final.state, final.reason = "failed", f"{type(exc).__name__}: {exc}"
-    final.finished = now_iso()
-    state.save(ctx.run_dir)
-    for name in POST_STAGES:
-        if name in state.stages:
-            _post_stage(state, ctx, name)
-    state.state = "stopped" if cast(Guard, ctx.guard).stopped else (
-        "partial" if failed_scan_stages(state) or budget_skipped(state) or blocked is not None else "done")
-    state.finished = now_iso()
-    state.save(ctx.run_dir)
-    return state
+    return blocked, vulns_devices
 
 
 def _over_budget(est, budget_s: int, used: float, guard) -> str | None:

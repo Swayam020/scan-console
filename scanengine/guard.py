@@ -474,6 +474,7 @@ class Guard:
         self.stopped = False
         self.budget = Budget({f: slots_of(self.intensity, f) for f in SLOTTED})
         self._procs: set[subprocess.Popen] = set()
+        self._listen_proc: subprocess.Popen | None = None   # the listener's one chunk process (§6.6), under _lock
         self._jle_running: set[Path] = set()        # NEXT 361: the results files (nuclei -jle; httpx -o, NEXT 389) of calls still running
         self._scrub_failed: dict[Path, str] = {}    # NEXT 361 final MIN-1: files whose own scrub failed (audited), retried; -> tool
         # one scrub at a time: a call's own, the retry, the sweep and a stage's in-place rename (scrub_lock)
@@ -2792,6 +2793,8 @@ class Guard:
         if listen is not None:
             if type(listen) is not ListenCall or type(stdout) is not int or finish is None:
                 raise TypeError("the listener's call needs a ListenCall, an fd stdout and a finish Event")
+            if env_extra:                    # r3 nit 6: the listener's environment is LISTEN_ENV exactly; refuse the
+                raise TypeError("the listener's call takes no env_extra")   # extra before any audit line can record it
         elif stdout is not None or finish is not None:
             raise TypeError("stdout and finish belong to the listener's call only")
         left = self._still_running(tool, args)
@@ -2899,6 +2902,8 @@ class Guard:
             # ends in the kill below: a started process is the guard's until it ends, never left probing alone.
             with self._lock:
                 self._procs.add(proc)
+                if finish is not None:          # NEXT 495: the listener's call is the one kill_listen_left finds (§6.6)
+                    self._listen_proc = proc
                 raced = self.stopped
             pending: BaseException | None = None    # final MIN-2: this call's own error, never an outer handler's
             cut: "str | None" = None                # NEXT 495: "timer" or "finish" when the door ended its own group
@@ -2929,6 +2934,8 @@ class Guard:
             finally:
                 with self._lock:
                     self._procs.discard(proc)
+                    if self._listen_proc is proc:
+                        self._listen_proc = None
                     self._jle_running.discard(out)
                 if out is not None:             # NEXT 361: however the call ended (exit, timeout, window, Stop)
                     # NEXT 392 (N-a): a Stop from another thread ends wait() normally: it is the call's error, so a
@@ -3014,6 +3021,18 @@ class Guard:
             _shut(sock)
         for proc in procs:
             _kill_group(proc)
+
+    def kill_listen_left(self) -> None:
+        """§6.6: at the run's end (cli's finally) a listener capture still running is killed with its group, and
+        LISTEN-LEFT is recorded once. Nothing live, or nothing ever started: no line. A plain check: a live capture
+        left behind would keep sniffing after the run."""
+        with self._lock:
+            proc = self._listen_proc
+        if proc is None or proc.poll() is not None:
+            return
+        _kill_group(proc)
+        self._audit({"result": "LISTEN-LEFT", "tool": LISTEN_TOOL, "args": [],
+                     "reason": "the listener's capture was still running at the run's end"})
 
     def _audit(self, record: dict) -> None:
         """The record is this guard's, the write is auditlog's, so a site's log has one writer and a

@@ -75,44 +75,71 @@ def read_pcap(fd: int) -> list[bytes]:
     return out
 
 
-def _marker_scan_targets(tmp_path: Path) -> list[tuple[Path, bool]]:
-    """Where a captured packet byte could land (r3 minor 1): (root, recurse) pairs.
-
-    The test's tmp root is walked whole (the run folder is inside it), /dev/shm and /run/user/<uid> likewise;
-    $TMPDIR only at its top level: on this VM it is the shared scratch /data/tmp (35 GB, 2.3M files from other
-    sessions), so walking it whole is the cost and flake the review asked to remove. /run itself is never walked:
-    the door writes nothing there, and its journal, FUSE and ramfs submounts are exactly what minor 1 names."""
+def _tmpdir_entries() -> set[Path]:
+    """$TMPDIR's own top-level entries right now (r3 nit 2). The test lists them BEFORE a chunk, so afterwards it
+    walks only what appeared while the chunk ran: never the shared scratch's millions of old files (minor 1)."""
     tmpdir = Path(os.environ.get("TMPDIR") or "/tmp")
-    targets = [(tmp_path, True), (tmpdir, False), (Path("/dev/shm"), True)]
-    run_user = Path(f"/run/user/{os.getuid()}")
-    if run_user.exists():
-        targets.append((run_user, True))
-    return targets
+    try:
+        return set(tmpdir.iterdir())
+    except OSError:
+        return set()
+
+
+def _new_entries(before: set[Path]) -> list[Path]:
+    """The $TMPDIR entries that were not there before the chunk: each is walked whole (r3 nit 2)."""
+    return sorted(_tmpdir_entries() - before)
+
+
+def _same_device(path: Path, dev: int) -> bool:
+    try:
+        return os.stat(path).st_dev == dev
+    except OSError:
+        return False
 
 
 def _files_holding_marker(root: Path, marker: bytes, skip: Path, *, recurse: bool) -> tuple[int, float]:
-    """Read every file under root (or just its top level) and assert none holds marker; stay on root's mount
-    and off symlinks, and let a file that vanished (FileNotFoundError) go: it cannot hold the marker.
-    Returns (files read, seconds taken)."""
+    """Read every file under root (or just its top level; a file root is read itself) and assert none holds marker;
+    stay on root's mount and off symlinks, and let a file that vanished (FileNotFoundError) go: it cannot hold the
+    marker. Returns (files read, seconds taken). r3 nit 3: os.walk's `dirs` is pruned to root's device before the
+    walk descends, so a mount inside root (FUSE, ramfs) is never entered, let alone read."""
     started = time.monotonic()
+
+    def done(read: int) -> tuple[int, float]:
+        return read, time.monotonic() - started
+
     try:
-        root_dev = os.stat(root).st_dev
+        root_stat = os.stat(root)
     except OSError:
-        return 0, time.monotonic() - started
+        return done(0)
+    if root.is_symlink():
+        return done(0)
+    if not stat.S_ISDIR(root_stat.st_mode):                 # a new $TMPDIR entry that is a file
+        try:
+            data = root.read_bytes()
+        except OSError:
+            return done(0)
+        assert marker not in data, root
+        return done(1)
+    root_dev = root_stat.st_dev
     if recurse:
-        walked = [(folder, files) for folder, _dirs, files in os.walk(root, followlinks=False)]
+        walked = []
+        for folder, dirs, files in os.walk(root, followlinks=False):
+            try:
+                folder_dev = os.stat(folder).st_dev
+            except OSError:
+                dirs[:] = []
+                continue
+            dirs[:] = [name for name in dirs if not (Path(folder) / name).is_symlink()
+                       and _same_device(Path(folder) / name, folder_dev)]
+            if folder_dev == root_dev:
+                walked.append((folder, files))
     else:
         try:
             walked = [(str(root), [entry.name for entry in root.iterdir() if not entry.is_dir()])]
         except OSError:
-            return 0, time.monotonic() - started
+            return done(0)
     read = 0
     for folder, names in walked:
-        try:
-            if os.stat(folder).st_dev != root_dev:          # a mount inside root (FUSE, ramfs): not this test's
-                continue
-        except OSError:
-            continue
         for name in names:
             path = Path(folder) / name
             if not path.is_file() or path == skip or path.is_symlink():
@@ -127,13 +154,15 @@ def _files_holding_marker(root: Path, marker: bytes, skip: Path, *, recurse: boo
                 continue
             read += 1
             assert marker not in data, path
-    return read, time.monotonic() - started
+    return done(read)
 
 
 def fake_tcpdump(tmp_path: Path, *, records: int = 3, sleep: float = 30.0, rc: int | None = None,
-                 raw: bytes | None = None, side: Path | None = None) -> Path:
-    """A fake tcpdump: --version prints the pinned banner; otherwise it writes a pcap to stdout, a
-    stderr line, then sleeps (or exits `rc`). `side` gets its pid, env and open fds as JSON."""
+                 raw: bytes | None = None, side: Path | None = None, delay: float = 0.0) -> Path:
+    """A fake tcpdump: --version prints the pinned banner; otherwise it writes a pcap to stdout (after `delay`
+    seconds, to reproduce a chunk cut before its first byte), a stderr line, then at last its `side` JSON
+    (pid, env and open fds), then sleeps (or exits `rc`). Side last, so a test that waits for `side` knows
+    the pcap is already on its stdout."""
     path = tmp_path / "fake-tcpdump"
     payloads = [MARKER + b"-%04d" % i for i in range(records)]
     side_text = "None" if side is None else repr(str(side))
@@ -143,15 +172,7 @@ if "--version" in sys.argv:
     print("tcpdump version 4.99.0")
     sys.exit(0)
 side = {side_text}
-if side:
-    fds = []
-    for n in os.listdir("/proc/self/fd"):
-        try:
-            fds.append(os.readlink("/proc/self/fd/" + n))
-        except OSError:
-            pass
-    with open(side, "w") as f:
-        json.dump({{"pid": os.getpid(), "env": dict(os.environ), "fds": fds, "done": False}}, f)
+time.sleep({delay!r})
 raw = {raw!r}
 if raw is None:
     hdr = struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 1600, 1)
@@ -163,6 +184,15 @@ sys.stdout.buffer.write(data)
 sys.stdout.buffer.flush()
 sys.stderr.write({STDERR_LINE!r} + "\\n")
 sys.stderr.flush()
+if side:
+    fds = []
+    for n in os.listdir("/proc/self/fd"):
+        try:
+            fds.append(os.readlink("/proc/self/fd/" + n))
+        except OSError:
+            pass
+    with open(side, "w") as f:
+        json.dump({{"pid": os.getpid(), "env": dict(os.environ), "fds": fds, "done": False}}, f)
 if {rc!r} is not None:
     sys.exit({rc!r})
 time.sleep({sleep!r})
@@ -411,6 +441,22 @@ def test_the_listener_env_refuses_every_env_extra(tmp_path, monkeypatch):
             guard.env(LISTEN_TOOL, extra)
     assert guard.env(LISTEN_TOOL, None) == {"PATH": "/usr/sbin:/usr/bin", "LC_ALL": "C"}
     assert guard.env(LISTEN_TOOL, {}) == {"PATH": "/usr/sbin:/usr/bin", "LC_ALL": "C"}
+
+
+def test_the_listener_env_extra_is_refused_before_any_audit_line(tmp_path, monkeypatch):
+    """r3 nit 6: the door's call refuses an env_extra at its very top: a TypeError, no process, and no audit line of
+    any kind (an ALLOWED would already have recorded the call). A valid product-namespace key is used, so only the
+    listener rule can refuse it; env()'s own belt still stands as the second line."""
+    guard, tc = tamper_calls(tmp_path, monkeypatch)
+    fd = os.memfd_create("listen-env-extra", os.MFD_CLOEXEC)
+    before = len(audit(tmp_path))
+    try:
+        with pytest.raises(TypeError):
+            guard._call(LISTEN_TOOL, list(tc.argv), "listen.log", timeout=1, listen=tc, stdout=fd,
+                        finish=threading.Event(), env_extra={"SCAN_TOKEN": "x"})
+    finally:
+        os.close(fd)
+    assert len(audit(tmp_path)) == before and pgids(tmp_path / "run") == []
 
 
 # --- test 2: no caller argv ---------------------------------------------------------------------
@@ -697,18 +743,48 @@ def test_a_chunk_over_the_byte_bound_is_not_decoded(tmp_path, monkeypatch):
 
 def test_listen_log_holds_stderr_only_and_no_packet_byte_touches_disk(tmp_path, monkeypatch):
     guard, fake = ready_guard(tmp_path, monkeypatch)
+    tmpdir_before = _tmpdir_entries()                          # r3 nit 2: listed BEFORE the chunk
     out = guard.listen_chunk(lambda fd: len(read_pcap(fd)), threading.Event())
     assert out["decoded"] is True
     log = (tmp_path / "run" / "listen.log").read_text()
     assert STDERR_LINE in log and MARKER.decode() not in log
-    # r2 F13(c), r3 minor 1: no packet byte on disk (§7.2). Scan only where a capture byte could land, same mount
-    # only and never through a symlink; the fake binary's own source is excluded (its script text holds the payloads).
+    # r2 F13(c), r3 minor 1 + nits 2-3: no packet byte on disk (§7.2). Scan only where a capture byte could land,
+    # same mount only and never through a symlink; the fake binary's own source is excluded (its script text holds
+    # the payloads). $TMPDIR is not walked whole: only entries that appeared while this chunk ran are.
+    targets = [(tmp_path, True), (Path("/dev/shm"), True)]
+    targets += [(entry, True) for entry in _new_entries(tmpdir_before)]
+    run_user = Path(f"/run/user/{os.getuid()}")
+    if run_user.exists():
+        targets.append((run_user, True))
     read, seconds = 0, 0.0
-    for root, recurse in _marker_scan_targets(tmp_path):
+    for root, recurse in targets:
         files, took = _files_holding_marker(root, MARKER, fake, recurse=recurse)
         read += files
         seconds += took
     print(f"marker scan: {read} files in {seconds:.2f} s")     # the round-3 notes quote this line
+
+
+def test_the_marker_scan_names_a_planted_leak(tmp_path):
+    """r3 nit 4: the scan's zero only means something if it can find a leak. A marker planted at tmp_path's top
+    level is named by the top-level mode; one planted three folders deep is named by the recursive mode when the
+    top-level file is skipped, and a skipped file is not read at all."""
+    top = tmp_path / "leak-top.bin"
+    top.write_bytes(b"prefix " + MARKER + b" suffix")
+    with pytest.raises(AssertionError) as caught:
+        _files_holding_marker(tmp_path, MARKER, tmp_path / "nothing-to-skip", recurse=False)
+    assert str(top) in str(caught.value)
+    deep = tmp_path / "nested" / "deeper" / "leak-deep.bin"
+    deep.parent.mkdir(parents=True)
+    deep.write_bytes(MARKER)
+    with pytest.raises(AssertionError) as caught:
+        _files_holding_marker(tmp_path, MARKER, top, recurse=True)
+    assert str(deep) in str(caught.value)
+    top.unlink()
+    read, _ = _files_holding_marker(tmp_path, MARKER, deep, recurse=True)
+    assert read == 0                                        # the only remaining leak is skipped, not read
+    deep.unlink()
+    read, _ = _files_holding_marker(tmp_path, MARKER, tmp_path / "nothing-to-skip", recurse=True)
+    assert read == 0                                        # both leaks gone: the scan is clean
 
 
 def test_the_built_template_is_kept_and_never_re_collapsed_per_chunk(tmp_path, monkeypatch):
@@ -883,6 +959,7 @@ def test_finish_isolation_and_an_nmap_call_is_not_delayed(tmp_path, monkeypatch)
     at = time.monotonic()
     nt.start()
     assert wait_for(started.exists, timeout=5)
+    assert wait_for(listener_side.exists, timeout=5)              # side is written after the pcap: the chunk to cut has content
     assert time.monotonic() - at < 3 and lt.is_alive()           # the listener's slot is its own family
     finish.set()
     lt.join(20)

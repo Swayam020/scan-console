@@ -87,6 +87,11 @@ class StageContext:
     # NEXT 409 (CAM-DEFLOGIN-1N): the site's `default_login_read: true` (Site.default_login_read);
     # False = the site did not turn the vendor default-login read on, and the stage skips (stages/login.py)
     login_read: bool = False
+    # NEXT 495: the listener's setup, built by cli's `_scan_listen_setup` (a guard.ListenSetup), or None with
+    # `listen_skip` when the listener cannot run: (skip id, skip text) is the §5.2 reason the run records. Both
+    # None = the site's `listen:` is off (or an old context); the pipeline starts no thread then either way.
+    listen_setup: object | None = None
+    listen_skip: tuple[str, str] | None = None
 
     @property
     def label(self) -> str:
