@@ -7,7 +7,8 @@
 - NEXT 406: a maker the alias table lists gets a display-only `brand` (Aditya Infotech registers the CP Plus brand); the
   device's `vendor` (the IEEE registry name every rule and fragile signature reads) is never changed.
 - NEXT 408: a device whose likely role is network gear (likely_roles `network-gear`) and that has no open TCP port gets its
-  reason extended: it answers but no management is reachable from this network.
+  reason extended: it answers but no management port answers from this network. NEXT 510 (D8): the scan cannot know how the
+  device is managed from here, so the words claim only what was observed; the earlier "likely cloud-managed" overclaimed.
 
 Nothing here writes `role`, `vendor`, `fragile`, `macs` or `ports`; the console carries `gateway` and `brand` in the
 analyst view only (feedview's role patch; LAN_PATCH does not list them)."""
@@ -24,8 +25,8 @@ BRANDS = ((re.compile(r"(?i)^aditya infotech\b"), "CP Plus"),        # CP Plus (
           (re.compile(r"(?i)^prama hikvision\b"), "Hikvision"))      # Hikvision's Indian arm
 NO_MAKER = frozenset({"", PRIVATE, "Unknown vendor"})
 GEAR_RULE = "network-gear"
-NO_MANAGEMENT = ("it answers on the network but closed every TCP port the scan tried, so no management is reachable from this network: "
-                 "it is likely cloud-managed or managed from a separate network")
+NO_MANAGEMENT = ("it answers on the network but closed every TCP port the scan tried, so no management port answers from "
+                 "this network")
 
 
 def brand_of(vendor) -> str | None:

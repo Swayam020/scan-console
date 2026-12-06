@@ -53,7 +53,7 @@ def _work(run_dir, site) -> None:
     except LockHeld:
         _save_status(run_dir, f"failed: site {site.name} is busy "
                               f"(a purge holds the site)")
-    except Exception as exc:                    # any failure is a status line, never a dead thread
+    except Exception as exc:                    # any failure is a status line, never a dead thread; broad: any failure is a status line, never a dead thread
         _save_status(run_dir, f"failed: {exc}")
     finally:
         _STARTED.discard(run_dir)               # a status line this process no longer owns

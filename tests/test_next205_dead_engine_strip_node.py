@@ -11,6 +11,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 MAIN = Path(__file__).resolve().parents[1] / "app" / "static" / "ui" / "dash" / "atlas" / "main.js"
@@ -59,7 +60,7 @@ def test_safety_next205_a_dead_engine_stage_never_reads_working_now(tmp_path):
     path, env = NODE
     h = tmp_path / "h.mjs"
     h.write_text(HARNESS)
-    r = subprocess.run([path, str(h), _cut(), json.dumps(CASES)], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, str(h), _cut(), json.dumps(CASES)], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["dead engine (interrupted)"] == [["done", "done in 0:05"], ["wait", "interrupted"], ["wait", "not started"]]

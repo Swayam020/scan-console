@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 UI = Path(__file__).resolve().parents[1] / "app" / "static" / "ui"
@@ -70,7 +71,7 @@ def test_held_rows_the_word_the_scene_and_live_say_the_real_stop_words(tmp_path)
              "live ctx, slot not read": {"liveCtx": True, "failed": False, "stopping": False, "read": False, "nover": True}}
     path, env = NODE
     r = subprocess.run([path, str(tmp_path / "harness.mjs"), tmp_path.as_uri(), json.dumps(cases), json.dumps(lines)],
-                       env=env, capture_output=True, text=True, timeout=60)
+                       env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1]); w = out.pop("_")
     for name, why in {"failed": w["WHY_UNCONF"], "stopping": w["WHY_STOPPING"], "slot not read": w["CHECKING_WHY"]}.items():

@@ -67,30 +67,36 @@ def _allowed(argv) -> bool:
 
 def run(argv, **kw):
     """`subprocess.run` of one of the engine's own `ip -4` reads (anything else is refused with
-    ValueError); on macOS the `ip …` argv is answered by this module."""
+    ValueError); on macOS the `ip …` argv is answered by this module, and the caller's `timeout`
+    (NEXT 66b r1: a hung `ip` refuses the run) bounds each read this module starts."""
     if not _allowed(argv):
         raise ValueError(f"hostnet runs only the engine's own ip -4 reads, not {list(argv or [])!r}")
     if sys.platform != "darwin":
         return subprocess.run(argv, **kw)
-    return subprocess.CompletedProcess(argv, 0, stdout=_darwin_ip(list(argv[1:])), stderr="")
+    return subprocess.CompletedProcess(argv, 0, stdout=_darwin_ip(list(argv[1:]), kw.get("timeout")),
+                                       stderr="")
 
 
-def _darwin_ip(args: list[str]) -> str:
+def _darwin_ip(args: list[str], timeout: float | None = None) -> str:
+    """The `ip` answer macOS's own tools give. One `route get` is two spawns (`route -n get` and a
+    full `ifconfig`), each bounded by `timeout`; the cost of the whole sweep on a laptop is
+    unmeasured (NEXT 66b r1 minor 3)."""
     words = [a for a in args if not a.startswith("-")]
     if words[:2] == ["route", "get"] and len(words) == 3:
-        route = _out(["route", "-n", "get", words[2]])
+        route = _out(["route", "-n", "get", words[2]], timeout)
         iface = ROUTE_IFACE_RE.search(route)
-        return route_src_line(words[2], iface.group(1), _out(["ifconfig"]), route_gateway(route)) if iface else ""
+        return route_src_line(words[2], iface.group(1), _out(["ifconfig"], timeout),
+                              route_gateway(route)) if iface else ""
     if words[:1] == ["addr"]:
-        return ifconfig_to_ip_addr(_out(["ifconfig"]))
+        return ifconfig_to_ip_addr(_out(["ifconfig"], timeout))
     if words[:1] == ["neigh"]:
-        return arp_to_ip_neigh(_out(["arp", "-an"]))
+        return arp_to_ip_neigh(_out(["arp", "-an"], timeout))
     return ""
 
 
-def _out(argv: list[str]) -> str:
+def _out(argv: list[str], timeout: float | None = None) -> str:
     try:
-        return host_text(subprocess.run(argv, capture_output=True).stdout)
+        return host_text(subprocess.run(argv, capture_output=True, timeout=timeout).stdout)
     except OSError:
         return ""
 

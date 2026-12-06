@@ -34,7 +34,7 @@ export function mountLedger(host, feed, ctx = null) {   // ctx: the frame's PAGE
       : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked…</span>'
       : st === 'not-checked' ? `<span class="muted">Not checked: ${esc(whyNot(ctx, model.forDevice(model, v), feed.state))}</span>`
       : n ? `<div class="cvechips">${chips}${more}</div>` : '<span class="muted">No known vulnerability matched (we cannot see inside the device)</span>';
-    return `<button class="lmain" data-dev="${esc(v.id)}"><span class="devico">${svgIcon(classOf(v))}</span><span class="lname"><b>${esc(nameOf(v))}</b><span class="mono small steel">${esc(v.ip)}</span><span class="small muted">${esc(roleLabel(v))}</span></span></button>
+    return `<button class="lmain" data-dev="${esc(v.id)}"><span class="devico">${svgIcon(classOf(v))}</span><span class="lname"><b>${esc(nameOf(v))}</b><span class="mono small steel">${esc(v.ip)}</span><span class="small muted">${esc(roleLabel(v))}${v.unknown_why ? ` · ${esc(v.unknown_why)}` : ''}</span></span></button>
       <div class="lcount ${st === 'done' && n ? mk.level : ''}">${st === 'done' || n ? `<b>${n}</b><span>CVE${n === 1 ? '' : 's'}</span>` : '<b>–</b><span>CVEs</span>'}
         ${n ? `<div class="minibar">${LEVELS.map((s) => c[s] ? `<i style="flex:${c[s]};background:${SEVC[s]}"></i>` : '').join('')}</div>` : ''}</div>
       <div class="lbody">${body}</div>`;

@@ -82,10 +82,14 @@ def test_308s_makers_are_unchanged_by_the_server_ports():
     assert _role("Palo Alto Networks", (22, 3306)) == "network-device"
 
 
-def test_the_rules_sit_before_linux_and_308s_is_unchanged():
+def test_the_rules_sit_before_the_hyperv_windows_rule_and_linux_and_308s_is_unchanged():
     rs = load(CONFIG_RULES).roles
     nd = [i for i, r in enumerate(rs) if r.role == "network-device"]
-    assert len(nd) == 2 and nd[1] == nd[0] + 1 and rs[nd[1] + 1].role == "linux"
+    # NEXT 494 r1: the Hyper-V windows rule is between the network-device rules and linux, so a network-maker + SSH box
+    # keeps its network-device role (the tier role, tiers.py:280-302) exactly as on base
+    assert len(nd) == 2 and nd[1] == nd[0] + 1
+    assert rs[nd[1] + 1].role == "windows" and rs[nd[1] + 1].when["ports_all"] == [135, 2179]
+    assert rs[nd[1] + 2].role == "linux"
     first, second = rs[nd[0]].when, rs[nd[1]].when
     assert set(first) == {"vendor_regex", "ports_any"}
     assert set(second) == {"vendor_regex", "ports_any", "ports_none"}

@@ -21,12 +21,20 @@ import time
 from typing import NamedTuple
 
 import pytest
-
 from app import manager as manager_module
 from app.manager import ScanManager
 from scanengine.run import StageState
-from test_manager import (RUN_ID, RUN_TOOLS, SITE, _junk_records, dead_pid, plant_pgids,  # noqa: F401  (fixtures)
-                          plant_run, runs_root)
+from test_manager import (  # noqa: F401  (fixtures)
+    RUN_ID,
+    RUN_TOOLS,
+    SITE,
+    STARTED,
+    _junk_records,
+    dead_pid,
+    plant_pgids,
+    plant_run,
+    runs_root,
+)
 
 TESTSSL = ["/usr/bin/bash", "/opt/testssl.sh", "--mode", "parallel"]
 ENV_HOP = ["/usr/bin/env", "bash", "/opt/testssl.sh", "--mode", "parallel"]   # the kernel's argv for '#!/usr/bin/env bash'
@@ -121,12 +129,35 @@ def timeline(runs_root, monkeypatch):  # noqa: F811
         monkeypatch.setattr(manager_module, "_argv_pending", t.pending)
         monkeypatch.setattr(manager_module, "_kill_group", t.kill)
         monkeypatch.setattr(manager_module.time, "sleep", t.sleep)
+        # NEXT 190 a r1 m3: the four group reads are fakes too, so no sweep ever asks the kernel
+        # (a real os.kill(-4005, 0)) or walks the real /proc: the fake pid is never looked up there.
+        monkeypatch.setattr(manager_module, "_proc_pids", list)
+        monkeypatch.setattr(manager_module, "_stat_group", lambda pid: None)
+        monkeypatch.setattr(manager_module, "_proc_uptime", lambda: 1000.0)
+        monkeypatch.setattr(manager_module, "_group_maybe_alive", lambda pgid: pgid == PID)
         return run_dir, t
     return build
 
 
 def sweep(runs_root, run_dir, **kwargs):  # noqa: F811
     return ScanManager(runs_root)._kill_tool_groups(run_dir, **kwargs)
+
+
+def test_the_timeline_never_reaches_the_real_kernel(runs_root, timeline, monkeypatch):  # noqa: F811
+    """NEXT 190 a r1 m3: the fixture's four group seams answer every /proc and group question, so a
+    whole sweep through it never asks the kernel about pid 4005 (the real os.kill(-4005, 0) the spy
+    used to log more than 1,700 times): the spy sees no call at all."""
+    calls = []
+    real_kill = os.kill
+
+    def kill(pid, sig):
+        calls.append((pid, sig))
+        return real_kill(pid, sig)
+
+    monkeypatch.setattr(manager_module.os, "kill", kill)
+    run_dir, _ = timeline([MID])
+    assert sweep(runs_root, run_dir) == LEFT
+    assert calls == []
 
 
 # -- mid-exec (d972a25d) ------------------------------------------------------------------------------------------------------
@@ -187,9 +218,10 @@ def test_a_session_leader_whose_cmdline_cannot_be_read_is_checked_once(runs_root
 
 def test_kill_tool_groups_itself_never_kills_an_unreadable_group(runs_root, timeline):  # noqa: F811
     run_dir, t = timeline([MID])
-    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == [] and t.killed == []
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == [] and t.killed == []
     pending = []
-    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, pending=pending) == [] and pending == [PID]
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, pending=pending,
+                                           started=STARTED) == [] and pending == [PID]
     assert t.killed == []
 
 
@@ -211,7 +243,7 @@ def test_matching_only_at_the_recheck_then_recycled_is_never_killed(runs_root, t
 def test_kill_tool_groups_does_not_kill_on_the_recheck_reading(runs_root, timeline):  # noqa: F811
     run_dir, t = timeline([MID, UP], at_read={1: 1})
     pending = []
-    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, pending=pending) == []
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, pending=pending, started=STARTED) == []
     assert pending == [PID] and t.killed == []
 
 
@@ -302,6 +334,8 @@ def test_every_placement_of_the_exec_chain_in_one_pass_is_killed_or_pending(runs
         return b"" if argv is None else b"".join(a.encode() + b"\x00" for a in argv)
 
     monkeypatch.setattr(manager_module, "_tool_pgids", lambda run_dir: [PID])
+    monkeypatch.setattr(manager_module, "_group_maybe_alive", lambda pgid: False)   # NEXT 190 a r1 m3: never the kernel
+    monkeypatch.setattr(manager_module, "_proc_pids", list)
     monkeypatch.setattr(manager_module, "_session_id", lambda pid: (step("sid"), pid)[1])
     monkeypatch.setattr(manager_module, "_proc_exe", lambda pid: step("exe").exe)
     monkeypatch.setattr(manager_module, "_proc_argv", lambda pid: step("argv").argv)
@@ -314,7 +348,7 @@ def test_every_placement_of_the_exec_chain_in_one_pass_is_killed_or_pending(runs
         clock.update(n=0, ts=ts, log=[])
         killed.clear()
         found = []
-        manager_module.kill_tool_groups(runs_root, RUN_TOOLS, pending=found)
+        manager_module.kill_tool_groups(runs_root, RUN_TOOLS, pending=found, started=STARTED)
         if not killed and not found:
             holes.append(" ".join(clock["log"]))
     assert holes == [], f"{len(holes)} placements neither killed nor pending, e.g. {sorted(set(holes))[:3]}"

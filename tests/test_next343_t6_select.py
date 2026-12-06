@@ -93,7 +93,7 @@ def same(got, want):
 
 
 # a well-formed device of each tier, and an entry it gets
-DEVICE = {EMB: dict(maker=HIK, product_ids=("cam-hikvision-model",)),
+DEVICE = {EMB: dict(maker=HIK, product_ids=("cam-hikvision-server",)),
           INFRA: dict(maker="Fortinet, Inc.", product_ids=("net-fortigate",))}
 
 
@@ -114,23 +114,23 @@ def test_embedded_by_maker_keeps_only_that_makers_kev_entries_in_input_order():
 
 
 def test_embedded_by_product_pattern_alone_matches_vendor_and_product():
-    hit = t("dahuasecurity", "ipc-hum7xxx_firmware")
-    same_vendor_other_product = t("dahuasecurity", "smart_parking_management")
-    not_kev = t("dahuasecurity", "ipc-hum7xxx_firmware", kev=False)
-    got = select([same_vendor_other_product, hit, not_kev], tier=EMB, maker=None, product_ids=("cam-dahua-model",))
+    hit = t("hp", "laserjet")
+    same_vendor_other_product = t("hp", "smart_parking_management")
+    not_kev = t("hp", "laserjet", kev=False)
+    got = select([same_vendor_other_product, hit, not_kev], tier=EMB, maker=None, product_ids=("prn-hp-ews",))
     same(got, [hit])
 
 
 def test_embedded_never_takes_high_or_critical_entries_that_are_not_kev():
     e = [t("hikvision", HIK_FW, severity=s, kev=False) for s in ("critical", "high")]
-    assert select(e, tier=EMB, maker=HIK, product_ids=("cam-hikvision-model",)) == ()
+    assert select(e, tier=EMB, maker=HIK, product_ids=("cam-hikvision-server",)) == ()
 
 
 def test_r2_embedded_with_a_product_known_takes_only_its_pairs_never_the_makers():
     """T6 r2 (NIT-3 ruling): a known embedded pattern means its pairs alone, as on infrastructure (r1 it was the union)."""
-    by_product = t("dahuasecurity", "ipc-hum7xxx_firmware")
+    by_product = t("hp", "laserjet")
     by_maker = t("hikvision", HIK_FW)
-    got = select([by_product, by_maker], tier=EMB, maker=HIK, product_ids=("cam-dahua-model",))
+    got = select([by_product, by_maker], tier=EMB, maker=HIK, product_ids=("prn-hp-ews",))
     same(got, [by_product])
 
 
@@ -323,7 +323,7 @@ def test_r1_other_remapped_rows_still_count_on_the_vendor():
 def test_r1_a_camera_pattern_on_infrastructure_gives_no_high_or_critical_entry(severity, maker):
     m = {"none": None, "unknown": "Unknown vendor"}[maker]
     e = [t("hikvision", HIK_FW, severity=severity, kev=False), t("hikvision", "other", severity=severity, kev=False)]
-    assert select(e, tier=INFRA, maker=m, product_ids=("cam-hikvision-model",)) == ()
+    assert select(e, tier=INFRA, maker=m, product_ids=("cam-hikvision-server",)) == ()
 
 
 @pytest.mark.parametrize("severity", ("critical", "high"))
@@ -338,14 +338,14 @@ def test_r1_a_pattern_of_the_other_tier_beside_one_of_this_tier_adds_nothing():
     hik = t("hikvision", HIK_FW, kev=False)
     hik_kev = t("hikvision", HIK_FW)
     fos = t("fortinet", "fortios", kev=False)
-    same(select([hik, hik_kev, fos], tier=INFRA, maker=None, product_ids=("cam-hikvision-model", "net-fortigate")),
+    same(select([hik, hik_kev, fos], tier=INFRA, maker=None, product_ids=("cam-hikvision-server", "net-fortigate")),
          [fos])
 
 
 def test_r1_a_pattern_of_the_other_tier_does_not_make_the_product_known():
     """A camera title on a Fortinet card counts for nothing: the card's vendor rule applies, as with no pattern."""
     kev, crit = t("fortinet", "fortiweb"), t("fortinet", "fortiweb", kev=False)
-    same(select([kev, crit], tier=INFRA, maker="Fortinet, Inc.", product_ids=("cam-hikvision-model",)), [kev, crit])
+    same(select([kev, crit], tier=INFRA, maker="Fortinet, Inc.", product_ids=("cam-hikvision-server",)), [kev, crit])
 
 
 # --- tiers that get nothing ---------------------------------------------------------------------------------------------
@@ -371,7 +371,7 @@ NO_TIER["always-equal"] = _AlwaysEqual("infrastructure")
 def test_any_tier_but_embedded_or_infrastructure_gets_nothing(label):
     e = [t("fortinet", "fortios"), t("fortinet", "fortios", kev=False), t("hikvision", HIK_FW)]
     assert select(e, tier=NO_TIER[label], maker="Fortinet, Inc.", product_ids=("net-fortigate",)) == ()
-    assert select(e, tier=NO_TIER[label], maker=HIK, product_ids=("cam-hikvision-model",)) == ()
+    assert select(e, tier=NO_TIER[label], maker=HIK, product_ids=("cam-hikvision-server",)) == ()
 
 
 @pytest.mark.parametrize("tier", (EMB, INFRA))
@@ -410,13 +410,13 @@ def test_entry_vendor_and_product_are_lowercased_before_matching():
     a = t("CISCO", "IOS_XE")
     b = t("Hikvision", "DS-2CD2032-I_FIRMWARE")
     same(select([a], tier=INFRA, maker=None, product_ids=("net-cisco-ios-server",)), [a])
-    same(select([b], tier=EMB, maker=None, product_ids=("cam-hikvision-model",)), [b])
+    same(select([b], tier=EMB, maker=None, product_ids=("cam-hikvision-server",)), [b])
 
 
 @pytest.mark.parametrize("product", ("ios_xe2", "ios-xe", "iosxe", "ios_x", "", None))
 def test_entry_product_must_equal_a_pattern_product(product):
     assert select([t("cisco", product)], tier=INFRA, maker=None, product_ids=("net-cisco-ios-server",)) == ()
-    assert select([t("hikvision", product)], tier=EMB, maker=None, product_ids=("cam-hikvision-model",)) == ()
+    assert select([t("hikvision", product)], tier=EMB, maker=None, product_ids=("cam-hikvision-server",)) == ()
 
 
 def test_entry_with_no_vendor_matches_nothing_but_a_null_product_still_matches_by_maker():
@@ -429,7 +429,7 @@ def test_a_pattern_id_for_another_tier_counts_for_nothing():
     """[J] a product pattern counts only for the tier its class earns: a camera with a FortiGate title, or network gear
     with a camera model title, gets nothing from that pattern."""
     assert select([t("fortinet", "fortios")], tier=EMB, maker=None, product_ids=("net-fortigate",)) == ()
-    assert select([t("hikvision", HIK_FW)], tier=INFRA, maker=None, product_ids=("cam-hikvision-model",)) == ()
+    assert select([t("hikvision", HIK_FW)], tier=INFRA, maker=None, product_ids=("cam-hikvision-server",)) == ()
 
 
 @pytest.mark.parametrize("pid", ("net-fortigate2", "NET-FORTIGATE", "net-fortigate,hv-esxi", "", "fortinet"))
@@ -763,8 +763,8 @@ def _corpus():
 CORPUS_MAKERS = (None, "Unknown vendor", "Fortinet, Inc.", HIK, "Hewlett Packard Enterprise", "HP Inc.", "Cisco Meraki",
                  "Ruckus Wireless", "ASUSTeK COMPUTER INC.", "Dell Inc.", "Mist Systems, Inc.", "Yealink(Xiamen) Network "
                  "Technology Co.,Ltd.")
-CORPUS_IDS = ((), ("net-fortigate",), ("hv-esxi",), ("hv-proxmox",), ("cam-hikvision-model",), ("prn-hp-ews",),
-              ("net-cisco-ios-ssh",), ("hv-esxi", "cam-hikvision-model"), ("cam-dahua-model", "prn-hp-ews"))
+CORPUS_IDS = ((), ("net-fortigate",), ("hv-esxi",), ("hv-proxmox",), ("cam-hikvision-server",), ("prn-hp-ews",),
+              ("net-cisco-ios-ssh",), ("hv-esxi", "cam-hikvision-server"), ("prn-hp-ews", "cam-hikvision-server"))
 
 
 @pytest.mark.parametrize("tier", (EMB, INFRA))

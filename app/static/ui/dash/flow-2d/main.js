@@ -2,8 +2,8 @@
 // Banks (one per asset class) -> one scanning gate (fill = state.progress) + a holding lane -> severity shelves.
 // Data: only `feed` and `ctx.model`. Everything drawn is a device, a count from the feed, or the run's progress.
 const NS = 'http://www.w3.org/2000/svg';
-const PHONE = { endpoint: 'Endpoints', server: 'Servers', network: 'Network', iot: 'Printer, camera', internet: 'Internet-facing', unknown: 'Not identified' };
-const SHORT = { endpoint: 'Endpoints', server: 'Servers', network: 'Network', iot: 'Printers, cameras', internet: 'Internet-facing', unknown: 'Not identified' };
+const PHONE = { endpoint: 'Endpoints', server: 'Servers', windows: 'Windows', network: 'Network', iot: 'Printer, camera', internet: 'Internet-facing', unknown: 'Not identified' };
+const SHORT = { endpoint: 'Endpoints', server: 'Servers', windows: 'Windows', network: 'Network', iot: 'Printers, cameras', internet: 'Internet-facing', unknown: 'Not identified' };
 const TRAYS = ['critical', 'high', 'medium', 'low', 'unknown', 'none', 'unchecked', 'fragile'];   // unknown = matches with no score
 
 export function mount(el, feed, ctx) {
@@ -374,7 +374,7 @@ export function mount(el, feed, ctx) {
 
   function cloudWordOf() { return (feed.meta.services || []).some((x) => x.group === 'Cloud' && x.status === 'live') ? 'Connected' : 'Not connected'; }
   // bank label: the longest whole-word name that fits the measured room, at 13 px then 12 px; never cut mid-word
-  const BANK_NAMES = { endpoint: ['Endpoints'], server: ['Servers'], network: ['Network devices', 'Network'], iot: ['Printers, cameras', 'Printers & cams'], internet: ['Internet-facing', 'Internet'], unknown: ['Not identified', 'Unidentified'] };
+  const BANK_NAMES = { endpoint: ['Endpoints'], server: ['Servers'], windows: ['Windows'], network: ['Network devices', 'Network'], iot: ['Printers, cameras', 'Printers & cams'], internet: ['Internet-facing', 'Internet'], unknown: ['Not identified', 'Unidentified'] };
   function fitLabel(b, n) {
     const room = b.w - 31 - 10 - (n ? measure(fmt(n), 'f2-bank-n') + 8 : 0);
     const names = BANK_NAMES[b.id] || [b.label];

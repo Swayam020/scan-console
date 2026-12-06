@@ -7,6 +7,7 @@ the console has no business handing those out. The shared checks here (`_held`, 
 are read by the feed (app/web_ui.py), the analyst routes and the unknowns page, so a held run reads the same
 everywhere."""
 import json
+import logging
 import re
 from datetime import datetime
 
@@ -22,6 +23,7 @@ from scanengine.site import SiteError, load_site
 from scanengine.sitelock import LockHeld, acquire, acquire_print
 
 router = APIRouter()
+LOG = logging.getLogger("scan-console.runs")   # the report route's audit line when run.json cannot be updated (NEXT 438)
 
 # What /files may serve, in the order /ui Reports lists them (loopback only). Everything else a run folder holds —
 # audit.jsonl, the stage logs, run.json.tmp, the rule-stats.json.tmp its atomic write renames —
@@ -90,7 +92,7 @@ def versions_held(c, site: str, run_id: str, state, run_dir) -> bool:
         from app.web_ui import _stop_held
         return bool(state.get("state") != "stopped" or stop_unconfirmed(run_dir)
                     or (not c.readonly and _stop_held(c, site, run_id)))
-    except Exception:                                   # noqa: BLE001  (any failure: hold)
+    except Exception:                                   # noqa: BLE001  (any failure: hold); broad: fail closed: any failure holds the Stop answer
         return True
 
 
@@ -178,14 +180,18 @@ def make_report(request: Request, site: str, run_id: str, token: str = Form(defa
         lock = acquire(run_dir.parent, shared=True)         # the run's own site, the purge's territory
     except LockHeld:
         raise HTTPException(status_code=409,
-                            detail=f"site {site} is busy: a purge holds {run_dir.parent}")
+                            detail=f"site {site} is busy: a purge holds {run_dir.parent}") from None
     try:                                           # whatever happens below gives the site lock back
         try:                                       # exclusive, non-blocking, per run folder, across processes (NEXT 104)
             printing = acquire_print(run_dir)
         except LockHeld as held:
-            raise HTTPException(status_code=409, detail=str(held))
+            raise HTTPException(status_code=409, detail=str(held)) from None
         try:
             report.generate(run_dir, loaded, datetime.now().astimezone())
+            try:                                   # NEXT 438: as `scan report` does, after a print that made the PDFs
+                report.record_remade(run_dir, site, datetime.now().astimezone())
+            except OSError as exc:
+                LOG.warning("report made, run.json not updated (%s): site %s run %s", type(exc).__name__, site, run_id)
         except report.PrintError as exc:
             raise HTTPException(status_code=503, detail=str(exc))
         except report.ReportError as exc:

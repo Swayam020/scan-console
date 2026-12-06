@@ -7,6 +7,7 @@ import subprocess
 
 import pytest
 
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 from pathlib import Path
 
@@ -31,7 +32,7 @@ const recs = new Map({json.dumps(recs)}.map((r) => [r.id, {{ lit: true, sure: tr
 const sc = {{ recs: () => recs }}; let picked = {json.dumps(picked)};
 {_src()}
 console.log(JSON.stringify(tagIds()));"""
-    r = subprocess.run([path, "--input-type=module", "-e", src], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, "--input-type=module", "-e", src], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 

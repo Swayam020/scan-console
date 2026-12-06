@@ -73,7 +73,9 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
     manager = make_manager(runs_root, launcher, clock, sites_root=sites_root,
                            quickstart_launcher=quickstart_launcher)
     readonly = lan_addr is not None
-    app = FastAPI(title="Scan console", docs_url=None, redoc_url=None)
+    # no FastAPI docs or schema endpoints: the console is a UI, not a published API
+    # (NEXT 466b). docs_url/redoc_url were already off; openapi_url is the route itself.
+    app = FastAPI(title="Scan console", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.console = Console(runs_root, sites_root, manager, make_templates(),
                                 readonly=readonly)
     app.state.manager = manager

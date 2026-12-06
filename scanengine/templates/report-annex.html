@@ -72,7 +72,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <tbody>
 {# An edge is named under the device's other names, and its ports say what they describe; a device
    the run labelled as one has both, and no other device has either. #}
-{% for d in appendix_inventory %}<tr><td class="mono">{{ d.id }}</td><td class="mono">{{ d.other_ips | join(", ") or "—" }}</td><td>{{ d.name }}{% for line in d.cdn or [] %}<div class="quiet">{{ line }}</div>{% endfor %}</td><td>{{ d.vendor or "not identified" }}</td><td>{% if d.guess %}<span class="guess-h">{{ guess_heading }}</span><br>{{ d.guess.name }}<br><span class="mut">{{ d.guess.why }}</span>{% else %}{{ d.role | role_word }}{% endif %}</td>{% if coverage.siem_configured %}<td>{{ d.agent }}</td>{% endif %}<td>{{ d.ports }}{% if d.ports_note %}<div class="quiet">{{ d.ports_note }}</div>{% endif %}</td></tr>
+{% for d in appendix_inventory %}<tr><td class="mono">{{ d.id }}</td><td class="mono">{{ d.other_ips | join(", ") or "—" }}</td><td>{{ d.name }}{% for line in d.cdn or [] %}<div class="quiet">{{ line }}</div>{% endfor %}</td><td>{{ d.vendor or "not identified" }}</td><td>{% if d.guess %}<span class="guess-h">{{ guess_heading }}</span><br>{{ d.guess.name }}<br><span class="mut">{{ d.guess.why }}</span>{% else %}{{ d.role | role_word }}{% endif %}</td>{% if coverage.siem_configured %}<td>{{ d.agent }}</td>{% endif %}<td>{{ d.ports }}{% if d.ports_note %}<div class="quiet">{{ d.ports_note }}</div>{% endif %}{% if d.role_why %}<div class="quiet">No role — {{ d.role_why }}</div>{% endif %}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if appendix_inventory | selectattr("guess") | list %}<p class="note" id="annex-guess-legend">{{ guess_heading }}: {{ guess_caption }}. These devices are counted as Not identified yet.</p>{% endif %}
@@ -80,6 +80,21 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <p class="empty">Nothing was found: this run's inventory is empty.</p>
 {% endif %}
 {% if likely_role_errors %}<p class="note" id="annex-guess-gaps">Entries of the device type table (config/likely-roles.yml) that could not be read, so they gave no type:</p><ul>{% for e in likely_role_errors[:20] %}<li>{{ e }}</li>{% endfor %}{% if likely_role_errors | length > 20 %}<li>… and {{ likely_role_errors | length - 20 }} more</li>{% endif %}</ul>{% endif %}
+{# NEXT 507 (D7): the main report caps its new-device line at 8 and points here; the full list, and the rest of the
+   changes, are the annex's. Every address, no cap: this is the technical record. #}
+{% if changes %}
+<h3>Changes since the previous run</h3>
+<p class="quiet">Compared with run {{ changes.previous }}{% if changes.previous_devices is not none %} ({{ changes.previous_devices | plural("device") }}){% endif %}. Every new device and every device no longer seen is listed here; the main report shows only the first {{ changes.new_cap }} new devices.</p>
+<ul>
+<li>New devices: {{ changes.new | join(", ") if changes.new else "none" }}</li>
+<li>Devices no longer seen: {{ changes.gone | join(", ") if changes.gone else "none" }}</li>
+{% for c in changes.changes %}<li>{{ c.device }}: {% set parts = [] %}{% if c.opened %}{% set _ = parts.append((c.opened | join(", ")) ~ " newly seen open") %}{% endif %}{% if c.closed %}{% set _ = parts.append((c.closed | join(", ")) ~ " no longer seen open") %}{% endif %}{% if c.filtered %}{% set _ = parts.append((c.filtered | join(", ")) ~ " no longer " ~ ("answers" if c.filtered | length == 1 else "answer") ~ " (filtered)") %}{% endif %}{{ parts | join("; ") if parts else "no port change" }}{% for v in c.versions %}; {{ v }}{% endfor %}</li>
+{% endfor %}
+{% if changes.changes | selectattr("filtered") | list %}<li>A port that no longer answers (filtered) was not seen open in this scan; a filter or lost replies can hide an open port.</li>{% endif %}
+{% if changes.versions_unchecked %}<li>Version changes not checked, because {% if changes.versions_baseline_left_out %}the earlier run left its version check out{% else %}the earlier run's version calls failed on them{% endif %}: {{ changes.versions_unchecked | join(", ") }}</li>{% endif %}
+{% if changes.agents %}<li>Agent coverage: {{ changes.agents.before }} agented before, {{ changes.agents.after }} now</li>{% endif %}
+</ul>
+{% endif %}
 
 </section>
 
@@ -124,7 +139,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <table class="grid">
 <thead><tr><th>Device</th><th>Name</th><th>Templates that matched</th></tr></thead>
 <tbody>
-{% for w in appendix_web %}<tr><td class="mono">{{ w.id }}</td><td>{{ w.name }}</td><td>{% for t in w.templates %}{{ t }}{% if t in w.carried %} (carried from run {{ w.carried[t].carried_from }}, last checked in run {{ w.carried[t].checked_in }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
+{% for w in appendix_web %}<tr><td class="mono">{{ w.id }}</td><td>{{ w.name }}</td><td>{% for t in w.templates %}{{ t }}{% if w.where[t] %} on {{ w.where[t] }}{% endif %}{% if t in w.carried %} (carried from run {{ w.carried[t].carried_from }}, last checked in run {{ w.carried[t].checked_in }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% else %}
@@ -139,14 +154,13 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 {% for w in ws.rows %}<tr><td class="mono">{{ w.id }}{% if w.name != w.id %} ({{ w.name }}){% endif %}</td><td class="mono">{{ w.url }}</td><td>{{ w.status if w.status is not none else "–" }}</td><td>{{ w.server or "–" }}</td><td>{{ w.tech or "–" }}</td><td>{{ w.title or "–" }}</td></tr>
 {% endfor %}</tbody>
 </table>
-{% if ws.more %}<p class="quiet">… and {{ ws.more }} more web services, not listed.</p>{% endif %}
 {% if ws.state == "partial" %}<p class="quiet">The web step was partial: it failed on some of the hosts it asked, so this table covers only some hosts (see the methodology).</p>{% endif %}
 {% if kpis.fragile or kpis.partly_fragile %}<p class="quiet">Fragile addresses were left alone (no web checks), so none is listed.</p>{% endif %}
 {% else %}
 <p class="empty">{% set st = ws.state %}{% if st == "absent" %}Web services were not checked in this run: this run's profile has no web step (see the methodology).{% elif st == "skipped" %}Web services were not checked in this run: the web step was skipped{% if ws.reason %}: {{ ws.reason }}.{% else %} (see the methodology).{% endif %}{% elif st == "failed" %}Web services were not checked in this run: the web step failed{% if ws.reason %}: {{ ws.reason }}{% endif %}.{% elif st == "partial" %}Web services were checked on only some hosts: the web step failed on some of the hosts it asked (see the methodology){{ fragile_aside }}. On those it reached, no web service answered.{% elif st != "done" %}Web services were not checked in this run: the web step has no result recorded (see the methodology).{% elif ws.httpx_missing %}Web services could not be listed: the web step's output file is missing from this run{{ fragile_aside }}.{% else %}No web service answered, so there is no web-service table{{ fragile_aside }}.{% endif %}</p>
 {% endif %}
 {% if appendix_certs %}
-{% if appendix_certs.rows or appendix_certs.past_end or appendix_certs.https %}<h3>Certificates the web check was shown</h3>{% endif %}
+{% if appendix_certs.rows or appendix_certs.past_end or appendix_certs.https or appendix_certs.tls %}<h3>Certificates the {{ appendix_certs.source }} was shown</h3>{% endif %}
 {% if appendix_certs.rows %}
 <p class="note">These notes are not findings: they are not in the plan and not in any count. A certificate the scanner saw past its end date is a finding of its own, in the plan. Each note reads the certificate the scanner was shown, against the scan's start time.</p>
 <table class="grid cert-notes">
@@ -392,7 +406,7 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 {% if method.stages %}<table class="grid">
 <thead><tr><th>Step</th><th>State</th><th>What it recorded</th><th>Its own reason</th></tr></thead>
 <tbody>
-{% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ st.state }}</td><td class="mono">{% if st.counts %}{% for k, v in st.counts.items() if k not in ("estimate_s", "actual_s") + counts_not_shown %}{{ k }}={{ v | annex_count }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}—{% endif %}</td><td class="mono">{{ (st.reason | no_paths) or "—" }}</td></tr>
+{# NEXT 581 (defect 9, pen Q4): one counter per line, not one comma wall in the mono cell. #}{% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ st.state }}</td><td class="mono">{% if st.counts %}{% for k, v in st.counts.items() if k not in ("estimate_s", "actual_s") + counts_not_shown %}{{ k }}{% if k in grouped_counts and grouped_counts[k] in st.counts %} (result lines){% endif %}={{ v | annex_count }}{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}—{% endif %}</td><td class="mono">{{ (st.reason | no_paths) or "—" }}</td></tr>
 {% endfor %}</tbody>
 </table>{% else %}<p class="quiet">This run recorded no stages.</p>{% endif %}
 {% if scan_gaps and scan_gaps.version_hosts %}<p class="quiet">Version detection failed: {% for h in scan_gaps.version_hosts %}<span class="mono">{{ h.ip }}</span> ({{ h.reason }}){% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}

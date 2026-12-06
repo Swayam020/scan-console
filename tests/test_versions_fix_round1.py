@@ -46,7 +46,12 @@ def test_partial_is_a_problem_state_everywhere():
     assert report.failed_scan_stages(st) == ["versions"]
     assert views.failed_stages({"versions": {"state": "partial"}}) == ["versions"]
     assert cli.exit_code(st) == 1
-    assert not diff._comparable(st)
+    # item 4 #4 (29 Nov): the analyst post stage no longer voids a baseline, so this run is versions-partial only, which PARTIAL-1
+    # (23 Nov, after this test) keeps comparable; a partial SCAN stage other than versions still voids it
+    assert diff._comparable(st)
+    assert not diff._comparable(state_with(discover="done", ports="partial", analyst="partial"))
+    # NEXT 458a: the old run page's stage words are gone from views.py (it keeps the run-state word only); /ui says them from
+    # the feed, so this pin follows the kept helper
     assert views.run_label("partial") == "Partial"
 
 

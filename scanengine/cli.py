@@ -80,11 +80,18 @@
                       [--ranges A,B] [--hosts H1,H2] [--approved-on YYYY-MM-DD]
                       [--sector S] [--frameworks F1,F2]
                       [--network-limit [--limit-rps N] [--limit-pps N]]
+                      [--cred-hosts A,B --cred-methods smb-registry
+                       [--cred-timeout N] [--cred-max-hosts N]]
                       an approval covers ranges, hostnames, or both: at least one of the two;
                       it runs at standard speed (scale) unless the client's network has a
                       traffic limit or sensitive equipment (--network-limit: today, capped by
-                      the client's numbers if its IT team gave any)
-  scan engagement check --site S --id ID --profile P (--range CIDR | --host NAME)
+                      the client's numbers if its IT team gave any). The optional `credentialed:`
+                      clause names the hosts of these ranges the scanner may log into, and how
+                      (M6b-win): inside the approval's checksum, so an edit is a refusal; hosts
+                      without methods is a usage error
+  scan engagement check --site S --id ID --profile P (--range CIDR | --host NAME) [--stages a,b]
+                      [--stages is what makes a named `winreg` ask for that clause: a run from a
+                      profile's stage list never does, and the stage skips itself]
   scan doctor --site S [--detect] [--probe] [--json] [--confirm KIND [--operator NAME]]
              [--profile quick|standard|full]
                                       what this host cannot do and what this site's folder lacks,
@@ -162,10 +169,6 @@ nothing deleted, the plan kept for the next dry run).
 """
 import argparse
 import contextlib
-import csv
-import io
-import hashlib
-import http.client
 import ipaddress
 import json
 import os
@@ -175,18 +178,28 @@ import signal
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 import urllib.error
 import urllib.request
 from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
+from typing import cast
 
-from scanengine import (accuracy, analyst, authorisation, authority, baseline, cdn, doctor, engagement, engineversion,
-                        environment, estimate, evalcorpus,
-                        hostscope, inventory, onboarding, oui, purge, purge_delete, report,
-                        prestart, report_plan, report_vulns, resolve, rulestats, scopeprop, siem, tools, vulns)
+# NEXT 520 (move only): the command modules below import these for themselves; they stay bound on
+# scanengine.cli as `import X as X` re-exports because tests and app code use the module objects through
+# this module (cli.analyst, cli.tools, cli.vulns, ...), which patch the same module objects.
+import csv as csv
+import hashlib as hashlib
+import http.client as http  # noqa: F401 - re-exported: cli.http was an attribute of this module
+import io as io
+import tempfile as tempfile
+from scanengine import (accuracy as accuracy, analyst as analyst, devname as devname,
+                        evalcorpus as evalcorpus, report_plan as report_plan,
+                        report_vulns as report_vulns, rulestats as rulestats)
+from scanengine import (authorisation, authority, baseline, cdn, doctor, engagement, engineversion,
+                        environment, estimate, hostscope, inventory, loadavg, onboarding, oui, purge,
+                        purge_delete, report, prestart, resolve, scopeprop, siem, tools, vulns)
 from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.authority import effective_time_budget
@@ -194,16 +207,17 @@ from scanengine.grammar import Ctx
 from scanengine.guard import Guard, HvSources, scrub_nuclei_jsonl
 from scanengine.text import plural
 from scanengine import hostnet, samehost, sitecover, sitekey
-from scanengine.intensity import (DEFAULT_INTENSITY, approval_intensity, resolve_intensity, speed_summary,
-                                  tls_parallel_source)
+from scanengine.intensity import (DEFAULT_INTENSITY, resolve_intensity, tls_parallel_source)
+from scanengine.intensity import (approval_intensity as approval_intensity,
+                                  speed_summary as speed_summary)
 from scanengine.inventory import agent_active, agent_not_reporting, agent_status_unknown
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import (COUNTS_NOT_SHOWN, PROBLEM_STATES, RUN_ID_RE, RunState, run_id_ok, StageState, attached_links, local_ips, new_run_dir, now_iso,
                             private_mkdir, scanner_route_for)
 from scanengine.scope import NameMap, host_bits_refusal, load_cidrs
 from scanengine.scope import link_edges as scope_link_edges
-from scanengine.site import (NAME_RE, Retention, Site, SiteError, load_site, scope_sha256,
-                             sites_dir)
+from scanengine.site import (AnalystConfig, NAME_RE, Retention, Site, SiteError, load_site,
+                             scope_sha256, sites_dir)
 from scanengine.sitelock import PRINT_ORPHAN_HINT, LockHeld, acquire, acquire_print
 from scanengine.stages import StageContext, discover, ports, versions
 
@@ -225,6 +239,10 @@ PURGE_CLASSES = ("raw", "derived", "record")
 OLDER_THAN_RE = re.compile(r"^(?P<days>\d+)d$")
 COMPLIANCE_FLOOR_DAYS = 180
 UNCLASSIFIED_HEADING = "unclassified (kept: this plan knows no class for it)"
+# the engagement gate's credentialed half (M6b-win Task 2): the one stage that cannot run without an
+# approved `credentialed:` clause, and the method it logs in with. Only `--stages` can ask for it —
+# a stage coming from a profile's own list skips itself instead of refusing the run.
+CREDENTIALED_STAGE, CRED_METHOD = "winreg", "smb-registry"
 
 
 def runs_dir() -> Path:
@@ -337,7 +355,7 @@ def _redetect_env(site: Site, now: datetime, infos: dict) -> None:
     try:
         environment.write(site.dir, environment.detect(site, _host_probes(), now=now,
                                                        tools_infos=infos))
-    except Exception:                         # noqa: BLE001 - an annotation, not a gate; see above
+    except Exception:                         # noqa: BLE001 - an annotation, not a gate; see above; broad: an annotation, not a gate: a descriptor failure never refuses the run
         pass
 
 
@@ -399,6 +417,8 @@ def unconfirmed_stops(root: Path) -> list[str]:
                 pass
     return out
 
+
+NO_PRINT_AT_START = f"{report.NO_CHROME}: this run's report stage will fail to print the PDF report"
 
 
 def cmd_run(args) -> int:
@@ -466,13 +486,14 @@ def cmd_run(args) -> int:
         # deny, fragile, intensity, statement, host). Every problem is printed; nothing below runs
         # until there are none.
         now = datetime.now().astimezone()
-        auth, problems = authority.free_authority(site, scope, now)
+        free_auth, problems = authority.free_authority(site, scope, now)
         for problem in problems:
             _refused(problem)
         if problems:
             return 2
-        if auth is None:                            # no authority and no reason: still a refusal
+        if free_auth is None:                       # no authority and no reason: still a refusal
             return _refused(FREE_NOT_JUDGED)
+        auth = free_auth                            # narrowed here, so every read below is one authority
         (judged,) = auth.ranges
         if target_range is None:
             target_range = judged                   # the run's one range is the judged CIDR [R:M1]
@@ -499,8 +520,9 @@ def cmd_run(args) -> int:
         except SiteError:
             scope_hash = None
     else:
-        # the engagement gate (spec §8b): the approval, the window, the range, the profile and the
-        # scope hash. Every problem is printed; nothing below runs until there are none.
+        # the engagement gate (spec §8b): the approval, the window, the range, the profile, the scope
+        # hash, and the credentialed clause when `--stages` named the stage that needs one. Every
+        # problem is printed; nothing below runs until there are none.
         eng = engagement.load_engagement(site, args.engagement)
         approval_hash = engagement.engagement_checksum(eng)   # which approval, not just which id
         now = datetime.now().astimezone()
@@ -513,7 +535,8 @@ def cmd_run(args) -> int:
         except SiteError:
             scope_hash = None
         problems = engagement.check(eng, site, args.range, args.profile, now=now,
-                                    current_sha256=scope_hash)
+                                    current_sha256=scope_hash,
+                                    needs_credentialed=_needs_credentialed(args.stages))
         for name in names:
             # a name is gated the way a range is: this approval must carry it, and the site's own
             # scope.hosts must still allow it as that file reads now. The other problems repeat per
@@ -537,15 +560,15 @@ def cmd_run(args) -> int:
     if names:
         named = resolve_targets(names, scope, resolve=resolver, patterns=site.host_patterns(),
                                 exclude=mine, edges=scope_link_edges(links))
-        for refusal in named.refused_names:
-            _refused(f"scan: target {refusal['name']} refused: {refusal['reason']}")
+        for refused_name in named.refused_names:
+            _refused(f"scan: target {refused_name['name']} refused: {refused_name['reason']}")
         if not named.ok:
             return 2
         scope = scope.with_names(named.name_map())
     label = resolve.run_target_label(target_range, names)
     window = baseline.path(site.baseline_file)
     if site.baseline_file is not None and not args.no_baseline and \
-            (not window.parent.is_dir() or not os.access(window.parent, os.W_OK)):
+            (window is None or not window.parent.is_dir() or not os.access(window.parent, os.W_OK)):
         # a scan without its baseline window looks like an incident, so refuse before starting
         return _refused(f"baseline file {window} is not writable; fix it or pass --no-baseline")
     infos = tools.inventory(probe=True)
@@ -606,15 +629,15 @@ def cmd_run(args) -> int:
         # run's acknowledgement in their place (D-24a)
         by = ({"authorisation": auth.id, "authorisation_checksum": auth.checksum} if free
               else {"engagement": auth.id, "engagement_checksum": auth.checksum})
-        audit_extra = {"site": site.name, **by, "scope_sha256": scope_hash,
-                       "profile_sha256": profile_sha}
+        audit_extra: dict[str, object] = {"site": site.name, **by, "scope_sha256": scope_hash,
+                                          "profile_sha256": profile_sha}
         if named is not None:
             # which name answered to which address, on every audit line; not `targets`, the key the
             # guard's own ALLOWED record uses for the call's targets (guard merges record over extra)
             audit_extra["name_targets"] = {t.name: list(t.addresses) for t in named.items}
         # which address to ask the routing table about, so run.json says which interface this run leaves
         # by: the range's first in-scope address, or a name run's first resolved one (no range to ask)
-        probe = targets[0] if targets else named.addresses()[0]
+        probe = targets[0] if targets else cast(resolve.Targets, named).addresses()[0]
         scanner_src, scanner_dev = scanner_route_for(probe)    # one `ip route get`: source address + interface
         state = RunState(id=run_dir.name, range=label, profile=args.profile, started=now_iso(),
                          scanner_ip=scanner_src,
@@ -661,6 +684,8 @@ def cmd_run(args) -> int:
         # excludes nothing (`scanengine/doctor.py`: NO_DENY), said once, like the note above it
         if deny_gap:
             print(f"scan: warning: {deny_gap}", file=sys.stderr)
+        if report.find_chrome() is None:            # NEXT 438: said as the run starts, not when its report stage fails
+            print(f"scan: warning: {NO_PRINT_AT_START}", file=sys.stderr)
         # the guard sees the run's name→address map, the one `scope` already carries: a call naming a
         # host is allowed only pinned to one of the addresses this run resolved that name to
         guard = Guard(Ctx(scope, run_dir, site.nuclei_templates, scope.name_addresses),
@@ -697,18 +722,19 @@ def cmd_run(args) -> int:
                            # None = no budget, today's run; pipeline.BUDGET_STAGES
                            time_budget_s=effective_time_budget(site.time_budget_s, auth.time_budget_s))
         if not args.no_baseline:
-            notes = [baseline.SMB_ANON_NOTE] if "smb" in selected else None
+            baseline_notes = [baseline.SMB_ANON_NOTE] if "smb" in selected else None
             baseline.append_start(state.id, state.scanner_ip, label, args.profile,
                                   _site_clock(state.started, site),
                                   tz_label=site.tz_label(now), site=site.name, path=site.baseline_file,
-                                  notes=notes)
+                                  notes=baseline_notes)
         install_stop_handler(guard)
         try:
             state = run_pipeline(state, ctx, _oui_table())
         finally:
             guard.sweep_nuclei_raw(running_too=True)    # NEXT 361 r1: the run's end, however it ended
         if not args.no_baseline:
-            baseline.mark_end(state.id, _site_clock(state.finished, site), path=site.baseline_file)
+            # run_pipeline set `finished` before it returned (pipeline.py: the last save), so it is a stamp here
+            baseline.mark_end(state.id, _site_clock(cast(str, state.finished), site), path=site.baseline_file)
     finally:
         lock.release()                              # a killed engine drops it with its fd
     for name, s in state.stages.items():
@@ -780,7 +806,7 @@ def cmd_rebuild(args) -> int:
             # one would be; an unreadable versions.xml leaves the versions.json that is there
             try:
                 versions.derive(run_dir)
-            except Exception as exc:                          # noqa: BLE001 - half-written tool output
+            except Exception as exc:                          # noqa: BLE001 - half-written tool output; broad: half-written tool output: warns and keeps versions.json
                 print(f"scan: warning: versions.xml not re-derived ({exc}); kept versions.json",
                       file=sys.stderr)
         if finished is None:
@@ -811,7 +837,7 @@ def _analyse(run_dir: Path, site: Site, scope, table: dict, target_range: str,
         analyse(run_dir, CONFIG, scope, table, target_range, profile,
                 site_rules=site.rules_file(), coverage=site.coverage,
                 scope_sha256=scope_sha256(site.dir), exceptions=items, today=date.today())
-    except Exception as exc:                            # noqa: BLE001 - a torn artefact of the run
+    except Exception as exc:                            # noqa: BLE001 - a torn artefact of the run; broad: a torn artefact of the run: analysis failed, never a crash
         print(f"scan: analysis failed ({type(exc).__name__}: {exc})", file=sys.stderr)
         return False
     return True
@@ -856,6 +882,10 @@ def _vulns_step(run_dir: Path, scope, oui_table: dict, only: frozenset | None = 
     run whose versions step was stopped): the lookup covers just the devices the console patches (feedview v_patched): an id
     or address in it, and not fragile (the site's fragile list as it reads now, as the console's); None: all of them."""
     started = now_iso()
+    try:
+        load = loadavg.snapshot()
+    except Exception:                   # noqa: BLE001 — a load read must never stop the lookup; broad: a load read must never stop the lookup
+        load = {}
     devices = samehost.merge(inventory.build(run_dir, oui_table, scope, cdn.load(CONFIG / "cdn.yml")))   # NEXT 401: as analyse
     if only is not None:
         devices = [d for d in devices if d.get("fragile") is not True and only & {d.get("id"), *(d.get("ips") or [])}]
@@ -864,8 +894,9 @@ def _vulns_step(run_dir: Path, scope, oui_table: dict, only: frozenset | None = 
               f"as the console shows them")
     res = vulns.run_vulns(run_dir, devices)
     state = RunState.load(run_dir)
+    counts = res.counts
     stage = StageState(state=res.state, reason=res.reason, started=started, finished=now_iso(),
-                       counts=res.counts)
+                       counts=dict(load) | counts if isinstance(counts, dict) else counts)
     later = ("analyse", *POST_STAGES)
     state.stages = ({k: v for k, v in state.stages.items() if k != "vulns" and k not in later}
                     | {"vulns": stage}
@@ -915,113 +946,29 @@ def cmd_report(args) -> int:
                 return _refused(str(exc))
             for path in (html_path, pdf_path, *report.annex_paths(run_dir)):    # and the annex (NEXT 168)
                 print(path)
+            try:                                    # NEXT 438: a failed report stage the print just made good
+                remade = report.record_remade(run_dir, name, datetime.now().astimezone())
+            except OSError as exc:                  # the PDFs are made: a failed audit/run.json write never loses them
+                print(f"scan report: warning: the report was made, but run.json still says the report stage failed: "
+                      f"{exc}", file=sys.stderr)
+                return 0
+            if remade:
+                print(f"run {run_dir.name}: report stage failed -> done (recorded in the site's audit log)")
+            else:                                   # NEXT 483: say when the stage was left failed
+                try:
+                    still_failed = getattr(RunState.load(run_dir).stages.get("report"), "state", None) == "failed"
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    # the PDFs are made: run.json changed or was corrupted between the print and this read,
+                    # so what it says now is unknown, and a traceback would only hide the good report
+                    print(f"scan report: warning: the report was made, but run.json could not be read again "
+                          f"to check the report stage: {exc}", file=sys.stderr)
+                    return 0
+                if still_failed:
+                    print(f"run {run_dir.name}: the report was made, but run.json still says the report stage failed "
+                          f"(it was not changed)")
             return 0
         finally:
             printing.release()
-    finally:
-        lock.release()
-
-
-def cmd_validate(args) -> int:
-    """ACC1: score a run against a ground-truth file. Reads only the run's inventory.json and the truth file; writes
-    accuracy.json beside them, under the site's shared lock like every other writer of run data. Exit 0 = clean,
-    1 = a miss, false positive, wrong or unchecked fact, 2 = refused (a bad truth file or inventory, a held lock, I/O)."""
-    if args.all or args.site:
-        return _validate_all(args)
-    if args.run_dir is None:
-        return _refused("scan validate: give a RUN_DIR, or --site S --all")
-    run_dir = Path(args.run_dir)
-    inv = run_dir / "inventory.json"
-    if not inv.is_file():
-        return _refused(f"{run_dir}: no inventory.json (run `scan rebuild` first, or this is not a run folder)")
-    truth_path = Path(args.truth)
-    try:
-        raw = truth_path.read_bytes()                  # read once: what is hashed is what is scored
-        truth = accuracy.parse_truth(raw, truth_path)
-        devices = json.loads(inv.read_text(encoding="utf-8"))
-        accuracy.check_inventory(devices)
-    except accuracy.TruthError as exc:
-        return _refused(str(exc))
-    except OSError as exc:
-        return _refused(f"scan validate: {exc}")
-    except ValueError as exc:
-        return _refused(f"{inv}: unreadable: {exc}")
-    result = accuracy.score(devices, truth)
-    doc = {"run": run_dir.name, "truth": str(truth_path), "truth_sha256": hashlib.sha256(raw).hexdigest(), **result}
-    lock, error = _site_lock(run_dir.parent)
-    if error:
-        return _refused(error)
-    try:
-        tmp = run_dir / "accuracy.json.tmp"
-        tmp.write_text(json.dumps(doc, indent=1), encoding="utf-8")
-        os.replace(tmp, run_dir / "accuracy.json")
-    except OSError as exc:
-        return _refused(f"{run_dir}: accuracy.json not written: {exc}")
-    finally:
-        lock.release()
-    print("\n".join(accuracy.summary_lines(result)))
-    return 0 if result["clean"] else 1
-
-
-def _validate_all(args) -> int:
-    """`scan validate --site S --all`: every run of the site scored against one truth file, into one index beside the
-    site's runs (run folders are not written). Exit by the latest scored run; 2 for a wrong call or nothing to score."""
-    if args.run_dir is not None:
-        return _refused("scan validate: give a RUN_DIR or --site S --all, not both")
-    if not (args.site and args.all):
-        return _refused("scan validate: --all needs --site S, and --site needs --all (one run is `scan validate RUN_DIR`)")
-    if not NAME_RE.fullmatch(args.site):
-        return _refused(f"invalid site name {args.site!r}: site name must match {NAME_RE.pattern}")
-    site_runs = runs_dir() / args.site
-    if not site_runs.is_dir():
-        return _refused(f"{site_runs}: no runs folder for site {args.site!r}")
-    truth_path = Path(args.truth)
-    try:
-        raw = truth_path.read_bytes()                  # read once: what is hashed is what is scored
-        truth = accuracy.parse_truth(raw, truth_path)
-    except accuracy.TruthError as exc:
-        return _refused(str(exc))
-    except OSError as exc:
-        return _refused(f"scan validate: {exc}")
-    # the shared site lock for the whole read-and-write, as for one run: a purge can't take run files from under the index
-    lock, error = _site_lock(site_runs)
-    if error:
-        return _refused(error)
-    try:
-        index = accuracy.index_runs(site_runs, truth)
-        print("\n".join(accuracy.trend_lines(index)))
-        if not index["runs"]:
-            return _refused(f"{site_runs}: no run with a readable inventory.json to score")
-        doc = {"site": args.site, "truth": str(truth_path), "truth_sha256": hashlib.sha256(raw).hexdigest(), **index}
-        out = site_runs / "accuracy-index.json"
-        tmp = out.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(doc, indent=1), encoding="utf-8")
-        os.replace(tmp, out)
-    except OSError as exc:
-        return _refused(f"{site_runs}: accuracy-index.json not written: {exc}")
-    finally:
-        lock.release()
-    return 0 if index["runs"][-1]["clean"] else 1
-
-
-def cmd_analyst(args) -> int:
-    from scanengine.analyst_validate import AnalystError
-    run_dir = Path(args.run_dir)
-    name, error = _run_site(run_dir, RunState.load(run_dir), args.site)
-    if error:
-        return _refused(error)
-    # the slow writer of the five: a model call sits between the read of the run and the write of
-    # its notes, which is exactly the room a purge needs to take a file out from under it.
-    lock, error = _site_lock(run_dir.parent)
-    if error:
-        return _refused(error)
-    try:
-        try:
-            analyst.run_analyst(run_dir, load_site(name), datetime.now().astimezone())
-        except (AnalystError, report.ReportError) as exc:
-            return _refused(str(exc))
-        print(run_dir / "analyst.md")
-        return 0
     finally:
         lock.release()
 
@@ -1032,102 +979,6 @@ def cmd_analyst(args) -> int:
 # `band`), so the export invents no arithmetic of its own. `cves_csv` is the one builder behind the
 # command and the console's `/cves.csv` download (`app/web_runs.py`), so the two cannot give one run
 # two answers.
-CVES_CSV_COLUMNS = ("ip", "hostname", "port", "product", "cve", "cvss", "severity", "kev",
-                    "epss", "tier", "status", "release", "fixed_version")
-FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")   # a value a spreadsheet would run (OWASP)
-
-
-def _is_num(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
-def _cves_num(value) -> str:
-    """A CVSS or an EPSS as text, and empty for the row that has neither: no invented zero."""
-    return str(value) if _is_num(value) else ""
-
-
-def _cves_cell(value) -> str:
-    """One CSV cell — quoting is the `csv` module's — with the guard on the value itself, so a
-    banner of `=cmd` lands as `'=cmd` and a reader can still read the banner."""
-    text = "" if value is None else str(value)
-    return "'" + text if text[:1] in FORMULA_STARTS else text
-
-
-def _cves_sort_key(row: dict) -> tuple:
-    """ip, then port, then the tier order, then CVSS descending — an unknown CVSS last within its
-    tier — then the CVE id, so two equal rows still land in one order every time."""
-    cvss, port = row.get("cvss"), row.get("port")
-    return (report_vulns.addr_key(row.get("device") or ""), port or 0,
-            report_vulns.TIERS.index(report_vulns.tier(row)),
-            0 if _is_num(cvss) else 1, -(float(cvss) if _is_num(cvss) else 0.0),
-            str(row.get("cve") or ""))
-
-
-def _cves_inventory(run_dir: Path) -> tuple[dict, dict]:
-    """This run's inventory as the two lookups the CSV needs: device id to the name that
-    inventory gave it (the order the report reads, netbios then rdp then a TLS name then the id),
-    and (device, port) to the product string of the service the row matched. A missing or
-    unreadable inventory costs the rows their names, not the rows."""
-    try:
-        devices = json.loads((run_dir / "inventory.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        devices = []
-    by_id = {d["id"]: d for d in devices if isinstance(d, dict) and "id" in d} \
-        if isinstance(devices, list) else {}
-    names, products = {}, {}
-    for dev_id, d in by_id.items():
-        n = d.get("names") or {}
-        names[dev_id] = n.get("netbios") or n.get("rdp") or (n.get("tls") or [""])[0] or dev_id
-        for p in d.get("ports") or []:
-            if isinstance(p, dict):
-                products[(dev_id, p.get("port"))] = \
-                    p.get("product") or p.get("service") or "unknown"
-    return names, products
-
-
-def cves_csv(run_dir: Path) -> tuple[str | None, str | None]:
-    """(csv, refusal): every CVE this run's lookup decided as CSV text — `vulns.json`'s own rows
-    and its `ruled_out` rows alike, sorted by ip, port, tier order and CVSS descending — or the
-    one line saying why there is no CSV at all: a header over no rows would read as a lookup that
-    decided nothing, when this run did no looking up. The tier and the severity band are
-    `report_vulns`'s own, a KEV reads `yes` or `no` (`not checked` when the KB was loaded without a
-    CISA known-exploited list, NEXT 374), an unknown CVSS and an absent EPSS are empty,
-    and the release and fixed version stand on the ruled-out rows alone. `scan export-cves`
-    writes the text to stdout or to `--out`; the console's `/cves.csv` route serves it as a
-    download; both call this, so the rows are built once."""
-    rows = vulns.load_vulns(run_dir)
-    # the engine's own name for the file, the one the console's download route reads too
-    where = run_dir / vulns.VULNS_JSON
-    if rows is None:
-        return None, (f"{where}: no CVE results to export — this run wrote no "
-                      f"{vulns.VULNS_JSON}")
-    if rows is vulns.UNREADABLE:
-        return None, (f"{where}: no CVE results to export — this run wrote it "
-                      f"and it cannot be read")
-    names, products = _cves_inventory(run_dir)
-    # NEXT 374: a KB loaded without a CISA known-exploited list answers no row's KEV with "no"
-    kev_unlisted = report_plan.kev_list_missing(vulns.load_kb_as_of(run_dir))
-    kev_no = report_vulns.KEV_NOT_CHECKED if kev_unlisted else "no"
-    out = io.StringIO()
-    writer = csv.writer(out)
-    writer.writerow(CVES_CSV_COLUMNS)
-    # NEXT 168 R5 NIT-2: a ruled_out-list row is tiered ruled out (report_vulns.ruled_out_rows); r5c (review fd5ef6d6 NIT-B) the
-    # status column keeps the row's own word, so a torn vulns.json still shows what it said
-    raw_ruled = [r for r in vulns.load_ruled_out(run_dir) or [] if isinstance(r, dict)]
-    checked_ruled = report_vulns.ruled_out_rows(raw_ruled)
-    status_of = {id(n): r.get("status") for r, n in zip(raw_ruled, checked_ruled, strict=True)}
-    checked = [*rows, *checked_ruled]
-    for r in sorted(checked, key=_cves_sort_key):
-        dev = str(r.get("device") or "")
-        port = r.get("port")
-        writer.writerow([_cves_cell(v) for v in (
-            dev, names.get(dev, dev), None if port is None else str(port),
-            products.get((dev, port), "unknown"), str(r.get("cve") or ""),
-            _cves_num(r.get("cvss")), report_vulns.band(r.get("cvss")),
-            "yes" if r.get("kev") else kev_no, _cves_num(r.get("epss")),
-            report_vulns.tier(r), str(status_of.get(id(r), r.get("status")) or ""),
-            r.get("release"), r.get("fixed_version"))])
-    return out.getvalue(), None
 
 
 def cmd_export_cves(args) -> int:
@@ -1137,6 +988,7 @@ def cmd_export_cves(args) -> int:
     text, error = cves_csv(Path(args.run_dir))
     if error:
         return _refused(error)
+    text = cast(str, text)          # cves_csv: either the CSV text or the one refusal line, never both
     if args.out:
         with open(args.out, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
@@ -1184,45 +1036,6 @@ def cmd_import(args) -> int:
         lock.release()
 
 
-def _eval_state(result, frozen: bool) -> str:
-    """What one case's line says about it: that its frozen answer matched, what moved, or what
-    `--freeze` did to the file — and it did nothing to a case whose run had a problem, a problem
-    being no answer to freeze."""
-    if frozen:
-        return ("expected.json rewritten" if not result.problems
-                else f"expected.json left alone: {len(result.problems)} problem(s)")
-    return (f"{len(result.diffs)} diff(s), {len(result.problems)} problem(s)"
-            if result.diffs or result.problems else "matched")
-
-
-def cmd_eval(args) -> int:
-    """`scan eval` (plan Task 20, spec §8d product loop `:483-487`): the corpus under eval/corpus/
-    run by scanengine.evalcorpus, in this process, over each case's own raw files and its own scope,
-    against config/rules.yml with no site rules — no site, no range, no tool, no lock, nothing under
-    a runs root. Every number is the product's own answer, so a rule edit that moves one count fails
-    here before it fails in a client's report.
-
-    One line per key whose answer moved, printed exactly as the harness writes it, so it can go
-    straight into the commit message of the change that moved it; 1 when anything moved or a case
-    could not be compared, 0 when every case matched. A refusal — a name that is no case, a corpus
-    with no case in it, a case folder with no raw files, a fixture that is not JSON — is one line on
-    stderr and exit 2 like every other refusal here, because an evaluation over nothing is not an
-    evaluation that passed."""
-    root = Path(args.root) if args.root else evalcorpus.corpus_root()
-    results = evalcorpus.run_cases(args.case, root=root)
-    diffs = problems = 0
-    for result in results:
-        for line in (*result.problems, *result.diffs):
-            print(line)
-        if args.freeze:
-            evalcorpus.freeze(root / result.case, result)
-        print(f"eval {result.case}: {_eval_state(result, args.freeze)}")
-        diffs += len(result.diffs)
-        problems += len(result.problems)
-    print(f"eval: {len(results)} case(s), {diffs} diff(s), {problems} problem(s)")
-    return 1 if diffs or problems else 0
-
-
 def _new_site(args) -> Path:
     """The site folder `scan site new`'s flags describe, every flag left out given its default
     (Z0.4): the display name is the name, the timezone this host's (UTC, with a note, when it
@@ -1241,18 +1054,6 @@ def _new_site(args) -> Path:
                                  report_org=args.report_org, report_footer=args.report_footer,
                                  created=datetime.now().astimezone().isoformat(timespec="seconds"))
     return onboarding.new_site(sites_dir(), draft)     # where sites live, read at call time
-
-
-def cmd_site_new(args) -> int:
-    """`scan site new` (spec §8d step 1): the draft these flags carry, written as a site folder made
-    from the committed example, then the commands that finish the job — printed in the order that
-    works: `scan quickstart` for a free/internal site first, then the managed path, where nobody
-    writes an engagement over a scope they are about to rewrite."""
-    d = _new_site(args)
-    print(d)
-    for line in onboarding.next_steps(d):
-        print(line)
-    return 0
 
 
 TOKEN_MISMATCH = "the token does not match: the screen changed"   # TOKEN_CHANGED's first half
@@ -1311,28 +1112,6 @@ def _acknowledge(site: Site, network: scopeprop.Network, token: str | None, *, l
     if out is not None:
         out["acknowledged"] = str(authorisation.ack_path(site))
     return 0
-
-
-def cmd_site_authorise(args) -> int:
-    """`scan site authorise` (D-24a): show this host's network as the site's scope.allow names it,
-    the statement and the token; only `--i-am-authorised TOKEN` with that token writes the site's
-    one acknowledgement of it. Every refusal is one line and exit 2, with nothing written."""
-    site = load_site(args.site)
-    refusal = authorisation.site_refusal(site)
-    if refusal:
-        return _refused(f"site authorise: {refusal}")
-    allow = load_cidrs(site.dir / "scope.allow")
-    if len(allow) != 1:
-        return _refused(f"site authorise: scope.allow holds {len(allow)} networks; acknowledge one "
-                        f"network: run scan scope propose --site {site.name} --write")
-    proposal = scopeprop.propose(*scopeprop.read_host())
-    network = next((n for n in proposal.networks if n.cidr == str(allow[0])), None)
-    if network is None:
-        on = ", ".join(n.cidr for n in proposal.networks) or "no network it could scan"
-        return _refused(f"site authorise: scope.allow's {allow[0]} is not a network this machine is "
-                        f"on now ({on}): run scan scope propose --site {site.name} --write")
-    return _acknowledge(site, network, args.i_am_authorised, label="site authorise",
-                        again=f"scan site authorise --site {site.name}")
 
 
 ONE_NETWORK = onboarding.ONE_NETWORK      # ONECLICK-2 F
@@ -1509,7 +1288,8 @@ def cmd_quickstart(args) -> int:
     if args.site_per_network:                    # QSPN-KEYS-25N: on every flag-mode object, on none without
         out.update(cover=None, cover_new=None)
     real = sys.stdout
-    _REFUSALS = refusals = []
+    refusals: list[str] = []
+    _REFUSALS = refusals
     try:
         with _stdout_to_stderr():
             try:
@@ -1625,6 +1405,16 @@ def _quickstart(args, out: dict | None) -> int:
         if args.i_am_authorised is not None:
             print("already acknowledged: --i-am-authorised not used")
     return _run_and_report(args, out, args.site)
+
+
+def _needs_credentialed(stages: str | None) -> str | None:
+    """The method a stage named on the command line needs: `winreg` only, and only when an operator
+    typed it (`--stages`). A stage coming from the profile's own list is never an ask — an approval
+    with no `credentialed:` clause still runs `standard`, and that stage skips itself (Linux review
+    F1), so an engagement written before this clause existed keeps running exactly as it did."""
+    if stages is None or CREDENTIALED_STAGE not in stages.split(","):
+        return None
+    return CRED_METHOD
 
 
 def _run_and_report(args, out: dict | None, site_name: str) -> int:
@@ -1752,7 +1542,8 @@ def _site_per_network(args, out: dict | None) -> int:
         return _refused(f"quickstart: {selection.reason}; nothing written")
     notes: tuple[str, ...] = ()
     free = None                      # the key, computed once when --use-site no longer applies
-    if args.use_site is not None and not (selection.kind == "exact" and selection.winner.site == args.use_site):
+    if args.use_site is not None and not (
+            selection.kind == "exact" and cast(sitecover.CoverItem, selection.winner).site == args.use_site):
         listed = {i.site for i in selection.items} if selection.kind == "list" else set()
         if args.use_site not in listed:
             # on the none path too: a --use-site that no longer applies is never silently replaced by a scan of another site, and its
@@ -1762,8 +1553,8 @@ def _site_per_network(args, out: dict | None) -> int:
             if selection.kind == "exact":
                 if args.use_site not in {i.site for i in selection.others}:   # no such covering site: choose again
                     return _cover_ask(args, out, host, network, sitecover.order_items(selection.items), note=note)
-                notes = (f"--use-site {args.use_site} not used: site {selection.winner.site} is the confirmed "
-                         f"site for this network and gateway",)
+                notes = (f"--use-site {args.use_site} not used: site {cast(sitecover.CoverItem, selection.winner).site} "
+                         f"is the confirmed site for this network and gateway",)
                 args = argparse.Namespace(**dropped)
             elif selection.kind == "none":                    # nothing to list: the normal screen, line without it
                 free = sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac)   # once, reused below
@@ -1776,11 +1567,11 @@ def _site_per_network(args, out: dict | None) -> int:
                                 if args.use_site is not None and args.use_site not in {i.site for i in selection.items}
                                 else None))
     if selection.kind == "exact":    # the one confirmed site for this network and gateway: used as it stands
-        w = selection.winner
+        w = cast(sitecover.CoverItem, selection.winner)
         also = tuple(line for i in selection.others for line in (
             f"  also covers this network, not used: {i.site} ({', '.join(i.allow) or 'unreadable'})",
             *_warning(i, set(w.deny), set(w.fragile))))
-        return _scan_site(args, out, host, network, selection.winner.site, write_scope=False, extra=also, notes=notes)
+        return _scan_site(args, out, host, network, w.site, write_scope=False, extra=also, notes=notes)
     key = free or sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac)
     if key is None:
         return _refused(f"quickstart: too many sites for this network ({sitekey.MAX_N + 1} keys are in "
@@ -1950,208 +1741,9 @@ def _scan_site(args, out: dict | None, host, network, name: str, *, write_scope:
     return _run_and_report(args, out, name)
 
 
-
-
-
-def cmd_engagement_new(args) -> int:
-    site = load_site(args.site)
-    approved_on = date.fromisoformat(args.approved_on) if args.approved_on \
-        else datetime.now().astimezone().date()
-    # an approval has to name something to scan, an address range or a hostname; refused here, in
-    # one line, rather than as two empty lists the engine would (rightly) refuse further down
-    hosts, problems = hostscope.split_hosts(args.hosts or "")
-    if problems:
-        return _refused("engagement new: " + "; ".join(problems))
-    if not (args.ranges or "").strip() and not hosts:
-        return _refused("engagement new: at least one of --ranges or --hosts is required")
-    # --from/--to reach engagement.new_engagement as written: it parses them and refuses a time
-    # without a UTC offset rather than guessing the site's.
-    ranges = args.ranges.split(",") if args.ranges else []
-    # SPEED-2 + NETLIMIT-1: the approval always names its speed, from one optional question
-    try:
-        speed = approval_intensity(args.network_limit, _whole(args.limit_rps), _whole(args.limit_pps))
-    except ValueError as exc:
-        return _refused(f"engagement new: {exc}")
-    f = engagement.new_engagement(site, args.id, args.approver_name, args.approver_role,
-                                  args.approver_email, ranges, args.profiles.split(","),
-                                  args.start, args.end, approved_on, intensity=speed, hosts=hosts,
-                                  sector=args.sector,
-                                  frameworks=[f.strip() for f in args.frameworks.split(",")]
-                                  if args.frameworks else ())
-    print(f)                                   # stdout stays the path alone
-    print(f"approval speed: {speed_summary(speed)}", file=sys.stderr)
-    return 0
-
-
-def _whole(text: str | None):
-    """A --limit-* value as an int when it is one, else the text (approval_intensity refuses it)."""
-    if text is None:
-        return None
-    return int(text) if text.strip().isdecimal() else text
-
-
-def cmd_engagement_check(args) -> int:
-    site = load_site(args.site)
-    eng = engagement.load_engagement(site, args.id)
-    if args.range is None and args.host is None:
-        return _refused("engagement check: at least one of --range or --host is required")
-    problems = engagement.check(eng, site, args.range, args.profile,
-                                now=datetime.now().astimezone(), host=args.host)
-    for problem in problems:
-        print(problem, file=sys.stderr)
-    if not problems:
-        print("OK")
-    return 0 if not problems else 2
-
-
-def cmd_tools(args) -> int:
-    """Probes each found tool (version + identity): run by a person, never by the console."""
-    for name, info in tools.inventory(probe=True).items():
-        status = ("MISSING" if not info.path else "BUSY" if info.rejected and info.timed_out
-                  else "REJECTED" if info.rejected else "yes")
-        # NEXT 393 r2: a busy row's rejection names no path (it is report text); the operator reading
-        # this line gets the hand check that tells a busy machine from a hung binary
-        hand = (f"; {tools.HAND_CHECK.format(check=tools.hand_check(name, info.path))}"
-                if status == "BUSY" else "")
-        print(f"{name:<10} {status:<8} {info.version or '':<8} "
-              f"{'privileged' if info.privileged else '':<11} {info.path or ''}"
-              + (f"  ({info.rejected}{hand})" if info.rejected else ""))
-    return 0
-
-
 # `scan stats` (spec §8d product loop `:483-485`): the per-rule counts a site's runs already wrote,
 # read back as the export. The columns and their order are the table's own; the rule id and the
 # severity read left, everything else is a count and reads right.
-STATS_COLUMNS = ("rule", "severity", "fired", "accepted", "false_positive", "expired",
-                 "fp_rate", "runs")
-STATS_LEFT = ("rule", "severity")
-
-
-def _stats_since(value: str | None):
-    """`--since` as a date, or an error line for `_refused`: the cut is one calendar day, and a
-    half-read filter would print a table of runs the operator never asked for rather than say it
-    could not cut."""
-    if value is None:
-        return None, None
-    try:
-        return date.fromisoformat(value), None
-    except ValueError:
-        return None, f"--since {value!r} is not a date: YYYY-MM-DD"
-
-
-def _stats_sites(args):
-    """The sites to read: the ones named, or every site folder under the runs root when none was. A
-    name is `NAME_RE` (`scanengine/site.py:23`) or the call is refused, because a typo is no table of
-    zeroes, and a well-formed name is refused too when it is no site and never ran: neither
-    `sites_dir()/<name>` (the site a `site.yml` describes) nor `runs_dir()/<name>` (the runs a deleted
-    site left behind) exists, so the two places this command could read counts from both answer nothing
-    and the name is what the operator typed wrong.
-
-    No site folder is loaded, and neither folder has to be the *site*: these are a run's own artefacts,
-    so a site whose folder is gone still gets its counts printed from the runs it left, and a site that
-    exists and has never run gets the absence, not a refusal."""
-    if not args.site:
-        base = runs_dir()
-        if not base.is_dir():
-            return [], None
-        return sorted(d.name for d in base.iterdir()
-                      if d.is_dir() and NAME_RE.fullmatch(d.name)), None
-    for name in args.site:
-        if not NAME_RE.fullmatch(name):
-            return None, (f"unknown site {name!r}: a site name is lower-case letters, digits "
-                          f"and -, and it is a folder under {runs_dir()}")
-        if not (sites_dir() / name).is_dir() and not (runs_dir() / name).is_dir():
-            return None, (f"unknown site {name!r}: no folder under {sites_dir()} or {runs_dir()}")
-    return list(dict.fromkeys(args.site)), None
-
-
-def _stats_sort_key(row: dict):
-    """The row a site argued with most first (`fp_rate` descending, then the rule id): a rule that
-    never fired has no rate, and that row is last, not first by an accident of arithmetic."""
-    rate = rulestats.fp_rate(row)
-    return (-(rate if rate is not None else -1.0), str(row.get("rule") or ""))
-
-
-def _stats_cells(row: dict) -> list[str]:
-    """One aggregated row as the table's cells, in `STATS_COLUMNS`' order. A rule that never fired
-    shows a dash where its rate would be, which is not the claim a printed 0.00 makes."""
-    rate = rulestats.fp_rate(row)
-    cells = {"rule": str(row.get("rule") or "-"), "severity": str(row.get("severity") or "-"),
-             "fp_rate": "-" if rate is None else f"{rate:.2f}"}
-    for column in ("fired", "accepted", "false_positive", "expired", "runs"):
-        cells[column] = str(row.get(column, 0))
-    return [cells[column] for column in STATS_COLUMNS]
-
-
-def _stats_table(rows: list[dict]) -> list[str]:
-    """The table: the header, then one row per rule, every column padded to the widest cell in it."""
-    grid = [list(STATS_COLUMNS)] + [_stats_cells(row) for row in sorted(rows, key=_stats_sort_key)]
-    widths = [max(len(cells[i]) for cells in grid) for i in range(len(STATS_COLUMNS))]
-    return ["  ".join((cell.ljust if STATS_COLUMNS[i] in STATS_LEFT else cell.rjust)(widths[i])
-                      for i, cell in enumerate(cells)).rstrip() for cells in grid]
-
-
-def _stats_silences(meta: dict) -> list[str]:
-    """The two silences, one line each, by run folder: an old run that wrote no `rule-stats.json` and
-    a file nobody can parse are named, never added to a row as a zero (`rulestats.aggregate` keeps
-    the three answers apart, and so does this table)."""
-    lines = []
-    if meta["no_stats"]:
-        lines.append("runs with no rule-stats.json: " + " ".join(meta["no_stats"]))
-    if meta["unreadable"]:
-        lines.append("rule-stats.json this reader cannot parse: " + " ".join(meta["unreadable"]))
-    return lines
-
-
-def cmd_stats(args) -> int:
-    """`scan stats` (spec §8d product loop `:483-485`): what each rule did across a site's runs, as
-    counts and nothing else. It reads `runs/<site>/*/rule-stats.json` and writes nothing, so it takes
-    no site lock — a purge that moves a run folder mid-read costs that run a line in the silence
-    lists, which is the same answer the console would give for it, and never a wrong sum.
-
-    A site with no statistics at all is an absence and says so, still exiting 0: a site whose runs all
-    predate the artefact, or that has never run, is one `scan rebuild` away from the table, not a
-    failure. A refusal is a cut that cannot be made (`--since`), a name that is not a site name, or a
-    name that is no site and no run folder anywhere (`_stats_sites`): a table with one empty section
-    reads as a site that scanned nothing, which is a claim about a site the operator may never have
-    had."""
-    since, error = _stats_since(args.since)
-    if error:
-        return _refused(error)
-    names, error = _stats_sites(args)
-    if error:
-        return _refused(error)
-    today = date.today()
-    # one call for every site, because that is where the guard on the way out lives: `export_rows`
-    # checks each row before it returns it, so a row this command prints has been checked, and the
-    # check is not something a second reader of the same artefacts could forget
-    # (`scanengine/rulestats.py`: `assert_no_hostnames`, spec §8d: counts only, never hostnames).
-    per_site: dict[str, dict] = {}
-    rulestats.export_rows([runs_dir() / name for name in names], today, since, per_site=per_site)
-    sites, blocks = [], []
-    for name in names:                              # one entry per site, in the order it was named
-        got = per_site[name]
-        sites.append({"site": name, "rules": got["rules"],
-                      "unknown_trend": got["unknown_trend"], "no_stats": got["no_stats"],
-                      "unreadable": got["unreadable"]})
-        blocks.append((name, got["rules"], got))
-    if args.json:
-        print(json.dumps({"sites": sites}, indent=1))     # one object, so it parses whole
-        return 0
-    print(f"scan stats: counts as of {today}")
-    for name, rows, meta in blocks:
-        print(f"\nsite {name}")
-        if rows:
-            for line in _stats_table(rows):
-                print(line)
-            if meta["unknown_trend"]:
-                print("unknown-role devices, oldest→newest: "
-                      + " ".join(str(n) for n in meta["unknown_trend"]))
-        else:
-            print(f"no rule statistics yet for {name}; run scan rebuild on its runs")
-        for note in _stats_silences(meta):
-            print(note)
-    return 0
 
 
 # `scan doctor` (spec §8d step 2): every fact below reaches the host through the module that owns
@@ -2183,7 +1775,7 @@ def _scan_link(iface: str | None) -> dict | None:
     never stops a run (the same doctrine as the environment detection)."""
     try:
         return environment.scan_link(iface, _host_probes())
-    except Exception:
+    except Exception:  # broad: a host that will not answer never stops a run
         return None
 
 
@@ -2208,7 +1800,8 @@ def _analyst_models(site: Site) -> list:
     client does (`scanengine/analyst_prompt.py:62-66`); an HTTP answer is refused in the words that
     client gives one, which is what lets the doctor tell a route it does not support from an
     endpoint that is not there."""
-    cfg = site.analyst
+    # doctor._analyst_check calls this probe only for a site with an analyst block (site.analyst not None)
+    cfg = cast(AnalystConfig, site.analyst)
     headers = {}
     if cfg.api_key_file is not None:
         headers["Authorization"] = f"Bearer {cfg.api_key_file.read_text(encoding='utf-8').strip()}"
@@ -2252,7 +1845,9 @@ def cmd_doctor(args) -> int:
     d = descriptor if descriptor is not None else environment.load(site.dir)
     # The two probes are built lazily, inside the doctor's own try: building a connector is the
     # session's cost, and a site whose manager will not answer owes a gap line and not a crash.
-    siem_agents = (lambda: siem.for_site(site).agents()) if args.probe else None
+    # doctor._siem_check calls this probe only when siem.type is not "none" (site.py: "wazuh" or "none"),
+    # so for_site returns its Wazuh connector there
+    siem_agents = (lambda: cast(siem.Siem, siem.for_site(site)).agents()) if args.probe else None
     analyst_probe = (lambda: _analyst_models(site)) if args.probe else None
     # Everything the doctor is asked to date or to call is handed over, never looked up beside it:
     # the inventory this run would use, the KB store the vulns step would read, this site's
@@ -2293,65 +1888,6 @@ def cmd_doctor(args) -> int:
     print(f"{len(blocked)} blocking gap(s): scan run refuses until they are fixed; "
           f"scan run --allow-gaps starts it anyway")
     return 1
-
-
-def _user_agent() -> str:
-    """The honest product name and version; never a browser's or curl's. No metadata, no version."""
-    from importlib import metadata
-    try:
-        return f"scan-console/{metadata.version('scan-console')}"
-    except metadata.PackageNotFoundError:
-        return "scan-console"
-
-
-def cmd_update_oui(args) -> int:
-    """Download to a temp file beside the table, then install it through `oui.import_table`: the
-    download passes exactly the checks `scan import-oui` does, and the old table survives any failure."""
-    def fail(what: str) -> int:
-        print(f"scan: update-oui failed: {what}; download oui.csv from {oui.OUI_URL} in a browser "
-              f"and run `scan import-oui FILE`", file=sys.stderr)
-        return 1
-    req = urllib.request.Request(oui.OUI_URL, headers={"User-Agent": _user_agent()})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            body = resp.read()
-    except urllib.error.HTTPError as e:
-        return fail(f"HTTP {e.code}")
-    except http.client.HTTPException as e:
-        return fail(f"download interrupted ({type(e).__name__})")
-    except OSError as e:           # URLError, timeouts, resets
-        return fail(f"network error ({e})")
-    tmp = None
-    try:
-        oui.DEFAULT_OUI.parent.mkdir(parents=True, exist_ok=True)
-        fd, name = tempfile.mkstemp(dir=oui.DEFAULT_OUI.parent, prefix=".oui-dl-", suffix=".tmp")
-        tmp = Path(name)
-        with os.fdopen(fd, "wb") as f:
-            f.write(body)
-        n = oui.import_table(tmp)
-    except oui.OuiImportError as e:
-        print(f"scan: update-oui: the download was refused: {e}; or run `scan import-oui FILE`",
-              file=sys.stderr)
-        return 1
-    except OSError as e:
-        print(f"scan: update-oui: cannot write the table under {oui.DEFAULT_OUI.parent}: "
-              f"{e.strerror or e}", file=sys.stderr)
-        return 1
-    finally:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
-    print(f"{n} vendors -> {oui.DEFAULT_OUI}")
-    return 0
-
-
-def cmd_import_oui(args) -> int:
-    try:
-        n = oui.import_table(Path(args.file))
-    except oui.OuiImportError as e:
-        print(f"scan: import-oui: {e}", file=sys.stderr)
-        return 1
-    print(f"{n} vendors -> {oui.DEFAULT_OUI}")
-    return 0
 
 
 def _class_age(name: str, days: int | None) -> str:
@@ -2603,13 +2139,20 @@ def build_parser() -> argparse.ArgumentParser:
     n.add_argument("--network-limit", action="store_true")   # traffic limit or sensitive equipment
     n.add_argument("--limit-rps")                       # with --network-limit: web requests/s
     n.add_argument("--limit-pps")                       # with --network-limit: port-scan packets/s
-    n.set_defaults(func=cmd_engagement_new)
+    # the optional `credentialed:` clause (M6b-win Task 2): hosts this approval lets the scanner log
+    # into, and how. Half a clause is a usage error (`_cred_clause`), a bad value is a refusal.
+    n.add_argument("--cred-hosts")                     # addresses or CIDRs, comma-separated
+    n.add_argument("--cred-methods")                   # smb-registry today
+    n.add_argument("--cred-timeout", type=int)         # per host, 10..300 s, default 60
+    n.add_argument("--cred-max-hosts", type=int)       # 1..200, default 20
+    n.set_defaults(func=cmd_engagement_new, parser=n)
     c = esub.add_parser("check")
     c.add_argument("--site", required=True)
     c.add_argument("--id", required=True)
     c.add_argument("--range")                     # the address to check; one of this, --host
     c.add_argument("--host")                      # ... or the hostname, checked instead of a range
     c.add_argument("--profile", choices=("quick", "standard", "full"), required=True)
+    c.add_argument("--stages")                         # only a named `winreg` asks for the clause
     c.set_defaults(func=cmd_engagement_check)
     # the host and the site folder, read before a run costs it twenty minutes (spec §8d steps 2 and
     # 2a). `--probe` is the only way this command asks another machine anything (constraint 1) and
@@ -2712,6 +2255,45 @@ def main(argv: list[str] | None = None) -> int:
         print(f"scan: {exc}", file=sys.stderr)  # run folder, failed download: a message and exit 2,
         return 2                               # never a traceback
 
+
+
+
+# NEXT 520 (move only): command groups live in cli_<command>.py modules; they are
+# re-exported here so every scanengine.cli import path and monkeypatch target is unchanged.
+# Imported last: the modules take their shared helpers (runs_dir, _refused, _site_lock, ...)
+# from this module, and those are all defined above.
+from scanengine.cli_cves import (  # noqa: E402
+    CVES_CSV_COLUMNS as CVES_CSV_COLUMNS, FORMULA_STARTS as FORMULA_STARTS,
+    _is_num as _is_num, _cves_num as _cves_num, _cves_cell as _cves_cell,
+    _cves_sort_key as _cves_sort_key, _cves_inventory as _cves_inventory, cves_csv,
+)
+from scanengine.cli_validate import (  # noqa: E402
+    cmd_validate, _validate_all as _validate_all,
+)
+from scanengine.cli_eval import (  # noqa: E402
+    _eval_state as _eval_state, cmd_eval,
+)
+from scanengine.cli_stats import (  # noqa: E402
+    STATS_COLUMNS as STATS_COLUMNS, STATS_LEFT as STATS_LEFT,
+    _stats_since as _stats_since, _stats_sites as _stats_sites,
+    _stats_sort_key as _stats_sort_key, _stats_cells as _stats_cells,
+    _stats_table as _stats_table, _stats_silences as _stats_silences, cmd_stats,
+)
+from scanengine.cli_engagement import (  # noqa: E402
+    cmd_engagement_new, _whole as _whole, cmd_engagement_check,
+)
+from scanengine.cli_tools import (  # noqa: E402
+    cmd_tools,
+)
+from scanengine.cli_oui import (  # noqa: E402
+    _user_agent as _user_agent, cmd_update_oui, cmd_import_oui,
+)
+from scanengine.cli_analyst import (  # noqa: E402
+    cmd_analyst,
+)
+from scanengine.cli_site import (  # noqa: E402
+    cmd_site_new, cmd_site_authorise,
+)
 
 if __name__ == "__main__":
     sys.exit(main())

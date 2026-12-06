@@ -135,6 +135,8 @@ uv run scan export-cves RUN_DIR [--out FILE]  # every CVE the lookup decided, wi
 
 ## Tool installation
 
+The PDF report is printed with a headless Chrome or Chromium. Set `chrome_path` in `config/report.local.yml` (a git-ignored local override; copy `config/report.local.yml.example`) to this machine's browser, or set the `CHROME_PATH` environment variable. The shipped `config/report.yml` leaves the path empty so a client machine does not inherit another host's path. If no browser is found, the HTML report is still written and the report stage records that no PDF could be printed.
+
 `scan tools` is the inventory of this host: for each tool whether it was found and at what path,
 whether it may open a raw socket, its version, and why a found binary was not used. Every tool is
 optional to a run that does not select its stage and required to one that does; a selected stage
@@ -326,6 +328,14 @@ row names the device `CDN edge for NAME` under its other names, with its ports m
 describing the edge and not the origin. The label comes from the response — a `Server` substring, a
 header only that CDN sends, a cookie name it sets, all against `config/cdn.yml` — never from a port
 list, so an edge's proxy ports raise no finding of their own. Details: `scanengine/cdn.py`.
+
+A site's optional `cred:` block (`scanengine/creds.py`) names the one service account its credentialed
+checks log into hosts as — `user`, plus a `domain` for a domain account — and where its secret sits:
+`secret_file:` is a **one-line password file that only a person creates**, which must live outside
+this repository, outside `runs/` and outside the other trees the loader refuses for every secret
+file, be mode 0600 or stricter, and be owned by the engine. Loading a site only **stats** that file;
+the bytes are read by one function, when a stage is about to log in, so the password appears in no
+argv, log, run file, `audit.jsonl` line or report.
 
 **Look.** A site's `theme:` in `site.yml` picks the look of the console and of that site's reports:
 `navy` (the default when the key is absent), `midgrey-teal`, or `neutral` for the plain look —

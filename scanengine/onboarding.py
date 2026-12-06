@@ -302,7 +302,7 @@ def _replace_text(f: Path, text: str) -> None:
             os.fsync(out.fileno())
         os.chmod(tmp, mode)
         os.replace(tmp, f)
-    except BaseException:
+    except BaseException:  # broad: remove the temp file on any failure, then re-raise
         Path(tmp).unlink(missing_ok=True)
         raise
 

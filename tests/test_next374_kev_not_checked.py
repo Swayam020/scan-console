@@ -3,7 +3,7 @@ list (report_plan.kev_list_missing), no client text may read a KEV answer of "no
 - report-main.html: the worst CVE's "not in KEV" and the CVE table's "no" cell
 - report-annex.html: the KEV "no" cells of the by-device, by-product, by-CVE and per-host tables, and the
   unverified appendix's "none"
-- report_vulns.summary_point: '({kev} known-exploited)' in the management summary
+- report_vulns.summary_point: '({kev} known-exploited match/matches)' in the management summary
 - cli.cves_csv: the export's kev column
 With the list loaded every place keeps its yes/no and its count. Addresses RFC 5737."""
 import csv
@@ -61,7 +61,7 @@ def test_the_summary_point_says_not_checked_never_zero_without_the_list(tmp_path
 
 @pytest.mark.parametrize("kb", [WITH_LIST, None])     # None: an older vulns.json with no knowledge_base key
 def test_the_summary_point_keeps_its_count_when_the_list_was_loaded_or_not_recorded(tmp_path, site, kb):
-    assert "(0 known-exploited)" in _cve_point(_ctx(tmp_path, site, kb))
+    assert "(0 known-exploited matches)" in _cve_point(_ctx(tmp_path, site, kb))
 
 
 def test_summary_point_reads_the_contexts_flag():

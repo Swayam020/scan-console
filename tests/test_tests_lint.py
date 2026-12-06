@@ -41,6 +41,12 @@ ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
     ("tests/test_print_flock.py", "dash-c-engine"): (
         1, "HOLDER takes scanengine.sitelock.acquire_print on a tmp run folder in a second process so the test can "
            "see the lock refuse: one lock call, no engine CLI, no scan"),
+    ("tests/test_creds.py", "dash-c-engine"): (
+        1, "NO_SITE imports scanengine.creds in a clean interpreter and prints whether scanengine.site came along: "
+           "an import-cycle check, no engine CLI, no scan"),
+    ("tests/test_winreg_inv.py", "dash-c-engine"): (
+        1, "IMPORT_CODE imports scanengine.readers.winreg_inv under the project's own python and prints whether "
+           "impacket came along: an import check, no engine CLI, no scan"),
 }
 
 PROCESS_POOLS = {"ProcessPoolExecutor"}

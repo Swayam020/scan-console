@@ -150,6 +150,32 @@ def test_the_promotion_carries_its_one_class_and_its_ids(g, wire):
         {"from": TF, "to": INF, "why": "infrastructure: product pattern net-ubiquiti-edgeos"}]
 
 
+@pytest.mark.parametrize("printer,camera", [
+    ("HP Color LaserJet Pro MFP M479fdw", "DS-2CD2032-I"),
+    ("Brother HL-L2350DW series", "Dahua IPC-HDW2431T-AS"),
+])
+def test_a_hold_only_camera_model_blocks_another_class_promotion(g, wire, monkeypatch, printer, camera):
+    """NEXT 527 r2 MF-A (reviewer probe): a printer title plus a clean hold-only camera model title on another port.
+    On 65597a00 the model forms were promotion rows: both classes gave product_tier embedded, `earned` None (the base
+    result) and tier_template_basis Refused "no one earning class". At b84407fd the hold-only id was dropped from the
+    judge's ids, so the printer class won alone: tier embedded, earned "printer", basis allowed (fail-open). The fix
+    blocks the promotion outright: judge product_pattern/product_tier None, tier stays truly_fragile, earned None, and
+    tier_template_basis Refused (the base's refusal, by the no-promotion path)."""
+    # the base result this restores (same two titles through the real guard on 65597a00): no template either way
+    monkeypatch.setattr(tiers, "EMBEDDED_LIVE", True)
+    build(g)
+    wire["answers"][(RT, 80, "http")] = ok("http", title=printer)
+    wire["answers"][(RT, 8080, "http")] = ok("http", title=camera)
+    read_all(g, RT)
+    reads = {(RT, 80, "http"): wire["answers"][(RT, 80, "http")],
+             (RT, 8080, "http"): wire["answers"][(RT, 8080, "http")]}
+    judged = lightjudge.judge(reads, TODAY)
+    assert judged.product_tier is None and judged.product_pattern is None
+    assert g.tier_of(RT) == TF and entry(g, RT)["earned"] is None
+    with pytest.raises(Refused, match="no tier template"):
+        g.tier_template_basis(RT)
+
+
 def test_two_classes_of_one_tier_promote_with_no_class(g, wire):
     build(g)
     wire["answers"][(RT, 80, "http")] = ok("http", title="EdgeOS")
@@ -213,6 +239,24 @@ def test_old_software_demotes_at_once(g, wire):
     assert g.tier_of(FW) == TF
 
 
+def test_rompager_451_stays_old_and_blocks_promotion(g, wire, monkeypatch):
+    """NEXT 527 r1 MF2 (reviewer probe P2c): Server "RomPager/4.51 UPnP/1.0" + an EdgeOS title stays truly_fragile.
+    R21 marks 4.34+ UNVERIFIED (unknown), so it gets no R21 row; the settled option (a) row (< 5 old) must remain."""
+    monkeypatch.setattr(tiers, "EMBEDDED_LIVE", True)
+    build(g)
+    wire["answers"][(RT, 80, "http")] = ok("http", title="EdgeOS", server="RomPager/4.51 UPnP/1.0")
+    read_all(g, RT)
+    d = entry(g, RT)
+    # base result again: truly_fragile, no promotion (the build's rule-4 tier is already TF, so no move is recorded;
+    # old software is what blocks the EdgeOS promotion)
+    assert g.tier_of(RT) == TF and d["tier"] == TF and d["held"] is None
+    assert d["moves"] == []
+    judged = lightjudge.judge({(RT, 80, "http"): wire["answers"][(RT, 80, "http")]}, TODAY)
+    assert judged.old_software is True
+    rule4 = tiers.Decision(TF, 4, "truly fragile: no signature earned a deeper tier", True)
+    assert tiers.after_reads(rule4, judged).tier == TF
+
+
 def test_a_caution_move_whose_audit_line_fails_stays_in_force(g, wire, monkeypatch):
     build(g)
     wire["answers"][(FW, 22, "ssh")] = ok("ssh", banner=OT_BANNER)
@@ -259,11 +303,23 @@ def test_a_date_it_cannot_read_refuses_the_build(g, wire, monkeypatch, today):
 
 # --- T4 pick 1: an errored text of another tier vetoes (seen with the ceiling lifted) -----------------------------------
 def test_an_errored_text_of_another_tier_vetoes_the_promotion(g, wire, monkeypatch):
+    """NEXT 527 r1 MF1 (reviewer probe P2b): the pre-527 input. The hold-only model forms keep the errored veto."""
     monkeypatch.setattr(tiers, "EMBEDDED_LIVE", True)
     build(g)
     wire["answers"][(RT, 80, "http")] = ok("http", title="EdgeOS")
     wire["answers"][(RT, 8080, "http")] = LightAnswer(kind="http", error="timeout", answered=True,
                                                        title="DS-2CD2032-I")
+    read_all(g, RT)
+    assert g.tier_of(RT) == TF
+
+
+def test_an_errored_axis_text_of_another_tier_also_vetoes(g, wire, monkeypatch):
+    """NEXT 527 addition: the Axis model form (a PROMOTION row) vetoes the same way."""
+    monkeypatch.setattr(tiers, "EMBEDDED_LIVE", True)
+    build(g)
+    wire["answers"][(RT, 80, "http")] = ok("http", title="EdgeOS")
+    wire["answers"][(RT, 8080, "http")] = LightAnswer(kind="http", error="timeout", answered=True,
+                                                       title="AXIS M3045-V Network Camera")
     read_all(g, RT)
     assert g.tier_of(RT) == TF
 
@@ -306,10 +362,19 @@ def test_a_printer_promotion_ends_left_alone_held(g, wire):
 
 
 def test_mixed_infrastructure_and_camera_hits_hold(g, wire):
-    """I-CEIL-12."""
+    """I-CEIL-12, the pre-527 input (NEXT 527 r1 MF1, reviewer probe P2a): ROSSSH + a Hikvision model title."""
     build(g)
     wire["answers"][(FW, 22, "ssh")] = ok("ssh", banner=b"SSH-2.0-ROSSSH\r\n")
     wire["answers"][(FW, 443, "http")] = ok("http", title="DS-2CD2032-I", scheme="https")
+    read_all(g, FW)
+    assert entry(g, FW)["held"] == "camera" and g.tier_of(FW) == LA
+
+
+def test_mixed_infrastructure_and_axis_hits_hold(g, wire):
+    """NEXT 527 addition: the Axis model form holds too."""
+    build(g)
+    wire["answers"][(FW, 22, "ssh")] = ok("ssh", banner=b"SSH-2.0-ROSSSH\r\n")
+    wire["answers"][(FW, 443, "http")] = ok("http", title="AXIS M3045-V Network Camera", scheme="https")
     read_all(g, FW)
     assert entry(g, FW)["held"] == "camera" and g.tier_of(FW) == LA
 
@@ -761,6 +826,19 @@ def test_a_write_path_that_raises_at_the_build_keeps_the_signature_hold(g, wire,
     assert entry(g, FW)["held"] is None
 
 
+def test_a_re_judge_hold_is_kept_when_the_write_path_raises_before_it_reads_it(g, wire, monkeypatch):
+    """r2 critical NIT-A (460): the re-judge records the camera hold in `_embedded_seen`, then `_tier_entry` raises at
+    `tiers.cap` before it reads that record: the entry still carries the hold (leave_alone, "ceiling: internal
+    error", held "camera")."""
+    build(g)
+    monkeypatch.setattr(tiers, "cap", lambda *a, **k: 1 / 0)
+    wire["answers"][(FW, 22, "ssh")] = ok("ssh", banner=b"SSH-2.0-x Hikvision-Webs\r\n")
+    g.lightread(FW, 22, "ssh")
+    d = entry(g, FW)
+    assert (d["tier"], d["why"], d["held"]) == (LA, "ceiling: internal error", "camera")
+    assert g.tier_of(FW) == LA
+
+
 def test_a_device_the_read_index_does_not_name_is_never_done(g, wire):
     """r1 critical NIT-2 (X3): `_light_done` fails closed for a device missing from the build's read index: the doors
     refuse it as unfinished, whatever its reads."""
@@ -777,9 +855,10 @@ def test_a_device_the_read_index_does_not_name_is_never_done(g, wire):
 
 
 def test_the_re_judge_reads_one_device_never_the_whole_plan():
-    """r1 critical NIT-2 (X2), r0 S2's cost: `_light_done` and `_tier_rejudge` never name the light plan and never walk
-    the guard's stored reads (no iteration, items/keys/values or copy of `_light_reads`); they go through the
-    device's own entry in `_tier_reads`."""
+    """r1 critical NIT-2 (X2), r0 S2's cost; r2 NIT-D: `_light_done` and `_tier_rejudge` never name the light plan and
+    never walk the guard's stored reads or tried reads (no iteration, items/keys/values/copy, or call argument of
+    `_light_reads` / `_light_tried` or of an alias of either; membership tests are fine); they go through the device's
+    own entry in `_tier_reads`."""
     tree = ast.parse((REPO / "scanengine" / "guard.py").read_text())
     fns = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
     for name in ("_light_done", "_tier_rejudge"):
@@ -787,13 +866,38 @@ def test_the_re_judge_reads_one_device_never_the_whole_plan():
         attrs = [n for n in ast.walk(fn) if isinstance(n, ast.Attribute)]
         assert not [a for a in attrs if a.attr == "_light_plan"], name
         assert any(a.attr == "_tier_reads" for a in attrs), name
-        for n in ast.walk(fn):
-            if isinstance(n, ast.Attribute) and n.attr in ("items", "keys", "values", "copy"):
-                assert not (isinstance(n.value, ast.Attribute) and n.value.attr == "_light_reads"), name
-            if isinstance(n, (ast.For, ast.comprehension)):
-                assert not (isinstance(n.iter, ast.Attribute) and n.iter.attr == "_light_reads"), name
-            if isinstance(n, ast.Call) and n.args:
-                assert not any(isinstance(a, ast.Attribute) and a.attr == "_light_reads" for a in n.args), name
+        assert _walks_stored_reads(fn) == [], name
+
+
+_STORED = ("_light_reads", "_light_tried")
+
+
+def _walks_stored_reads(fn) -> list:
+    aliases = {t.id for n in ast.walk(fn) if isinstance(n, (ast.Assign, ast.AnnAssign))
+               for t in (n.targets if isinstance(n, ast.Assign) else [n.target])
+               if isinstance(t, ast.Name) and isinstance(n.value, ast.Attribute) and n.value.attr in _STORED}
+
+    def stored(node):
+        return (isinstance(node, ast.Attribute) and node.attr in _STORED) or (
+            isinstance(node, ast.Name) and node.id in aliases)
+    out = []
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Attribute) and n.attr in ("items", "keys", "values", "copy") and stored(n.value):
+            out.append("method")
+        if isinstance(n, (ast.For, ast.comprehension)) and stored(n.iter):
+            out.append("iteration")
+        if isinstance(n, ast.Call) and any(stored(a) or isinstance(a, ast.Starred) and stored(a.value) for a in n.args):
+            out.append("call argument")
+    return out
+
+
+@pytest.mark.parametrize("src", [
+    "def f(self):\n    stored = self._light_reads\n    return dict(stored.items())\n",
+    "def f(self):\n    return all(k in list(self._light_tried) for k in ())\n",
+    "def f(self):\n    return [k for k in self._light_tried]\n"])
+def test_the_cost_pin_sees_aliases_and_tried_walks(src):
+    """r2 NIT-D (Y6, Y7)."""
+    assert _walks_stored_reads(ast.parse(src).body[0])
 
 
 def test_a_cap_landing_while_a_promotion_is_audited_wins_and_records_no_empty_move(g, wire, monkeypatch):
@@ -830,32 +934,78 @@ def test_a_cap_or_hold_landing_during_the_build_is_applied_at_the_build(g, wire,
         assert {d["why"] for d in g.tier_record()["devices"]} == {guard_mod.TIER_WITHDRAWN}
 
 
-_PLANS = ("_tier_plan", "_light_plan", "_tier_reads")
+_PLANS = ("_tier_plan", "_light_plan", "_tier_reads", "_tier_index")
 _MUTATORS = {"update", "pop", "popitem", "setdefault", "clear", "__setitem__", "__delitem__", "__ior__"}
 _PLAN_READERS = {("tier_record", "_tier_devices"): "plan"}     # the one call that hands a plan on; its parameter is read only
+_BUILD_LOCALS = ("plan", "light", "index", "bases", "where")    # what the build puts in force: never touched after
 
 
-def test_no_hidden_writes_to_the_plans():
-    """N3 (r1 critical SHOULD-1, NIT-1): beyond the writer pin's assignments: no `del`, no mutating call (bound, or
-    unbound with a plan as an argument, e.g. `dict.update(plan, ...)`) and no write through an alias of a plan, anywhere
-    in guard.py but `_tier_write` (its one `_tier_plan` item write) and the build. A plan is handed to another function
-    only in `_PLAN_READERS`, whose receiving parameter is held to the same rules."""
-    tree = ast.parse((REPO / "scanengine" / "guard.py").read_text())
-    callee_alias = {callee: param for (_, callee), param in _PLAN_READERS.items()}
+def _hidden_writes(tree, readers=_PLAN_READERS):
+    """(bad, handed) of the no-hidden-writes pin (N3; r2 NIT-B, NIT-C): see the test below."""
+    fns = {n.name: n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    callee_alias = {callee: param for (_, callee), param in readers.items()}
     bad, handed = [], set()
-    for fn in ast.walk(tree):
-        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or fn.name in ("__init__", "tier_plan_build"):
+    for (caller, callee), param in readers.items():          # NIT-C: the receiving name is the callee's parameter
+        target = fns.get(callee)
+        names = [a.arg for a in target.args.args] if target is not None else []
+        if param not in names:
+            bad.append((callee, "reader parameter"))
+    for fn in fns.values():
+        if fn.name == "__init__":
             continue
-        aliases = {t.id: n.value.attr for n in ast.walk(fn) if isinstance(n, ast.Assign)
-                   and isinstance(n.value, ast.Attribute) and n.value.attr in _PLANS
-                   for t in n.targets if isinstance(t, ast.Name)}
+        if fn.name == "tier_plan_build":                       # NIT-B Y9: the build's own dicts once they are in force
+            put = [n for n in ast.walk(fn) if isinstance(n, ast.Assign) and any(
+                isinstance(t, ast.Attribute) and t.attr in _PLANS for t in n.targets)]
+            after = max((n.lineno for n in put), default=None)
+            if after is None:
+                continue
+            local = {n.value.id for n in put if isinstance(n.value, ast.Name)} | set(_BUILD_LOCALS)
+            for n in ast.walk(fn):
+                if getattr(n, "lineno", 0) <= after:
+                    continue
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in _MUTATORS \
+                        and isinstance(n.func.value, ast.Name) and n.func.value.id in local:
+                    bad.append((fn.name, "build dict after the plan is in force"))
+                if isinstance(n, (ast.Assign, ast.AugAssign, ast.Delete)):
+                    ts = n.targets if isinstance(n, (ast.Assign, ast.Delete)) else [n.target]
+                    for t in ts:
+                        for e in ast.walk(t):
+                            if isinstance(e, ast.Subscript) and isinstance(e.value, ast.Name) and e.value.id in local:
+                                bad.append((fn.name, "build dict after the plan is in force"))
+                            if isinstance(n, ast.AugAssign) and isinstance(e, ast.Name) and e.id in local:
+                                bad.append((fn.name, "build dict after the plan is in force"))
+            continue
+        aliases = {}
+        changed = True
+        while changed:                                         # NIT-B Y2, Y3: annotated and chained aliases
+            changed = False
+            for n in ast.walk(fn):
+                if isinstance(n, ast.Assign):
+                    pairs = [(t, n.value) for t in n.targets]
+                elif isinstance(n, ast.AnnAssign) and n.value is not None:
+                    pairs = [(n.target, n.value)]
+                else:
+                    continue
+                for t, v in pairs:
+                    src = v.attr if isinstance(v, ast.Attribute) and v.attr in _PLANS else \
+                        aliases.get(v.id) if isinstance(v, ast.Name) else None
+                    if src and isinstance(t, ast.Name) and t.id not in aliases:
+                        aliases[t.id] = src
+                        changed = True
         if fn.name in callee_alias:
             aliases[callee_alias[fn.name]] = "_tier_plan"
 
         def plan_of(node):
             if isinstance(node, ast.Attribute) and node.attr in _PLANS:
                 return node.attr
-            return aliases.get(node.id) if isinstance(node, ast.Name) else None
+            if isinstance(node, ast.Name):
+                return aliases.get(node.id)
+            if isinstance(node, ast.Starred):                  # NIT-B Y8: *(plan,) and *plans
+                inner = node.value
+                if isinstance(inner, (ast.Tuple, ast.List, ast.Set)):
+                    return next((p for p in map(plan_of, inner.elts) if p), None)
+                return plan_of(inner)
+            return None
         for n in ast.walk(fn):
             if isinstance(n, ast.Delete) and any(isinstance(t, ast.Subscript) and plan_of(t.value) for t in n.targets):
                 bad.append((fn.name, "del"))
@@ -867,13 +1017,66 @@ def test_no_hidden_writes_to_the_plans():
                 callee = n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", None)
                 if any(plan_of(a) for a in args):
                     handed.add((fn.name, callee))
-            targets = n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, ast.AugAssign) else []
+                    param = readers.get((fn.name, callee))      # NIT-C: the plan goes in exactly that parameter
+                    target = fns.get(callee)
+                    if param is not None and target is not None:
+                        names = [a.arg for a in target.args.args][1:]
+                        at = [names[i] if i < len(names) else None for i, a in enumerate(n.args) if plan_of(a)]
+                        at += [k.arg for k in n.keywords if plan_of(k.value)]
+                        if at != [param]:
+                            bad.append((fn.name, "plan in another parameter"))
+            if isinstance(n, ast.AugAssign) and plan_of(n.target):     # NIT-B Y1: plan |= {} on an alias
+                bad.append((fn.name, "augmented write"))
+            targets = n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(
+                n, (ast.AugAssign, ast.AnnAssign)) else []
             for t in targets:
-                if isinstance(t, ast.Subscript) and plan_of(t.value) and not (
-                        fn.name == "_tier_write" and plan_of(t.value) == "_tier_plan"):
-                    bad.append((fn.name, "item write"))
+                for e in ast.walk(t):                          # NIT-B Y4: an item write inside a tuple target
+                    if isinstance(e, ast.Subscript) and plan_of(e.value) and not (
+                            fn.name == "_tier_write" and plan_of(e.value) == "_tier_plan" and t is e):
+                        bad.append((fn.name, "item write"))
+    return bad, handed
+
+
+def test_no_hidden_writes_to_the_plans():
+    """N3 (r1 critical SHOULD-1, NIT-1; r2 NIT-B, NIT-C): beyond the writer pin's assignments: no `del`, no mutating call
+    (bound, or unbound with a plan as an argument, e.g. `dict.update(plan, ...)`, a starred one too), no augmented
+    write and no item write (a tuple target's too) through a plan or an alias of one (plain, annotated or chained),
+    anywhere in guard.py but `_tier_write` (its one `_tier_plan` item write) and the build, which never touches the
+    dicts it put in force after that. A plan is handed to another function only in `_PLAN_READERS`, in exactly the
+    callee parameter the table names, which is held to the same rules."""
+    bad, handed = _hidden_writes(ast.parse((REPO / "scanengine" / "guard.py").read_text()))
     assert bad == []
     assert handed == set(_PLAN_READERS)
+
+
+_Y = {
+    "Y1": "class G:\n    def f(self):\n        plan = self._tier_plan\n        plan |= {}\n",
+    "Y2": "class G:\n    def f(self):\n        p: dict = self._tier_plan\n        p.clear()\n",
+    "Y3": "class G:\n    def f(self):\n        plan = self._tier_plan\n        p = plan\n        p.update({})\n",
+    "Y4": "class G:\n    def f(self):\n        plan = self._tier_plan\n        _, plan[1] = 0, plan[1]\n",
+    "Y8": "class G:\n    def f(self):\n        plan = self._tier_plan\n        (lambda p: p.update({}))(*(plan,))\n",
+    "Y9": ("class G:\n    def tier_plan_build(self):\n        index = {}\n        self._tier_reads = index\n"
+           "        index.clear()\n"),
+    "Y10": "class G:\n    def f(self):\n        idx = self._tier_index\n        idx[1] = 2\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_Y))
+def test_the_hidden_write_pin_sees_each_r2_form(name):
+    """r2 NIT-B: each form the r2 probe left SURVIVED is now flagged (or handed on, which the pin refuses)."""
+    bad, handed = _hidden_writes(ast.parse(_Y[name]))
+    assert bad or handed, name
+
+
+@pytest.mark.parametrize("src", [
+    "class G:\n    def tier_record(self):\n        self._tier_devices(self._tier_moves, self._tier_plan)\n"
+    "    def _tier_devices(self, plan, moves):\n        return 1\n",
+    "class G:\n    def tier_record(self):\n        self._tier_devices(self._tier_plan, {})\n"
+    "    def _tier_devices(self, devices, moves):\n        return 1\n"])
+def test_the_reader_table_is_checked_against_the_callee(src):
+    """r2 NIT-C: the table's parameter must be the callee's, and the plan must be handed in exactly that one."""
+    bad, _ = _hidden_writes(ast.parse(src))
+    assert bad
 
 
 def test_a_promotion_never_writes_over_an_entry_that_changed_while_it_was_audited(g, wire, monkeypatch):

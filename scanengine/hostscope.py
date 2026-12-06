@@ -5,7 +5,9 @@ scope.allow says which addresses; a name says which hostnames, so a run can prob
 per line, `#` comments and blank lines exactly as load_cidrs reads them (scope.py). An entry is an
 exact hostname (`app.example.com`) or a subdomain wildcard (`*.example.com`), stored normalised:
 lowercased and, for a non-ASCII name, in the A-label form the DNS actually uses. Addresses, URLs,
-ports, paths, bare TLDs and a lone `*` are refused, each with one line naming `file:line`.
+ports, paths, bare TLDs and a lone `*` are refused, each with one line naming `file:line`; so is a
+`*.` entry whose suffix is a public suffix (`co.uk`, `github.io`) or has public suffixes under it
+(`amazonaws.com`), because a wildcard there would put other owners' names in scope (NEXT 90 b).
 
 Nothing here resolves or probes: matching a name against these patterns is a scope question, and a
 name that is not in scope never reaches a tool.
@@ -15,6 +17,9 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+
+from scanengine.publicsuffix import (PSL_DATE, PublicSuffixError, has_public_suffix_below,
+                                     is_public_suffix)
 
 HOSTS_FILE = "scope.hosts"
 WILDCARD = "*."                     # a subdomain entry: this plus a name
@@ -89,6 +94,22 @@ def parse_host_line(text: str) -> HostPattern:
         raise ValueError(f"{raw!r}: a label is over {MAX_LABEL} characters")
     if len(name) > MAX_NAME:
         raise ValueError(f"{raw!r}: a name is over {MAX_NAME} characters")
+    if wildcard:
+        # NEXT 90(b): a `*.` entry covers every name under its suffix, so a suffix that is a public
+        # suffix (or has public suffixes under it) would put other owners' whole tenant space in
+        # scope. Fail closed: a wildcard whose suffix cannot be judged is refused with the reason.
+        try:
+            public = is_public_suffix(name)
+            below = has_public_suffix_below(name) if not public else False
+        except PublicSuffixError as exc:
+            raise ValueError(f"{raw!r}: {exc}: cannot judge the suffix (the pinned list is the "
+                             f"{PSL_DATE} snapshot): refusing the wildcard") from exc
+        if public:
+            raise ValueError(f"{raw!r}: {name} is a public suffix: a wildcard there would put every "
+                             f"name under it in scope, not this site's own hosts")
+        if below:
+            raise ValueError(f"{raw!r}: public suffixes sit under {name}: a wildcard there would put "
+                             f"other owners' names in scope")
     return HostPattern(text=WILDCARD + name if wildcard else name, wildcard=wildcard, suffix=name)
 
 

@@ -366,7 +366,11 @@ def test_red15_the_python_class_words_are_feed_js_ones():
     for role, os_, want in [("linux", "", "Server"), ("windows", "Windows 11 Pro", "Endpoint"),
                             ("windows", "Windows Server 2022", "Server"), ("printer", "", "Printer or camera"),
                             ("camera", "", "Printer or camera"), ("switch", "", "Network device"),
-                            ("domain-controller", "", "Server"), ("windows", "Windows 10 / Server 2019 Build 19041", "Endpoint"),
+                            ("domain-controller", "", "Server"),
+                            # NEXT 497: 19041 is a real Windows 10 build with no Server name: a client, not a shared build;
+                            # the shared-build word is the neutral "Windows" (a real asset class), pinned below
+                            ("windows", "Windows 10 Pro 19041", "Endpoint"),
+                            ("windows", "Windows 10 / Server 2019 Build 17763", "Windows"),
                             ("kiosk", "", None)]:
         assert likely_roles.hint_class_word(role, os_) == want, role
         assert want is None or f"one: '{want}'" in js
@@ -587,7 +591,8 @@ def test_red7_one_event_per_change_stamped_with_the_stage_end_and_no_withdrawal(
     assert "192.0.2.26" not in per
 
 
-@pytest.mark.parametrize("smb_os, word", [("Windows Server 2019 Standard 17763", "Server"), ("Windows 10 Pro 19045", "Endpoint")])
+@pytest.mark.parametrize("smb_os, word", [("Windows Server 2019 Standard 17763", "Server"), ("Windows 10 Pro 19045", "Endpoint"),
+                                           ("Windows 10 / Server 2019 Build 17763", "Windows")])   # NEXT 497: shared build
 def test_red7_pen_a_the_windows_word_after_smb(tmp_path, smb_os, word):
     hosts = {"192.0.2.25": ("00:1b:21:00:00:25", [445], None, {"name": "H25", "os": smb_os, "dc": False})}
     assert labels(snap(tmp_path, plant(tmp_path, upto("smb"), hosts=hosts))) == {"192.0.2.25": ("pc-nic", "PC, laptop or server")}
@@ -649,17 +654,21 @@ def test_red9_pin_a_run_that_is_not_live_has_no_hint_events(tmp_path, kind):
 
 # the analyst snapshot of each ui_fixture kind at the base (feat/ui-tonight 81f8b675, computed under this suite's conftest and the
 # oui fixture: the vuln catalog the suite uses differs from the VM's), the tmp root written "<root>" and a role
-# patch's `role_likely: None` (RED 8: the record now always carries it) taken out: byte-identical otherwise (review 2365e647 SHOULD-3).
-# NEXT 467 moved the hash once, on purpose: the analyst snapshot gained the loopback-only `targets` / `targets_refused`
-# keys (the run's target-name panel's data; [] for every ui_fixture kind, which plants no name targets), and the LAN
-# snapshot never builds them. Recompute here only with a change that deliberately moves the snapshot, and say which.
+# patch's `role_likely: None` (RED 8: the record now always carries it) taken out: byte-identical otherwise (review 2365e647 SHOULD-3)
+# NEXT 496: the role patch's new `unknown_why` (the fixed reason) is dropped here too, so this pin keeps testing the rest;
+# NEXT 466(a): recomputed on 3 Dec with the snapshot meta's new counts_not_shown (the pipeline view's hidden counts); nothing else moved.
+# NEXT 513: recomputed on 4 Dec with the two new hidden vulns time-split keys; nothing else moved.
+# NEXT 514 (merge step m1): recomputed on the merged tree with the four hidden scanner-load keys; nothing else moved.
+# NEXT 467 (refresh onto main): recomputed again with the loopback-only `targets` / `targets_refused` keys (the run's
+# target-name panel's data; [] for every ui_fixture kind, which plants no name targets); the LAN snapshot never builds them.
+# Recompute here only with a change that deliberately moves the snapshot, and say which.
 BASE_SHA_9 = {
-    "full": "8691dfaca997b3ca87e8f85defe8261c709423d98aa804e9433ef85091a9b774",
-    "stopped": "ad805188e0200a8c751874102a401fee404fd87796445bdbbf7e51c4f85f737d",
-    "partial": "3a43da3432072ccdb472ef622d6e708da67aa0444d4bdc5497952b39bdb2d7ff",
-    "imported": "620fd2e23280f912b937a533e5515f59ccfaead1dd43f7c17ae65502a96770c1",
-    "interrupted": "90d06da995cc03ee4a682a55cdddf9411c34a93cbf04216e74a1f39675a9f0c2",
-    "failed": "d33ff659f6cda8c66abb31ce16c67a7293c7bbd3807144d2d6959fe56f8ccf4a",
+    "full": "36557a9c74f41f1f04b7e2b88a5bdcc20ef44b5507d5eddd928fe309afade343",
+    "stopped": "96f63401cfdbb147fa47401c18570a180df2c6ec3b503a5130c3d0911c9744d3",
+    "partial": "ccfa7b0acd8f966d8c24466e2eb6fe8d805adb2358cf263b6afcd950aaee1369",
+    "imported": "b062d1ceba9efe22a49c54ba76833d16b7d4ed47b87c95cdff2efb2d91451500",
+    "interrupted": "c77878b27cdde546ba4f6dac7bb880c3f9940c9262585455f2f6759258ac4b46",
+    "failed": "58136c78082775caf4863bb7f52ab4944ef6fee68610eb16bf4bfbf67ae03e44",
 }
 
 
@@ -671,6 +680,12 @@ def _base_sha(s, root):
             for k in ("role_likely", "gateway", "brand"):
                 if k in e["patch"] and e["patch"][k] is None:
                     del e["patch"][k]
+            # NEXT 496: drop the fixed unknown reason, so the pin stays a pin of everything else
+            if "unknown_why" in e["patch"]:
+                del e["patch"]["unknown_why"]
+    for e in s["events"]:
+        if e.get("type") == "device":
+            e["record"].pop("unknown_why", None)          # the device record's copy too
     return hashlib.sha256(json.dumps(s, sort_keys=True).encode()).hexdigest()
 
 
@@ -692,8 +707,8 @@ def test_red10_lan_gets_no_hint_event_and_its_output_is_as_without_hints(tmp_pat
 
 def test_red10_pin_the_lan_lists():
     assert feedview.LAN_UPDATE_WHAT == ("ports", "services", "smb", "web", "tls", "ssh", "agent", "role")
-    assert feedview.LAN_PATCH == ("role", "role_provisional", "ports", "names", "smb", "smb_signing", "http", "web", "tls_issues",
-                                  "ssh", "wazuh", "wazuh_checked")
+    assert feedview.LAN_PATCH == ("role", "role_provisional", "unknown_why", "ports", "names", "smb", "smb_signing", "http", "web",
+                                  "tls_issues", "ssh", "wazuh", "wazuh_checked")
     assert feedview.LAN_EVENTS["update"] == ("t", "type", "id", "what", "port", "patch")
 
 
@@ -919,12 +934,15 @@ def _varied(n=512, seed=275):
 def test_red12_varied_devices_the_feeds_pass_has_a_measured_cap(monkeypatch):
     """The feed's pass over 512 varied devices, every tier stage done (review 4dd79ada SHOULD-1, pen ruling (b) 30 Nov).
     Measured on the VM, 30 Nov: ~101 ms thread CPU quiet (load ~2), ~290 ms under the suite's xdist; 8899 rule matches
-    (2899 likely-table, 6000 rules.yml roles). Time on a shared VM is not steady (a fixed reference loop read 46-127 ms
-    quiet), so the cap is on the work: at most 10000 matches (~1.12x measured), plus a loose 0.5 s CPU guard. The count catches
-    an algorithmic loss (the unchanged-stage skip, a re-scan per stage), not constant factors: r1 without the hit reuse made 9292
-    matches; the vendor patterns compiled once only show in time, which the CPU guard bounds loosely. The pass runs
-    only when a stage finishes or a done stage's data changes (r3: the memo compares stripped views), never for a stage still
-    streaming its findings (test_r3_findings_of_a_stage_not_done_yet_do_not_rerun_the_pass)."""
+    (2899 likely-table, 6000 rules.yml roles). NEXT 494 r1 + r2 added likely rules (r1 reached 9983, r2's neutral AirTunes-header
+    label adds about 159): the same seeded pass now makes 10142 matches (3042 likely-table) - at most one more per
+    likely-table evaluation per new rule, never an extra pass. Time on a shared VM is not steady (a fixed reference loop read 46-127 ms
+    quiet), so the cap is on the work: at most 11360 matches (~1.12x the new measured value, the same headroom as 10000
+    over 8899), plus a loose 0.5 s CPU guard. The count catches an algorithmic loss (the unchanged-stage skip, a re-scan
+    per stage), not constant factors: r1 without the hit reuse made 9292 matches; the vendor patterns compiled once only
+    show in time, which the CPU guard bounds loosely. The pass runs only when a stage finishes or a done stage's data
+    changes (r3: the memo compares stripped views), never for a stage still streaming its findings
+    (test_r3_findings_of_a_stage_not_done_yet_do_not_rerun_the_pass)."""
     devs = _varied()
     table, roles = tables()
     n = [0]
@@ -932,7 +950,7 @@ def test_red12_varied_devices_the_feeds_pass_has_a_measured_cap(monkeypatch):
     monkeypatch.setattr(likely_roles, "matches", lambda *a: n.__setitem__(0, n[0] + 1) or lm(*a))
     monkeypatch.setattr(rules, "matches", lambda *a, **k: n.__setitem__(0, n[0] + 1) or rm(*a, **k))
     likely_roles.timeline(devs, ready=STD[:-2], fragile_judged=True, rules=table, role_rules=roles)
-    assert n[0] <= 10000, n[0]
+    assert n[0] <= 11360, n[0]
     monkeypatch.setattr(likely_roles, "matches", lm)
     monkeypatch.setattr(rules, "matches", rm)
     best = min(_timed(devs, table, roles) for _ in range(5))

@@ -266,7 +266,6 @@ def test_a_site_coverage_block_overrides_each_knob(tmp_path):
 
 
 def test_a_bad_coverage_block_is_refused_naming_the_file_and_key(tmp_path):
-    import pytest
     from scanengine.site import SiteError
     bad = [({"dark_agent_severity_inscop": "high"}, "unknown key(s) dark_agent_severity_inscop"),
            ({"dark_agent_severity_inscope": "urgent"}, "coverage.dark_agent_severity_inscope"),

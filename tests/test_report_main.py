@@ -117,7 +117,7 @@ def test_a_figure_the_run_did_not_count_is_a_word_never_a_nought(ctx, page):
     kev = next(g for g in ctx["glance"] if g["key"] == "kev")
     assert kev["value"] is None and kev["word"]
     cover = _section(page, "cover")
-    assert f'<b class="word">{kev["word"]}</b><span>already used by attackers</span>' in cover
+    assert f'<b class="word">{kev["word"]}</b><span>known-exploited CVEs, counted per device</span>' in cover
 
 
 def test_the_partial_run_sentence_is_v1s_word_for_word(tmp_path, site):
@@ -226,19 +226,21 @@ def test_each_fix_carries_its_confirmed_likely_and_known_exploited_words(tmp_pat
 
 def test_a_full_runs_headline_reach_and_figures(tmp_path):
     ctx = _full(tmp_path)
-    # R0 carry (VULN-ACCURACY-29N): the fixture's two known-exploited matches are banner rows, so possible and never counted
+    # R0 carry (VULN-ACCURACY-29N): the fixture's known-exploited matches are banner rows, so possible and no plan item.
+    # NEXT 366: the per-device known-exploited figure is CVEs once per device, so the one banner-only KEV CVE is 1,
+    # not 0 (354 review case D); the open-problems count still does not include it
     assert ctx["plan"]["headline"] == {"lead": "", "hl": "Four fixes from this scan.", "rest": ""}
-    assert ctx["plan"]["reach"]["line"] == "The first 4 fixes reach 4 of 4 devices that need attention"
-    assert [(g["key"], g["value"]) for g in ctx["glance"]] == [("devices", 6), ("open", 4), ("kev", 0), ("internet", None),
+    assert ctx["plan"]["reach"]["line"] == "The first 4 fixes reach 4 of the 4 devices with an open problem"
+    assert [(g["key"], g["value"]) for g in ctx["glance"]] == [("devices", 6), ("open", 4), ("kev", 1), ("internet", None),
                                                                ("fragile", 1)]
     ctx = _full(tmp_path / "pb", ("vulns.json", _nginx_product_build))
     assert ctx["plan"]["headline"] == {"lead": "", "hl": "Five fixes from this scan.",
                                        "rest": " One is for a flaw attackers already use."}
-    assert ctx["plan"]["reach"]["line"] == "The first 5 fixes reach 4 of 4 devices that need attention"
+    assert ctx["plan"]["reach"]["line"] == "The first 5 fixes reach 4 of the 4 devices with an open problem"
     assert [(g["key"], g["value"]) for g in ctx["glance"]] == [("devices", 6), ("open", 5), ("kev", 1), ("internet", None),
                                                                ("fragile", 1)]
     cover = _section(render_main(ctx), "cover")
-    assert '<b class="c">1</b><span>already used by attackers</span>' in cover
+    assert '<b class="c">1</b><span>known-exploited CVEs, counted per device</span>' in cover
 
 
 def test_the_standard_runs_devices_pinned(ctx):

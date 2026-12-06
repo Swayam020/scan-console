@@ -109,6 +109,14 @@ PLAIN_REASON = {
 CONFIGURED_OFF = {
     "site has no SIEM configured": "This site has no SIEM connected (an optional add-on), so its monitoring was not read.",
 }
+
+
+def configured_off(state, reason) -> bool:
+    """NEXT 351: one test for a step the site's settings leave out: a skip whose WHOLE reason is a CONFIGURED_OFF key (the
+    report's section 7, the agent area's sentence, the run page and the analyst's gap list all ask this)."""
+    return state == "skipped" and isinstance(reason, str) and reason in CONFIGURED_OFF
+
+
 _BUDGET_REASONS = ("time budget", "authorised time ends first")      # scanengine.run BUDGET_REASON, WINDOW_FIRST
 _STAGE_REASONS = ("partial", "failed", "stopped", "skipped")
 _FILE_REASONS = ("missing", "unreadable")
@@ -123,6 +131,8 @@ def _not_checked_reason(run_state, state, raw=None) -> str:
         return PLAIN_REASON[run_state if run_state in _STAGE_REASONS else "not checked"]
     if state == "running":
         return PLAIN_REASON["stopped"]
+    if configured_off(state, raw):                     # NEXT 351: not part of this scan, never "did not run"
+        return CONFIGURED_OFF[raw]
     if state == "skipped" and isinstance(raw, str):
         for key in _BUDGET_REASONS:                    # NEXT 277: only the reason's fixed head is read, never its figures
             if raw.startswith(f"{key}:"):

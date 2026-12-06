@@ -71,7 +71,7 @@ def test_allows_embedded_kev_by_maker():
 
 
 def test_allows_embedded_kev_by_pattern_pair():
-    assert entry_allowed(t("hikvision", "ds-2cd2032-i_firmware"), EMB, None, ("cam-hikvision-model",)) is True
+    assert entry_allowed(t("hikvision", "ds-2cd2032-i_firmware"), EMB, None, ("cam-hikvision-server",)) is True
 
 
 def test_allows_infrastructure_kev_of_any_severity_by_maker_with_no_product():
@@ -162,7 +162,7 @@ def test_refuses_a_product_only_maker_row_on_the_vendor_alone(maker, vendor):
 
 def test_refuses_a_pattern_whose_class_earns_the_other_tier():
     assert entry_allowed(t("hikvision", "ds-2cd2032-i_firmware", kev=False), INFRA, None,
-                         ("cam-hikvision-model",)) is False
+                         ("cam-hikvision-server",)) is False
     assert entry_allowed(t("fortinet", "fortios"), EMB, None, ("net-fortigate",)) is False
 
 
@@ -183,9 +183,9 @@ def test_refuses_the_makers_vendor_when_a_product_is_known_on_infrastructure():
 
 
 def test_refuses_a_known_pattern_with_no_pair_in_the_tree():
-    """net-cisco-nxos names ("cisco", "nx-os"), which no template carries: a Cisco card with that title gets no Cisco
-    template by vendor (the product is known; narrow-only)."""
-    assert entry_allowed(t("cisco", "ios_xe"), INFRA, "Cisco Systems, Inc", ("net-cisco-nxos",)) is False
+    """net-mikrotik-swos names no (vendor, product) pair (no SwOS template in the tree): a MikroTik card with that title
+    gets no template by vendor (the product is known; narrow-only)."""
+    assert entry_allowed(t("mikrotik", "routeros"), INFRA, "Routerboard.com", ("net-mikrotik-swos",)) is False
 
 
 @pytest.mark.parametrize("severity", ("medium", "low", "info", "unknown"))
@@ -198,11 +198,16 @@ def test_refuses_infrastructure_non_kev_below_high(severity):
 def test_refuses_embedded_non_kev_whatever_its_severity(severity):
     assert entry_allowed(t("hikvision", "x", severity=severity, kev=False), EMB, HIK, ()) is False
     assert entry_allowed(t("hikvision", "ds-2cd2032-i_firmware", severity=severity, kev=False), EMB, None,
-                         ("cam-hikvision-model",)) is False
+                         ("cam-hikvision-server",)) is False
 
 
 def test_refuses_on_an_embedded_pattern_pair_of_another_product():
-    assert entry_allowed(t("dahuasecurity", "smart_parking_management"), EMB, None, ("cam-dahua-model",)) is False
+    """NEXT 527 r1 nit 5: a known embedded product refuses a same-vendor other product. Both arms are pinned: the
+    other product is refused and the pattern's own product is allowed, so the test can fail."""
+    assert entry_allowed(t("hp", "smart_parking_management"), EMB, None, ("prn-hp-ews",)) is False
+    assert entry_allowed(t("hp", "laserjet"), EMB, None, ("prn-hp-ews",)) is True
+    assert entry_allowed(t("hp", "officejet_pro_8730_m9l80a"), EMB, None, ("cam-axis",)) is False
+    # NEXT 527 r2 N3: no assertion on a hold-only id here: judge never emits one (MF-A), so that input cannot occur
 
 
 def test_refuses_and_never_raises_on_an_internal_error(monkeypatch):
@@ -243,7 +248,7 @@ class _AlwaysEqualEarned(str):
 def test_r2_an_unknown_or_unexpected_earned_gives_nothing(earned):
     for e, tier, maker, ids in ((t("fortinet", "fortios"), INFRA, "Fortinet, Inc.", ()),
                                 (t("fortinet", "fortios"), INFRA, None, ("net-fortigate",)),
-                                (t("hikvision", "ds-2cd2032-i_firmware"), EMB, HIK, ("cam-hikvision-model",))):
+                                (t("hikvision", "ds-2cd2032-i_firmware"), EMB, HIK, ("cam-hikvision-server",))):
         assert tiers.entry_allowed(e, tier, maker, ids, earned=earned) is False
 
 
@@ -252,7 +257,7 @@ def test_r2_an_unknown_or_unexpected_earned_gives_nothing(earned):
 def test_r2_an_earned_class_of_the_other_tier_gives_nothing(earned, tier):
     """A class earns one tier (CLASS_TIER): an earning that does not give `tier` is no device the guard can have."""
     for e, maker, ids in ((t("fortinet", "fortios"), "Fortinet, Inc.", ("net-fortigate",)),
-                          (t("hikvision", "ds-2cd2032-i_firmware"), HIK, ("cam-hikvision-model",))):
+                          (t("hikvision", "ds-2cd2032-i_firmware"), HIK, ("cam-hikvision-server",))):
         assert tiers.entry_allowed(e, tier, maker, ids, earned=earned) is False
 
 
@@ -295,8 +300,8 @@ def test_r2_an_hp_printer_with_its_pattern_known_gets_no_ilo_kev():
 def test_r2_embedded_known_product_takes_only_its_pairs_never_the_makers_other_products():
     other = t("hikvision", "intercom_broadcast_system")
     fw = t("hikvision", "ds-2cd2032-i_firmware")
-    assert tiers.entry_allowed(other, EMB, HIK, ("cam-hikvision-model",), earned="camera") is False
-    assert tiers.entry_allowed(fw, EMB, HIK, ("cam-hikvision-model",), earned="camera") is True
+    assert tiers.entry_allowed(other, EMB, HIK, ("cam-hikvision-server",), earned="camera") is False
+    assert tiers.entry_allowed(fw, EMB, HIK, ("cam-hikvision-server",), earned="camera") is True
     assert tiers.entry_allowed(other, EMB, HIK, (), earned="camera") is True
     # a pattern of the other tier does not make the product known (r1 ruling 5 kept)
     assert tiers.entry_allowed(other, EMB, HIK, ("net-fortigate",), earned="camera") is True

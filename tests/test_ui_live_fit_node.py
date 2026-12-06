@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 SCENE = Path(__file__).resolve().parent.parent / "app" / "static" / "ui" / "dash" / "atlas" / "scene.js"
@@ -39,7 +40,7 @@ def test_the_fit_picks_the_largest_clear_size_and_stops_at_its_budget(tmp_path):
         pytest.fail(f"a node was found but does not run, so the fit was not run:\n{NODE_BROKEN}")
     (tmp_path / "harness.mjs").write_text(HARNESS)
     path, env = NODE
-    r = subprocess.run([path, str(tmp_path / "harness.mjs"), SCENE.as_uri()], capture_output=True, text=True, timeout=60, env=env)
+    r = subprocess.run([path, str(tmp_path / "harness.mjs"), SCENE.as_uri()], capture_output=True, text=True, timeout=NODE_TIMEOUT, env=env)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
     th = out["threshold"]

@@ -308,7 +308,9 @@ def test_a_name_is_escaped_and_an_unknown_reason_prints_the_fallback(tmp_path):
 
 def test_a_report_for_a_run_with_no_names_says_nothing_about_names(tmp_path):
     html = render_main(rctx.build_context(rctx.plant(tmp_path), _site(tmp_path), rctx.NOW))
-    assert 'id="targets-refused"' not in html and "target name" not in html
+    # main's scope paragraph legitimately says "A target name is the exception" (the name-target scope ruling), so the
+    # pin is the refused-names sentence itself: its anchor and its "got no scan" words, absent when no name was refused.
+    assert 'id="targets-refused"' not in html and "got no scan" not in html
 
 
 def test_the_method_context_carries_the_refused_names_shaped(tmp_path):

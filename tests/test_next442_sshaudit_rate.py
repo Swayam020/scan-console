@@ -144,3 +144,34 @@ def test_the_flag_check_does_not_rescue_a_wrong_binary():
     from scanengine import tools
     text = "usage: something-else --skip-rate-test\n"
     assert tools.identity_check("ssh-audit", "/opt/ssh-audit", run=_help(text)) is tools.Identity.WRONG
+
+
+# --- NEXT 444 (442 critical r1 NIT-A, NIT-C): the Boolean wrapper and the doctor's fix line --------------------------
+
+def test_identify_refuses_a_too_old_build():
+    """NIT-C: identify() is allow-only on CONFIRMED, so a genuine but old build is never reported as the tool."""
+    from scanengine import tools
+    assert tools.identify("ssh-audit", "/opt/ssh-audit", run=_help(OLD_HELP)) is False
+    assert tools.identify("ssh-audit", "/opt/ssh-audit", run=_help(NEW_HELP)) is True
+
+
+def test_a_too_old_tool_info_must_carry_a_rejection():
+    """NIT-A: a too_old row without rejection words would be a usable row (paths() keeps it, and the
+    doctor's `elif info.rejected` never sees it), so the flag must refuse that shape at construction."""
+    from scanengine import tools
+    with pytest.raises(ValueError):
+        tools.ToolInfo("ssh-audit", "/opt/ssh-audit", False, None, None, too_old=True)
+
+
+def test_the_doctor_fix_for_a_too_old_build_does_not_call_it_a_wrong_binary(monkeypatch):
+    """NIT-A: at exit 2 the operator read "the binary at ... is not ssh-audit" for a genuine, old
+    build, contradicting the detail on the line above. The detail already says what is wrong; the
+    fix says the one move that changes it and never calls the binary a wrong one."""
+    from scanengine import doctor, tools
+    monkeypatch.setattr(tools, "find", lambda name, search=None: f"/opt/{name}")
+    row = tools._tool_info("ssh-audit", None, True, _help(OLD_HELP))
+    got = next(c for c in doctor._tool_checks({"ssh-audit": row}, ["ssh"]) if c.id == "tool:ssh-audit")
+    assert got.ok is False and got.blocking is True
+    assert got.detail == row.rejected
+    assert "not ssh-audit" not in got.fix
+    assert got.fix == "install a newer ssh-audit (see README: Tool installation)"

@@ -11,7 +11,7 @@ import hashlib
 import re
 from pathlib import Path
 
-from scanengine import webkev
+from scanengine import devname, webkev
 from scanengine.parsers import nuclei_lines
 from scanengine.scope import ip_key
 from scanengine.textscrub import scrub
@@ -92,8 +92,7 @@ def apply(findings, devices: list, run_dir: Path) -> list:
         if isinstance(d, dict) and isinstance(d.get("id"), str):
             for ip in d.get("ips") or []:
                 by_ip.setdefault(ip, set()).add(d["id"])
-            n = d.get("names") if isinstance(d.get("names"), dict) else {}
-            names[d["id"]] = next((x for x in (n.get("netbios"), n.get("rdp"), *(n.get("tls") or [])) if x), "")
+            names[d["id"]] = devname.best_name(d)
     kev_pairs = {(dv.get("id"), f.get("cve")) for f in findings if isinstance(f, dict) and f.get("rule") == webkev.RULE
                  for dv in f.get("devices") or [] if isinstance(dv, dict)}
     by_template: dict[str, list] = {}
