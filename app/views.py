@@ -34,24 +34,27 @@ LIGHTS = {"queued": "idle", "running": "busy", "starting": "busy", "done": "ok",
 # `plural` agrees it with the number it is printed beside ("1 device", "3 devices").
 COUNT_LABELS = (("devices", "device"), ("findings", "finding"))
 # M6b-win (the winreg stage's counts): the run.json keys in the words the run page prints beside
-# the number — "access denied 2", never "failed_access_denied 2". app/static/app.js carries the
-# same map, so the live row and the saved row say one thing.
+# the number — "access denied 2", never "failed_access_denied 2" — with the noun agreeing with
+# the count ("approved host 1", "approved hosts 4"). This is that stage's vocabulary and no
+# other stage's (r2 nit 10), so `counts_text` applies it only to the winreg row.
+# app/static/app.js carries the same pairs, so the live row and the saved row say one thing.
+WINREG_STAGE = "winreg"
 COUNT_WORDS = {
-    "approved": "approved host",
-    "attempted": "host tried",
-    "ok": "host read",
-    "fragile_skipped": "fragile host skipped",
-    "not_windows": "non-Windows host skipped",
-    "not_tried": "host not tried",
-    "remote_registry_started": "remote registry started",
-    "remote_registry_not_restored": "remote registry not restored",
-    "remote_registry_unknown": "remote registry state unknown",
-    "failed_auth_failed": "authentication failed",
-    "failed_access_denied": "access denied",
-    "failed_no_remote_registry": "no remote registry",
-    "failed_smb_unreachable": "SMB unreachable",
-    "failed_timeout": "timed out",
-    "failed_other": "other failure",
+    "approved": ("approved host", "approved hosts"),
+    "attempted": ("host tried", "hosts tried"),
+    "ok": ("host read", "hosts read"),
+    "fragile_skipped": ("fragile host skipped", "fragile hosts skipped"),
+    "not_windows": ("non-Windows host skipped", "non-Windows hosts skipped"),
+    "not_tried": ("host not tried", "hosts not tried"),
+    "remote_registry_started": ("remote registry started", "remote registries started"),
+    "remote_registry_not_restored": ("remote registry not restored", "remote registries not restored"),
+    "remote_registry_unknown": ("remote registry state unknown", "remote registry states unknown"),
+    "failed_auth_failed": ("authentication failure", "authentication failures"),
+    "failed_access_denied": ("access denied", "access denied"),
+    "failed_no_remote_registry": ("remote registry absent", "remote registries absent"),
+    "failed_smb_unreachable": ("SMB unreachable", "SMB unreachable"),
+    "failed_timeout": ("timed out", "timed out"),
+    "failed_other": ("other failure", "other failures"),
 }
 # scanengine.pipeline.POST_STAGES: advisory, and a failure there is not a failed scan.
 POST_STAGES = ("analyst", "report")
@@ -120,11 +123,12 @@ HIDDEN_COUNTS = COUNTS_NOT_SHOWN                 # scanengine.run: shared with t
 TIME_COUNTS = {"estimate_s": "estimate", "actual_s": "took"}
 
 
-def counts_text(counts: dict | None) -> str:
+def counts_text(counts: dict | None, stage: str | None = None) -> str:
     """One stage's own counts as the run page's stage table prints them: "live 3 · ports 2", with
     the run.json key spoken as words ("rule errors 2", not "rule_errors 2", "arp_scan" as it is
-    called) and a zero of the loss kinds left out. run.json is never rewritten: this is how a
-    console reads a count, not what the engine records."""
+    called) and a zero of the loss kinds left out. `stage` names the row: only the winreg row
+    speaks COUNT_WORDS, so another stage's `ok` keeps its own name. run.json is never rewritten:
+    this is how a console reads a count, not what the engine records."""
     parts = []
     for key, value in client_counts(counts or {}).items():     # NEXT 335: `checks` in place of the raw result lines
         if key in HIDDEN_COUNTS or (not value and key.endswith(QUIET_COUNTS)):
@@ -132,8 +136,9 @@ def counts_text(counts: dict | None) -> str:
         if key in TIME_COUNTS and isinstance(value, (int, float)) and not isinstance(value, bool):
             parts.append(f"{TIME_COUNTS[key]} {duration_text(value)}")
             continue
-        label = COUNT_WORDS.get(key)
-        parts.append(f"{label} {value}" if label else f"{key.replace('_', ' ')} {value}")
+        pair = COUNT_WORDS.get(key) if stage == WINREG_STAGE else None
+        parts.append(f"{(pair[0] if value == 1 else pair[1])} {value}" if pair
+                     else f"{key.replace('_', ' ')} {value}")
     return " · ".join(parts)
 
 

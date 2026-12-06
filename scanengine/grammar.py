@@ -704,7 +704,14 @@ class CredGrammar(Grammar):
                 raise Refused(f"{flag} is required, once")
         if args.count("--target") != 1:
             raise Refused("--target is required, once")
-        return super().vet(args, ctx)
+        final, targets = super().vet(args, ctx)
+        # nit 7: the reader holds the password, so the only file it may write is its own object
+        # for its one target — never run.json, ports.json or another host's file
+        own = (ctx.run_dir / "winreg" / f"{targets[0]}.json").resolve()
+        if Path(final[final.index("--out") + 1]) != own:
+            raise Refused(f"--out must be winreg/{targets[0]}.json, the reader's own object for "
+                          "its target")
+        return final, targets
 
 
 GRAMMARS["winreg-inv"] = CredGrammar(

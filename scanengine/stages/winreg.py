@@ -21,6 +21,7 @@ import subprocess
 
 from scanengine.creds import CredError, read_one_line
 from scanengine.engagement import cred_hosts
+from scanengine.guard import secret_leaks
 from scanengine.stages import (StageContext, StageResult, confirmed_only, unusable_reason,
                               usable)
 
@@ -34,7 +35,11 @@ NO_CRED = "site has no cred: block"
 NO_CLAUSE = "engagement has no credentialed clause with smb-registry"
 SECRET_UNUSABLE = ("secret file unusable (needs exactly one line, mode 0600; "
                    "see the site's cred: block)")
+# minor 4: a fixed reason that never names which argument held the password (the guard's own
+# REFUSED line would have hinted at it with <redacted>)
+SECRET_IN_ARGS = "secret file unusable: the password appears in the reader's own arguments"
 OVER_MAX = "over the engagement's max_hosts"
+NOT_TRIED = "not tried: the run stopped"
 # the reader's fixed error set, in the order the reason line lists them
 ERROR_KINDS = ("auth-failed", "access-denied", "no-remote-registry", "smb-unreachable",
                "timeout", "other")
@@ -92,22 +97,50 @@ def _failed(ip: str, error: str) -> dict:
     return {"ip": ip, "ok": False, "error": error, "remote_registry": {"restored": None}}
 
 
-def _read_one(ctx: StageContext, ip: str, clause, password: str) -> dict:
-    """One host's call, and the object to keep for it. The guard raises a plain timeout past
-    `timeout + 15 s`; the reader writes its own object before its restore, so a file that is there
-    says what the reader saw, and otherwise the timeout is this stage's to record."""
-    out = ctx.run_dir / OUT_DIR / f"{ip}.json"
+def _argv(ctx: StageContext, ip: str, clause) -> list[str]:
+    """The one reader call's arguments for `ip`: built here, once, so the leak pre-check and the
+    call vet the same list (minor 4)."""
     args = ["--target", ip, "--user", ctx.creds.user]
     if ctx.creds.domain:
         args += ["--domain", ctx.creds.domain]
     args += ["--password-env", PASSWORD_ENV, "--timeout", str(clause.timeout_s),
              "--out", f"{OUT_DIR}/{ip}.json"]
+    return args
+
+
+def _read_one(ctx: StageContext, ip: str, clause, password: str) -> dict:
+    """One host's call, and the object to keep for it. The guard raises a plain timeout past
+    `timeout + 15 s`; the reader writes its own object before its restore, so a file that is there
+    says what the reader saw, and otherwise the timeout is this stage's to record."""
+    out = ctx.run_dir / OUT_DIR / f"{ip}.json"
+    args = _argv(ctx, ip, clause)
     try:
         ctx.guard.call("winreg-inv", args, f"{OUT_DIR}/{ip}.log",
                        timeout=clause.timeout_s + 15, env_extra={PASSWORD_ENV: password})
     except subprocess.TimeoutExpired:
         return _reader_record(out, ip) or _failed(ip, "timeout")
     return _reader_record(out, ip) or _failed(ip, "other")
+
+
+def _candidates(approved, with_445, smb, clause) -> tuple[list[str], list[str], int]:
+    """`approved` narrowed to hosts worth a login: 445/tcp confirmed and SMB not saying
+    non-Windows. The engagement's max_hosts splits tried from over-max; `not_windows` is counted."""
+    candidates, not_windows = [], 0
+    for ip in approved:
+        if ip not in with_445:
+            continue
+        if _not_windows(smb.get(ip)):
+            not_windows += 1
+            continue
+        candidates.append(ip)
+    return candidates[:clause.max_hosts], candidates[clause.max_hosts:], not_windows
+
+
+def _password_in_args(ctx: StageContext, todo, clause, password: str) -> bool:
+    """True when an argument of any planned call would carry the password (minor 4): the leak
+    check the stage makes itself, before the guard sees a call and paints the argument."""
+    return any(any(secret_leaks(_argv(ctx, ip, clause), {PASSWORD_ENV: password},
+                               f"{OUT_DIR}/{ip}.log")) for ip in todo)
 
 
 def _write(path, obj) -> None:
@@ -138,38 +171,67 @@ def run(ctx: StageContext) -> StageResult:
     fragile = _fragile_in_clause(clause, ctx.scope)
     with_445 = _with_445(ctx)
     smb = _smb_rows(ctx)
-    candidates, not_windows = [], 0
-    for ip in approved:
-        if ip not in with_445:
-            continue
-        if _not_windows(smb.get(ip)):
-            not_windows += 1
-            continue
-        candidates.append(ip)
-    todo, not_tried = candidates[:clause.max_hosts], candidates[clause.max_hosts:]
+    todo, not_tried, not_windows = _candidates(approved, with_445, smb, clause)
     (ctx.run_dir / OUT_DIR).mkdir(exist_ok=True)      # the guard opens the log, it makes no folder
+    # minor 4: a service password that sits inside an argument (user, domain, address, out path)
+    # would make the guard refuse every host and paint the matching argument <redacted>, hinting
+    # where the secret is. Check it ourselves, before any call, and skip with one fixed reason.
+    if _password_in_args(ctx, todo, clause, password):
+        del password
+        _write(ctx.run_dir / "winreg.json",
+               {"hosts": [], "skipped": [{"ip": None, "reason": SECRET_IN_ARGS}]})
+        return StageResult("skipped", reason=SECRET_IN_ARGS)
     hosts: list[dict] = []
     failed: dict[str, int] = {}
+    left = list(todo)                                 # the host at [0] is the one in flight
+    err: BaseException | None = None
     try:
-        for ip in todo:
+        while left:
+            ip = left[0]
             record = _read_one(ctx, ip, clause, password)
+            left = left[1:]
             hosts.append(record)
             if record.get("ok") is not True:
                 kind = record.get("error")
                 kind = kind if kind in ERROR_KINDS else "other"
                 failed[kind] = failed.get(kind, 0) + 1
+    except BaseException as exc:      # broad: a Stop, a closed window, a refusal or a file error
+        err = exc
+        if left:                      # the in-flight host's reader may have been mid-restore
+            hosts.append(_failed(left[0], "timeout"))
+            failed["timeout"] = failed.get("timeout", 0) + 1
+            left = left[1:]
     finally:
         del password
-    _write(ctx.run_dir / "winreg.json",
-           {"hosts": hosts,
-            "skipped": [{"ip": ip, "reason": OVER_MAX} for ip in not_tried]})
+        # must-fix 2: the record and the counts are owed even when the loop is cut short, so a
+        # host whose RemoteRegistry may have been left changed is always reported (spec §3.1)
+        _write(ctx.run_dir / "winreg.json",
+               {"hosts": hosts,
+                "skipped": ([{"ip": ip, "reason": NOT_TRIED} for ip in left]
+                            + [{"ip": ip, "reason": OVER_MAX} for ip in not_tried])})
+        counts = _counts(approved, todo, hosts, failed, fragile, not_windows,
+                         len(left) + len(not_tried))     # cut short and over max are both "not tried"
+    if err is not None:
+        err.counts = counts           # pipeline._attempt keeps a Stopped's counts (NEXT 255)
+        raise err
+    reason = None
+    if failed:
+        parts = ", ".join(f"{kind}: {failed[kind]}" for kind in ERROR_KINDS if kind in failed)
+        reason = f"{sum(failed.values())} of {len(todo)} hosts not read ({parts})"
+    return StageResult("done", counts=counts, reason=reason)
+
+
+def _counts(approved, todo, hosts, failed, fragile, not_windows,
+            not_tried: int) -> dict[str, int]:
+    """The stage's scalar counts: every value an int, so run.json, the report and the console can
+    read one shape whether the loop finished or was cut (must-fix 2)."""
     counts: dict[str, int] = {
         "approved": len(approved),
         "attempted": len(todo),
         "ok": sum(1 for r in hosts if r.get("ok") is True),
         "fragile_skipped": fragile,
         "not_windows": not_windows,
-        "not_tried": len(not_tried),
+        "not_tried": not_tried,
         "remote_registry_started": sum(
             1 for r in hosts if (r.get("remote_registry") or {}).get("started") is True),
         "remote_registry_not_restored": sum(
@@ -180,8 +242,4 @@ def run(ctx: StageContext) -> StageResult:
     for kind in ERROR_KINDS:
         if failed.get(kind):
             counts[f"failed_{kind.replace('-', '_')}"] = failed[kind]
-    reason = None
-    if failed:
-        parts = ", ".join(f"{kind}: {failed[kind]}" for kind in ERROR_KINDS if kind in failed)
-        reason = f"{sum(failed.values())} of {len(todo)} hosts not read ({parts})"
-    return StageResult("done", counts=counts, reason=reason)
+    return counts

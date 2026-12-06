@@ -29,12 +29,13 @@ def ctx(tmp_path):
 
 
 def call(*, target=IP, user="scan-svc", domain=None, pw_env="SCAN_WINREG_PASSWORD",
-         timeout="60", out="winreg/host.json"):
-    """One complete call, as the stage builds it."""
+         timeout="60", out=None):
+    """One complete call, as the stage builds it: the reader's own object for its target."""
     args = ["--target", target, "--user", user]
     if domain is not None:
         args += ["--domain", domain]
-    return args + ["--password-env", pw_env, "--timeout", timeout, "--out", out]
+    return args + ["--password-env", pw_env, "--timeout", timeout, "--out",
+                   out if out is not None else f"winreg/{target}.json"]
 
 
 def without(args, flag):
@@ -48,7 +49,7 @@ def test_the_full_call_vets_and_starts_with_the_readers_script(ctx):
     assert final[0] == SCRIPT                       # exec is [interpreter, script, *rest]
     assert final[1:] == ["--target", IP, "--user", "scan-svc", "--password-env",
                          "SCAN_WINREG_PASSWORD", "--timeout", "60",
-                         "--out", str(ctx.run_dir / "winreg" / "host.json")]
+                         "--out", str(ctx.run_dir / "winreg" / f"{IP}.json")]
 
 
 def test_a_domain_is_carried_when_the_site_has_one(ctx):
@@ -73,9 +74,28 @@ def test_a_domain_is_carried_when_the_site_has_one(ctx):
     ("a timeout above the clause's ceiling", call(timeout="301"), "10 to 300"),
     ("an out path that escapes the run folder", call(out="../x.json"), "inside the run folder"),
     ("no user", without(call(), "--user"), "--user is required"),
+    ("no password-env", without(call(), "--password-env"), "--password-env is required"),
+    ("no timeout", without(call(), "--timeout"), "--timeout is required"),
+    ("no out", without(call(), "--out"), "--out is required"),
     ("a user with a space", call(user="a b"), "user"),
 ])
 def test_every_other_call_is_refused(ctx, name, args, needle):
     with pytest.raises(Refused) as refused:
         GRAMMARS["winreg-inv"].vet(args, ctx)
     assert needle in str(refused.value)
+
+
+@pytest.mark.parametrize("out", ["run.json", "ports.json", "winreg/192.0.2.21.json",
+                                 "winreg/.json", "web/x.json"])
+def test_only_the_readers_own_object_for_its_target_may_be_written(ctx, out):
+    """nit 7: the reader holds the password, so its --out may only be winreg/<its target>.json —
+    never run.json, ports.json or another host's file — even though all are inside the run folder."""
+    with pytest.raises(Refused) as refused:
+        GRAMMARS["winreg-inv"].vet(call(out=out), ctx)
+    assert f"winreg/{IP}.json" in str(refused.value)
+
+
+def test_an_absolute_out_to_the_readers_own_object_is_allowed(ctx):
+    out = str(ctx.run_dir / "winreg" / f"{IP}.json")
+    final, _ = GRAMMARS["winreg-inv"].vet(call(out=out), ctx)
+    assert final[final.index("--out") + 1] == out

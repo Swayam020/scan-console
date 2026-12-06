@@ -212,6 +212,14 @@ def test_find_impacket_python_uses_the_deployments_override(monkeypatch, tmp_pat
     assert tools.find_impacket_python(search=str(tmp_path / "nothing-here")) == str(python)
 
 
+def test_find_impacket_python_refuses_a_shell_override(monkeypatch, tmp_path):
+    """nit 3 holds for the deployment's override too: an executable named `bash` is never the
+    reader's interpreter, whatever the environment says."""
+    shell = make_exe(tmp_path, "bash")
+    monkeypatch.setenv("SCAN_IMPACKET_PYTHON", str(shell))
+    assert tools.find_impacket_python(search=str(tmp_path / "nothing-here")) is None
+
+
 def test_find_impacket_python_reads_the_nxc_shebang(tmp_path):
     """NetExec's tool environment is the one that carries impacket: the reader runs under the exact
     interpreter its `nxc` names, with no argv after it."""
@@ -230,6 +238,40 @@ def test_find_impacket_python_refuses_a_shebang_with_arguments(tmp_path):
 
 def test_find_impacket_python_is_none_without_nxc(tmp_path):
     assert tools.find_impacket_python(search=str(tmp_path)) is None
+
+
+def test_find_impacket_python_accepts_only_a_python_interpreter(tmp_path):
+    """nit 3 (P6): a launcher whose `#!` names a shell or perl must never be taken for the reader's
+    interpreter — running the reader's source under /bin/sh would execute its first lines as shell
+    (its docstring's backticks are command substitutions) before bash -n ever reports line 41."""
+    for name, body in (("bash-wrapper", "#!/bin/bash\nexec /opt/x/bin/python -m nxc \"$@\"\n"),
+                       ("perl", "#!/usr/bin/perl\n")):
+        d = tmp_path / name
+        d.mkdir()
+        nxc = make_exe(d, "nxc")
+        nxc.write_text(body, encoding="utf-8")
+        assert tools.find_impacket_python(search=str(d)) is None
+
+
+def test_find_impacket_python_accepts_a_versioned_python_basename(tmp_path):
+    python = make_exe(tmp_path, "python3.13")
+    nxc = make_exe(tmp_path, "nxc")
+    nxc.write_text(f"#!{python}\n", encoding="utf-8")
+    assert tools.find_impacket_python(search=str(tmp_path)) == str(python)
+
+
+def test_find_impacket_python_reads_the_distlib_trampolines_python(tmp_path):
+    """nit 3: pip/distlib's long-path launcher is `#!/bin/sh` plus `'''exec' <python> "$0" "$@"`
+    (the python is double-quoted when its path holds a space). The second line names the real
+    interpreter; a trampoline naming a shell is still refused."""
+    d = tmp_path / "long path"
+    d.mkdir()
+    python = make_exe(d, "python3")
+    nxc = make_exe(d, "nxc")
+    nxc.write_text(f"#!/bin/sh\n'''exec' \"{python}\" \"$0\" \"$@\"\n' '''\n", encoding="utf-8")
+    assert tools.find_impacket_python(search=str(d)) == str(python)
+    nxc.write_text("#!/bin/sh\n'''exec' /bin/bash \"$0\" \"$@\"\n' '''\n", encoding="utf-8")
+    assert tools.find_impacket_python(search=str(d)) is None
 
 
 def test_the_inventory_carries_the_reader_under_its_interpreter(monkeypatch, tmp_path):

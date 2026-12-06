@@ -116,7 +116,7 @@ def test_fuzz_winreg_inv_mutations_stay_on_approved_hosts(ctx):
     cred_ctx = Ctx(ctx.scope, ctx.run_dir, ctx.templates_dir,
                    cred_hosts=frozenset({"192.0.2.5", "192.0.2.6", "192.0.2.1"}))
     legal = ["--target", "192.0.2.5", "--user", "scan-svc", "--password-env",
-             "SCAN_WINREG_PASSWORD", "--timeout", "60", "--out", "winreg/x.json"]
+             "SCAN_WINREG_PASSWORD", "--timeout", "60", "--out", "winreg/192.0.2.5.json"]
     allowed = 0
     for _ in range(3000):
         args = list(legal)
@@ -130,7 +130,8 @@ def test_fuzz_winreg_inv_mutations_stay_on_approved_hosts(ctx):
         assert len(targets) == 1 and targets[0] in cred_ctx.cred_hosts, (args, targets)
         assert cred_ctx.scope.allows(targets[0]) and not cred_ctx.scope.is_fragile(targets[0])
         out = Path(final[final.index("--out") + 1]).resolve()
-        assert out.is_relative_to(ctx.run_dir.resolve()), final
+        # nit 7: the only file the reader may write is its own object for its target
+        assert out == (ctx.run_dir / "winreg" / f"{targets[0]}.json").resolve(), final
         assert final.count("--user") == 1 and final.count("--target") == 1, final
         assert_safe("winreg-inv", final, targets, ctx)
     assert allowed > 0

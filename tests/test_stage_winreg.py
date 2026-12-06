@@ -20,8 +20,8 @@ from helpers import FakeGuard, make_ctx, make_scope, tool_infos
 from scanengine.creds import SiteCreds
 from scanengine.engagement import Credentialed, Engagement
 from scanengine.engagement import cred_hosts as approved_for
-from scanengine.guard import WindowEnded
-from scanengine.grammar import GRAMMARS, Ctx
+from scanengine.guard import Stopped, WindowEnded
+from scanengine.grammar import GRAMMARS, Ctx, Refused
 from scanengine.stages import winreg
 
 PW = "S3cret-planted-pw"          # pragma: allowlist secret
@@ -289,14 +289,65 @@ def test_a_timed_out_host_is_unknown_and_the_next_host_is_still_read(run, secret
     assert hosts[1]["ok"] is True
 
 
-def test_a_closed_window_propagates_and_writes_nothing(run, secret):
+SECRET_IN_ARGS = ("secret file unusable: the password appears in the reader's own arguments")
+
+
+@pytest.mark.parametrize("pw, domain", [("scan-svc", None), ("LAB", "LAB"), ("0.2.2", None)])
+def test_a_password_inside_an_argument_skips_before_any_call(run, tmp_path, pw, domain):
+    """minor 4 (P3b): a service password that sits inside the user name, the domain or an address
+    would be refused by the guard on the first host, after which argument matched was hinted at in
+    the audit's `<redacted>` line. The stage checks the shared secret_leaks itself, before any
+    call, and skips with one fixed reason that names no argument."""
+    secret = tmp_path / "cred-secret"
+    secret.write_text(pw + "\n", encoding="utf-8")
+    secret.chmod(0o600)
     plant_ports(run, HOSTS[0])
+    guard = FakeGuard(run, handler=reading(run, {HOSTS[0]: record(HOSTS[0])}))
+    ctx = make_stage(run, guard, creds=creds(secret, domain=domain),
+                     eng=engagement(f"{HOSTS[0]}/32"))
+    got = ran(ctx)
+    assert got.state == "skipped" and got.reason == SECRET_IN_ARGS
+    assert got.counts == {} and guard.calls == []
+    written = json.loads((run / "winreg.json").read_text(encoding="utf-8"))
+    assert written == {"hosts": [], "skipped": [{"ip": None, "reason": SECRET_IN_ARGS}]}
+    assert pw not in got.reason and "--" not in got.reason    # the fixed reason names no argument
+
+
+CUTS = [pytest.param(Stopped("stopped by user"), id="stopped"),
+        pytest.param(WindowEnded("the approved window ended"), id="window-ended"),
+        pytest.param(Refused("a value passed by environment appears in the arguments"),
+                     id="guard-refused"),
+        pytest.param(FileNotFoundError("winreg-inv"), id="reader-missing")]
+
+
+@pytest.mark.parametrize("cut", CUTS)
+def test_a_cut_loop_still_records_the_hosts_it_reached(run, secret, cut):
+    """must-fix 2 (P4): a Stop, a closed window, a guard refusal or a missing reader file ends the
+    loop, but never the record. The host read before the cut keeps its object (here a remote
+    registry it could not put back); the in-flight host is written as a timeout whose restore is
+    unknown, because its RemoteRegistry may have been left changed; the untried rest is skipped.
+    A Stopped/WindowEnded carries this stage's counts, so run.json's row names the unchanged host
+    (`pipeline._attempt`, NEXT 255)."""
+    plant_ports(run, HOSTS[0], HOSTS[1], HOSTS[2])
     guard = FakeGuard(run, handler=reading(
-        run, {}, raising={HOSTS[0]: WindowEnded("the approved window ended")}))
-    ctx = make_stage(run, guard, creds=creds(secret), eng=engagement(f"{HOSTS[0]}/32"))
-    with pytest.raises(WindowEnded):
+        run, {HOSTS[0]: record(HOSTS[0], restored=False)},
+        raising={HOSTS[1]: cut}))
+    ctx = make_stage(run, guard, creds=creds(secret),
+                     eng=engagement(*(f"{ip}/32" for ip in HOSTS[:3])))
+    with pytest.raises(type(cut)) as caught:
         ran(ctx)
-    assert not (run / "winreg.json").exists()
+    written = json.loads((run / "winreg.json").read_text(encoding="utf-8"))
+    assert [h["ip"] for h in written["hosts"]] == [HOSTS[0], HOSTS[1]]
+    assert written["hosts"][0]["remote_registry"]["restored"] is False
+    assert written["hosts"][1] == {"ip": HOSTS[1], "ok": False, "error": "timeout",
+                                   "remote_registry": {"restored": None}}
+    assert written["skipped"] == [{"ip": HOSTS[2], "reason": "not tried: the run stopped"}]
+    if isinstance(cut, Stopped):
+        counts = caught.value.counts
+        assert counts["attempted"] == 3 and counts["ok"] == 1
+        assert counts["remote_registry_not_restored"] == 1
+        assert counts["remote_registry_unknown"] == 1
+        assert counts["failed_timeout"] == 1 and counts["not_tried"] == 1
 
 
 def test_the_reason_lists_each_failure_by_kind(run, secret):

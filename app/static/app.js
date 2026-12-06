@@ -105,22 +105,31 @@ if (run) {
   // NEXT 335: the web stage's raw result lines (`findings`) give way to `checks` (one per device, port and check) where a run
   // records both (scanengine/run.py GROUPED_COUNTS, the same map app/views.py reads; tests/test_next335_web_group.py ties them)
   const GROUPED_COUNTS = {findings: "checks"};
-  // M6b-win (the winreg stage): the same words as app/views.py COUNT_WORDS ("access denied 2").
-  const COUNT_WORDS = {approved: "approved host", attempted: "host tried", ok: "host read",
-    fragile_skipped: "fragile host skipped", not_windows: "non-Windows host skipped",
-    not_tried: "host not tried", remote_registry_started: "remote registry started",
-    remote_registry_not_restored: "remote registry not restored",
-    remote_registry_unknown: "remote registry state unknown",
-    failed_auth_failed: "authentication failed", failed_access_denied: "access denied",
-    failed_no_remote_registry: "no remote registry", failed_smb_unreachable: "SMB unreachable",
-    failed_timeout: "timed out", failed_other: "other failure"};
-  const countsText = (counts) => Object.entries(counts || {})
+  // M6b-win (the winreg stage): the same words as app/views.py COUNT_WORDS ("access denied 2"),
+  // each as [one, many] so the noun agrees with the count. Only the winreg row speaks them (r2 nit 10).
+  const WINREG_STAGE = "winreg";
+  const COUNT_WORDS = {approved: ["approved host", "approved hosts"],
+    attempted: ["host tried", "hosts tried"], ok: ["host read", "hosts read"],
+    fragile_skipped: ["fragile host skipped", "fragile hosts skipped"],
+    not_windows: ["non-Windows host skipped", "non-Windows hosts skipped"],
+    not_tried: ["host not tried", "hosts not tried"],
+    remote_registry_started: ["remote registry started", "remote registries started"],
+    remote_registry_not_restored: ["remote registry not restored", "remote registries not restored"],
+    remote_registry_unknown: ["remote registry state unknown", "remote registry states unknown"],
+    failed_auth_failed: ["authentication failure", "authentication failures"],
+    failed_access_denied: ["access denied", "access denied"],
+    failed_no_remote_registry: ["remote registry absent", "remote registries absent"],
+    failed_smb_unreachable: ["SMB unreachable", "SMB unreachable"],
+    failed_timeout: ["timed out", "timed out"], failed_other: ["other failure", "other failures"]};
+  const countsText = (counts, stage) => Object.entries(counts || {})
     .filter(([key, value]) => !HIDDEN_COUNTS.includes(key)
       && !(key in GROUPED_COUNTS && GROUPED_COUNTS[key] in (counts || {}))
       && (value || !QUIET_COUNTS.some((end) => key.endsWith(end))))
     .map(([key, value]) => (key in TIME_COUNTS && typeof value === "number")
       ? `${TIME_COUNTS[key]} ${durationText(value)}`
-      : (key in COUNT_WORDS ? `${COUNT_WORDS[key]} ${value}` : `${key.replace(/_/g, " ")} ${value}`))
+      : (stage === WINREG_STAGE && key in COUNT_WORDS
+        ? `${COUNT_WORDS[key][value === 1 ? 0 : 1]} ${value}`
+        : `${key.replace(/_/g, " ")} ${value}`))
     .join(" · ");
   // The running step's own estimate (P2 §7.4, status.progress): a percent only when the server sent one, never past
   // its estimate (then the step "is taking longer than estimated", no figure), nothing when it sent neither.
@@ -134,7 +143,7 @@ if (run) {
     row.querySelector(".state").textContent = stageLabel(stage);
     row.querySelector(".light").className = `light light-${LIGHTS[stage.state] || "idle"}`;
     row.querySelector(".reason").textContent = stage.reason || "";
-    row.querySelector(".counts").textContent = countsText(stage.counts);
+    row.querySelector(".counts").textContent = countsText(stage.counts, row.dataset.stage);
     const bar = row.querySelector(".stage-bar");
     if (bar) bar.dataset.state = stage.state;      // style.css colours and fills the bar from this
   };

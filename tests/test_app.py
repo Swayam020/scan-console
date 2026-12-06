@@ -63,6 +63,20 @@ def build_client(tmp_path, monkeypatch):
     return app, TestClient(app, base_url="http://127.0.0.1:8765")
 
 
+def test_a_missing_winreg_reader_never_warns_on_the_dashboard(monkeypatch):
+    """nit 8 (the plan's Task 6 test): a site with no cred: block can never use the reader, so the
+    dashboard's one warning line leaves the credentialed tools out. Dropping
+    `and name not in tools.CREDENTIALED_TOOLS` from app.main.missing_tools must fail this."""
+    from app import main
+    from scanengine import tools
+    infos = {name: tools.ToolInfo(name, f"/usr/bin/{name}", False) for name in tools.STAGE_TOOLS}
+    infos["winreg-inv"] = tools.ToolInfo("winreg-inv", None, False)
+    monkeypatch.setattr(main.tools, "inventory", lambda *a, **k: dict(infos))
+    assert main.missing_tools() == []                    # the reader alone is no warning
+    infos["nmap"] = tools.ToolInfo("nmap", None, False)
+    assert main.missing_tools() == ["nmap"]              # an ordinary tool still is
+
+
 def test_dashboard_get_root_is_html_with_empty_state(tmp_path, monkeypatch):
     _app, client = build_client(tmp_path, monkeypatch)
     resp = client.get("/classic")

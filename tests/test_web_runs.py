@@ -622,13 +622,28 @@ def test_a_stages_counts_are_words_and_a_quiet_zero_is_no_words_at_all():
 
 def test_winreg_counts_are_words_and_never_a_dict():
     """M6b-win Task 8 (review F9): the winreg stage's counts are scalars, and each one is printed in
-    the words the page uses — "access denied 1", never "failed_access_denied 1" nor a Python dict."""
+    the words the page uses — "access denied 1", never "failed_access_denied 1" nor a Python dict.
+    r2 nit 10: the noun agrees with the count ("approved hosts 4", "approved host 1")."""
     text = views.counts_text({"approved": 4, "attempted": 3, "ok": 2, "not_windows": 1,
-                              "remote_registry_unknown": 1, "failed_access_denied": 1})
+                              "remote_registry_unknown": 1, "failed_access_denied": 1},
+                             stage="winreg")
     assert "{" not in text and "}" not in text
-    assert text == ("approved host 4 · host tried 3 · host read 2 · "
+    assert text == ("approved hosts 4 · hosts tried 3 · hosts read 2 · "
                     "non-Windows host skipped 1 · remote registry state unknown 1 · "
                     "access denied 1")
+    assert views.counts_text({"approved": 1, "ok": 1, "remote_registry_started": 1},
+                             stage="winreg") \
+        == "approved host 1 · host read 1 · remote registry started 1"
+
+
+def test_the_winreg_words_never_relabel_another_stages_row():
+    """nit 10: COUNT_WORDS is the winreg stage's own vocabulary. An smb or versions row that
+    happens to carry `ok`, `hosts` or `fragile_skipped` keeps the engine's own keys, whether or
+    not the row names its stage."""
+    counts = {"hosts": 3, "fingerprinted": 3, "fragile_skipped": 2, "ok": 2}
+    assert views.counts_text(counts, stage="smb") \
+        == "hosts 3 · fingerprinted 3 · fragile skipped 2 · ok 2"
+    assert views.counts_text(counts) == "hosts 3 · fingerprinted 3 · fragile skipped 2 · ok 2"
 
 
 def test_the_run_page_prints_a_stage_row_with_those_counts(tmp_path, monkeypatch):

@@ -285,6 +285,23 @@ def test_the_standard_profile_is_not_a_credentialed_ask(site, monkeypatch):
     assert "winreg" in json.loads((seen["ctx"].run_dir / "run.json").read_text())["stages"]
 
 
+def test_the_console_standard_default_starts_a_clauseless_engagement(site, monkeypatch):
+    """must-fix 1 (P7): the console always hands the form's checked stages to the engine as
+    `--stages` (app/manager.py), and that is how the engine hears a credentialed ask. The form's
+    default for standard therefore leaves winreg out on an engagement without the clause, so the
+    console's own default run starts (exit 0) instead of dying in its engine log with the gate's
+    sentence — the same engagement a typed `--stages …,winreg` is refused on (the test above)."""
+    from app import web_scans
+    approve(site, profiles=("quick", "standard"))
+    seen = stub_pipeline(monkeypatch)
+    form = web_scans._default_stages("standard")              # the stages the form checks by default
+    assert "winreg" not in form
+    assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", RANGE,
+                     "--profile", "standard", "--stages", ",".join(form),
+                     "--no-baseline"]) == 0
+    assert "winreg" not in json.loads((seen["ctx"].run_dir / "run.json").read_text())["stages"]
+
+
 def test_a_site_cred_block_and_its_approved_hosts_reach_the_run(tmp_path, monkeypatch):
     """M6b-win Task 8: the loaded site credential, this run's approval and the hosts that clause
     approves at run time are all in the context before a stage runs — the stage reads the first two

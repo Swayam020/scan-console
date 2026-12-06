@@ -442,8 +442,9 @@ class ImpacketRemote(Remote):
         return self._dces[pipe]
 
     def tighten_timeout(self) -> None:
-        """After an abort, shorten the SMB socket's own timeout so the restore and the out-file
-        write fit inside the guard's N+15 s instead of each RPC waiting the full N."""
+        """Shorten the SMB socket's own timeout before every restore — after an abort and after a
+        read that finished normally alike — so the restore and the out-file write fit inside the
+        guard's N+15 s instead of each RPC waiting the full N. Best-effort: see `_restore`."""
         if self._smb is None:
             return
         try:

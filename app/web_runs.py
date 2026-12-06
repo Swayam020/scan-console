@@ -127,8 +127,9 @@ def _elapsed_text(status: dict) -> str:
 def _stage_rows(status: dict) -> list[dict]:
     """One row per stage, in the order run.json holds them. `counts` spells the pairs out as
     text — "live 3 · ports 2" — because that is what app.js writes back after each poll, and it
-    goes through views.counts_text so the row says "rule errors 2" and not "rule_errors 2" and
-    keeps a zero that only means "nothing was lost" out."""
+    goes through views.counts_text, with the row's stage name, so the row says "rule errors 2"
+    and not "rule_errors 2", keeps a zero that only means "nothing was lost" out, and only the
+    winreg row speaks the winreg vocabulary (r2 nit 10)."""
     rows = []
     ended = status.get("state") not in ("running", "starting")
     for name, stage in (status.get("stages") or {}).items():
@@ -139,7 +140,7 @@ def _stage_rows(status: dict) -> list[dict]:
         rows.append({"name": name, "state": shown, "configured": configured,
                      "label": views.CONFIGURED_LABEL if configured else views.stage_label(shown),
                      "reason": stage.get("reason") or "",
-                     "counts": views.counts_text(stage.get("counts"))})
+                     "counts": views.counts_text(stage.get("counts"), stage=name)})
     return rows
 
 

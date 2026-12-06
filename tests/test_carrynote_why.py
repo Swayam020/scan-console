@@ -112,3 +112,17 @@ def test_analyse_writes_previous_why_for_a_real_non_comparable_run(tmp_path):
 def test_the_known_stage_names_cover_every_pipeline_stage():
     from scanengine.pipeline import POST_STAGES, STAGE_ORDER
     assert {*STAGE_ORDER, "vulns", "analyse", *POST_STAGES} <= set(diffmod.GAP_STAGES)
+
+
+def test_a_failed_winreg_stage_is_a_gap_exactly_as_a_failed_smb_is(tmp_path):
+    """r2 minor 12: winreg sits right after smb in GAP_STAGES, and its stage failure is a gap the
+    report and analyst may show — the same rule as any other scan stage, no new one."""
+    assert diffmod.GAP_STAGES.index("winreg") == diffmod.GAP_STAGES.index("smb") + 1
+    d = make_run(tmp_path, "20261113_100000")
+    st = RunState.load(d)
+    st.stages["winreg"] = StageState(state="failed")
+    st.save(d)
+    why = why_of(tmp_path)
+    assert why == "previous run not comparable: its winreg stage failed"
+    assert diffmod.gap_text_ok(why)
+    assert diffmod.gap_text_ok("previous run not comparable: its winreg stage was partial")

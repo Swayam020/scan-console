@@ -1898,7 +1898,7 @@ def test_an_unflocked_watcher_rechecks_the_marker_after_the_read(harness, stubs,
 def test_the_fake_run_lists_every_stage_a_real_run_plans(qs, runs_root):
     """Swayam's test 29 Nov 16:03 ('only two stages'): a real run lists every planned stage in run.json from its first save
     (scanengine/cli.py: the selected scan stages, then vulns, analyse and the post stages, each queued); the kit's fake had two.
-    It now plans the real twelve in the engine's order: the first running, the rest queued; a stop leaves none queued."""
+    It now plans every stage a real run plans, in the engine's order: the first running, the rest queued; a stop leaves none queued."""
     from scanengine import pipeline
     real = [*pipeline.STAGE_ORDER, "vulns", "analyse", *pipeline.POST_STAGES]
     m = qs.build().manager
@@ -1909,8 +1909,8 @@ def test_the_fake_run_lists_every_stage_a_real_run_plans(qs, runs_root):
     wait_run(run_dir)
     wait_tool(run_dir)                                     # NEXT 580b: the stop must find the tool recorded
     stages = json.loads((run_dir / "run.json").read_text())["stages"]
-    assert list(stages) == real and len(real) == 13
-    assert [s["state"] for s in stages.values()] == ["running"] + ["queued"] * 12
+    assert list(stages) == real
+    assert [s["state"] for s in stages.values()] == ["running"] + ["queued"] * (len(real) - 1)
     assert m.stop(site, run_id) is True
     assert answered(m)["object"]["status"] == "ran"
     after = json.loads((run_dir / "run.json").read_text())["stages"]

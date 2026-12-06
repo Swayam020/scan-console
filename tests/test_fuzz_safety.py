@@ -25,8 +25,9 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from scanengine.grammar import (GRAMMARS, HOST_HEADER, TESTSSL_STARTTLS, Ctx, Refused,
-                                call_names, host_header, ip_pin, mass_line, mass_targets_path,
+from scanengine.grammar import (GRAMMARS, HOST_HEADER, TESTSSL_STARTTLS, WINREG_INV_SCRIPT, Ctx,
+                                CredGrammar, Refused, call_names, cred_domain, cred_target,
+                                cred_user, host_header, ip_pin, mass_line, mass_targets_path,
                                 out_path, sni_name, target_hostport, target_ip, target_ip_list,
                                 target_pinned_hostport, target_url, template)
 from scanengine.scope import NameMap, Scope, load_cidrs, parse_ipv4
@@ -40,7 +41,7 @@ STRANGERS = ("stranger.example.com", "example.com")        # never in the run's 
 FUZZ = settings(max_examples=200, deadline=None, database=None,
                 suppress_health_check=[HealthCheck.too_slow, HealthCheck.filter_too_much])
 TARGET_KIND = {target_ip, target_ip_list, target_url, target_hostport, target_pinned_hostport,
-               ip_pin}
+               ip_pin, cred_target}
 NAME_KIND = {host_header, sni_name}
 
 
@@ -105,6 +106,19 @@ def scopes(draw, min_allow: int = 0) -> Scope:
 
 def scope_nets(scope: Scope) -> tuple[Net, ...]:
     return scope.allow + scope.deny + scope.fragile + (scope.limit or ())
+
+
+@st.composite
+def cred_pool(draw, scope: Scope) -> frozenset[str]:
+    """The hosts an engagement's clause approved (r2 finding 11). Mostly drawn on the scope's
+    edges — the clause can go stale after `scope.deny`/`scope.fragile` change — plus one the
+    allow range really holds, so the winreg-inv allow path is reachable at all."""
+    nets = scope_nets(scope)
+    hosts = {str(draw(addr_near(nets))) for _ in range(draw(st.integers(0, 2)))} if nets else set()
+    if scope.allow:
+        net = draw(st.sampled_from(scope.allow))
+        hosts.add(str(net.network_address + draw(st.integers(0, net.num_addresses - 1))))
+    return frozenset(hosts)
 
 
 # --- the oracle: the safety rules, written from the rule and not from scanengine/scope.py ------
@@ -312,6 +326,12 @@ def values(draw, scope: Scope, ctx: Ctx) -> str:
     return draw(st.sampled_from(MISC))
 
 
+def _closure(run) -> dict:
+    """The values a closure validator (`one_of`, `int_between`) closed over: its whole rule."""
+    return dict(zip(run.__code__.co_freevars,
+                    (c.cell_contents for c in run.__closure__ or ())))
+
+
 @st.composite
 def typed(draw, check, scope: Scope, ctx: Ctx) -> str:
     """A value shaped for this validator (so the allow path is reached), still drawn on the
@@ -323,6 +343,24 @@ def typed(draw, check, scope: Scope, ctx: Ctx) -> str:
     ip = str(draw(addr_near(nets)))
     name = draw(st.sampled_from(KNOWN + STRANGERS))
     port = draw(st.sampled_from(("443", "8443", "22", "0", "65536")))
+    if check is cred_target:
+        # the clause's hosts, mostly one the grammar must allow (else the allow path is never
+        # reached); the rest of the pool and the scope's edges are the refused cases
+        pool = sorted(ctx.cred_hosts)
+        legal = [a for a in pool if oracle_allows(scope, a) and not oracle_fragile(scope, a)]
+        if legal and draw(st.integers(0, 3)) != 0:
+            return draw(st.sampled_from(legal))
+        return draw(st.sampled_from(pool)) if pool else ip
+    if check is cred_user:
+        return draw(st.sampled_from(("scan-svc", "LAB.svc", "svc-1")))
+    if check is cred_domain:
+        return draw(st.sampled_from(("LAB", "corp.example", "ad-1.example")))
+    cells = _closure(check)
+    if "choices" in cells:
+        return draw(st.sampled_from(cells["choices"]))
+    if "lo" in cells:
+        lo, hi = cells["lo"], cells["hi"]
+        return str(draw(st.sampled_from((lo, (lo + hi) // 2, hi))))
     if check in (target_ip, ip_pin):
         return ip
     if check is target_ip_list:
@@ -350,16 +388,31 @@ def typed(draw, check, scope: Scope, ctx: Ctx) -> str:
 @st.composite
 def calls(draw, tool: str, scope: Scope, ctx: Ctx) -> list[str]:
     """A call built from this grammar's own flags with values shaped for them and drawn on the
-    scope's edges, foreign flags and stray tokens mixed in; it usually opens with the lead."""
+    scope's edges, foreign flags and stray tokens mixed in; it usually opens with the lead.
+    A credentialed call carries every required flag (r2 finding 11): --target drawn from the
+    clause's hosts, --out the reader's own object for that same target, so the allow path is
+    reachable at all; the extra loop below still duplicates, drops and strays tokens."""
     g = GRAMMARS[tool]
     args = list(g.lead) if draw(st.integers(0, 9)) != 9 else []
 
     def valued(flag: str) -> list[str]:
         return [flag, draw(typed(g.valued[flag], scope, ctx))]
 
-    for flag in sorted(g.required_any | g.target_flags):
-        if draw(st.integers(0, 3)) != 3:
-            args += valued(flag) if flag in g.valued else [flag]
+    if isinstance(g, CredGrammar):
+        target = draw(typed(g.valued["--target"], scope, ctx))
+        required = {flag: draw(typed(g.valued[flag], scope, ctx)) for flag in g.required}
+        required["--target"] = target
+        required["--out"] = f"winreg/{target}.json"     # nit 7: the reader's own object only
+        if draw(st.booleans()):
+            required["--domain"] = draw(typed(g.valued["--domain"], scope, ctx))
+        for flag, value in required.items():
+            if flag == "--out" and draw(st.booleans()):
+                value = str(ctx.run_dir / value)
+            args += [flag, value]
+    else:
+        for flag in sorted(g.required_any | g.target_flags):
+            if draw(st.integers(0, 3)) != 3:
+                args += valued(flag) if flag in g.valued else [flag]
     for _ in range(draw(st.integers(0, 5))):
         kind = draw(st.integers(0, 9))
         if kind <= 2 and g.bare:
@@ -412,7 +465,7 @@ def assert_allowed_call_is_safe(tool: str, final: list[str], targets: list[str],
     named, flag_values, seen_targets, i = set(), {}, [], 0
     root, tpl = ctx.run_dir.resolve(), ctx.templates_dir.resolve()
 
-    def check_target(value: str):
+    def check_target(value: str, check):
         for part in value.split(","):
             host = host_of(part)
             if "://" in part:
@@ -424,6 +477,9 @@ def assert_allowed_call_is_safe(tool: str, final: list[str], targets: list[str],
             else:
                 assert ctx.names.known(host), (final, host)    # only a name this run resolved
                 named.add(host)
+        if check is cred_target:        # r2 finding 11: in scope is not enough for a login
+            assert value in ctx.cred_hosts, (final, value)
+            assert not oracle_fragile(scope, value), (final, value)
         seen_targets.append(value)
 
     while i < len(middle):
@@ -437,10 +493,13 @@ def assert_allowed_call_is_safe(tool: str, final: list[str], targets: list[str],
             if check is ip_pin and value == "one":
                 pass                                             # the guard's own "resolve nothing"
             elif check in TARGET_KIND:
-                check_target(value)
+                check_target(value, check)
             elif check is out_path:
                 resolved = Path(value).resolve()
                 assert resolved != root and resolved.is_relative_to(root), (final, value)
+                if isinstance(g, CredGrammar):     # nit 7: the reader's own object only
+                    assert resolved == (root / "winreg" / f"{targets[0]}.json").resolve(), \
+                        (final, value)
             elif check is template:
                 resolved = (tpl / value).resolve()
                 assert resolved != tpl and resolved.is_relative_to(tpl), (final, value)
@@ -452,7 +511,7 @@ def assert_allowed_call_is_safe(tool: str, final: list[str], targets: list[str],
             continue
         # anything else is a positional target, or a token the grammar never explained
         assert g.positional is not None and not token.startswith("-"), (final, token)
-        check_target(token)
+        check_target(token, g.positional)
         i += 1
     for flag, got in flag_values.items():
         assert len(got) == 1 or flag in g.repeatable, (final, flag)
@@ -485,7 +544,8 @@ def test_an_allowed_call_has_only_in_scope_targets_and_run_outputs(box, tool):
     @given(data=st.data())
     def prop(data):
         scope = data.draw(scopes(min_allow=1))
-        ctx = Ctx(scope, box / "run", box / "tpl", scope.name_addresses)
+        cred = data.draw(cred_pool(scope)) if tool == "winreg-inv" else frozenset()
+        ctx = Ctx(scope, box / "run", box / "tpl", scope.name_addresses, cred_hosts=cred)
         args = data.draw(calls(tool, scope, ctx))
         try:
             final, targets = GRAMMARS[tool].vet(args, ctx)
@@ -599,3 +659,121 @@ def test_testssl_mass_accepts_a_file_only_when_every_line_is_in_scope(box, data)
         for tok in line.split():
             if tok.startswith("/"):
                 assert Path(tok).resolve().is_relative_to(mass_targets_path(ctx).parent), line
+
+
+# --- 3. the credentialed grammar, one fault class per Hypothesis run (r2 finding 11) ------------
+# The mixed property above reaches winreg-inv's allow path, but Hypothesis skews a class drawn
+# inside one example, so a single validator that stopped refusing its fault would rarely be
+# exercised. One run per class, with the scope bent so the fault is real, gives every refusal
+# its own examples; each of the reviewer's five validator mutants fails the classes it weakens.
+
+CRED_FAULTS = (None, "fragile", "autofragile", "denied", "outside", "unapproved", "out", "pw",
+               "timeout", "user", "dup", "drop", "stray", "foreign")
+CRED_FLAGS = {"--target", "--user", "--domain", "--password-env", "--timeout", "--out"}
+CRED_REQUIRED = {"--target", "--user", "--password-env", "--timeout", "--out"}
+
+
+@st.composite
+def cred_call_for(draw, fault, target: str, scope: Scope, ctx: Ctx) -> list[str]:
+    """One complete reader call for one fault class: the legal call with that fault made real,
+    every other value typed, and the flags in a random order."""
+    call = {"--target": target,
+            "--user": draw(st.sampled_from(("scan-svc", "LAB.svc", "a" * 64))),
+            "--password-env": "SCAN_WINREG_PASSWORD",
+            "--timeout": str(draw(st.sampled_from((10, 60, 300)))),
+            "--out": f"winreg/{target}.json"}
+    if draw(st.booleans()):
+        call["--domain"] = draw(st.sampled_from(("LAB", "corp.example")))
+    if fault == "out":                      # anywhere but the reader's own object
+        call["--out"] = draw(st.sampled_from([p for p in OUT_PATHS
+                                              if p not in ("x.json", "sub/y.json", "sub/./z.jsonl")]))
+    elif fault == "pw":
+        call["--password-env"] = draw(st.sampled_from(("PATH", "SCAN_OTHER",
+                                                       "SCAN_WINREG_PASSWORD2", "")))
+    elif fault == "timeout":
+        call["--timeout"] = draw(st.sampled_from(("9", "301", "60.0", " 60", "-1")))
+    elif fault == "user":
+        call["--user"] = draw(st.sampled_from(("a b", "a" * 65, "-x", "usеr", "x\n")))
+    if draw(st.booleans()) and call["--out"] and not call["--out"].startswith("/"):
+        call["--out"] = str(ctx.run_dir / call["--out"])       # the absolute spelling too
+    order = draw(st.permutations(sorted(call)))
+    args = [tok for flag in order for tok in (flag, call[flag])]
+    if fault == "dup":
+        flag = draw(st.sampled_from(sorted(call)))
+        args += [flag, call[flag]]
+    elif fault == "drop":
+        del args[draw(st.integers(0, len(args) - 1))]
+    elif fault == "stray":
+        args.insert(draw(st.integers(0, len(args))), draw(values(scope, ctx)))
+    elif fault == "foreign":
+        args.insert(draw(st.integers(0, len(args))), draw(st.sampled_from(ALL_FLAGS)))
+    return args
+
+
+def assert_cred_call_is_safe(final: list[str], targets: list[str], ctx: Ctx) -> None:
+    """The generic safety rule, plus the credentialed reader's own: one legal flag each, its
+    target in scope, not fragile and in the clause's hosts, its output the reader's own object."""
+    assert_allowed_call_is_safe("winreg-inv", final, targets, ctx)
+    scope, root = ctx.scope, ctx.run_dir.resolve()
+    assert final[0] == str(WINREG_INV_SCRIPT), final
+    body = final[1:]
+    pairs = dict(zip(body[::2], body[1::2]))
+    assert len(body) % 2 == 0 and len(pairs) == len(body) // 2, final       # each flag once
+    assert set(pairs) <= CRED_FLAGS, final
+    assert CRED_REQUIRED <= set(pairs), final
+    target = pairs["--target"]
+    assert targets == [target], (final, targets)
+    assert oracle_allows(scope, target) and not oracle_fragile(scope, target), (final, target)
+    assert target in ctx.cred_hosts, (final, target)
+    out = Path(pairs["--out"]).resolve()
+    assert out == (root / "winreg" / f"{target}.json").resolve(), final    # nit 7
+    assert pairs["--password-env"] == "SCAN_WINREG_PASSWORD", final
+    assert 10 <= int(pairs["--timeout"]) <= 300, final
+
+
+@pytest.mark.parametrize("fault", CRED_FAULTS, ids=str)
+def test_an_allowed_credentialed_call_is_safe_for_every_fault_class(box, fault):
+    """r2 finding 11 (the reviewer's per-fault design): one Hypothesis run per class, 60 examples,
+    the scope bent so the fault is real. An allowed call must satisfy every rule; a validator
+    that stops refusing its class lets one through and is caught here."""
+    allowed, tried = [], []
+
+    @settings(FUZZ, max_examples=60)
+    @given(data=st.data())
+    def prop(data):
+        scope = data.draw(scopes(min_allow=1))
+        cands = [str(net.network_address + k) for net in scope.allow
+                 for k in (1, 2) if net.num_addresses > k]
+        cands.append(str(data.draw(addr_near(scope.allow))))
+        legal = [a for a in cands if oracle_allows(scope, a) and not scope.is_fragile(a)]
+        if not legal:
+            return
+        target = data.draw(st.sampled_from(legal))
+        if fault == "fragile":
+            scope = replace(scope, fragile=scope.fragile + (Net(target),))
+        elif fault == "autofragile":
+            scope = replace(scope, auto_fragile=scope.auto_fragile | {target})
+        elif fault == "denied":
+            scope = replace(scope, deny=scope.deny + (Net(target),))
+        elif fault == "outside":
+            target = str(data.draw(addr_near(scope_nets(scope))))
+            if oracle_allows(scope, target):
+                return                     # this draw landed in scope: not the fault
+        hostile = {str(data.draw(addr_near(scope_nets(scope)))) for _ in range(2)}
+        cred = frozenset(hostile | {target} if fault != "unapproved" else hostile - {target})
+        ctx = Ctx(scope, box / "run", box / "tpl", scope.name_addresses, cred_hosts=cred)
+        args = data.draw(cred_call_for(fault, target, scope, ctx))
+        tried.append(1)
+        try:
+            final, targets = GRAMMARS["winreg-inv"].vet(args, ctx)
+        except Refused:
+            return
+        allowed.append(1)
+        assert_cred_call_is_safe(final, targets, ctx)
+        if fault == "autofragile":
+            assert final[final.index("--target") + 1] not in scope.auto_fragile, final
+
+    prop()
+    assert tried, f"{fault}: never built a call"
+    if fault is None:
+        assert len(allowed) >= 10, "the legal call is rarely allowed"

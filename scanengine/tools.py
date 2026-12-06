@@ -124,29 +124,65 @@ def find(name: str, search: str | None = None) -> str | None:
     return None
 
 
+# the only basenames a script tool may be started under: a python interpreter, never a shell (nit
+# 3). Running the reader's source under /bin/sh executes its first lines as shell.
+PYTHON_BASENAME = re.compile(r"python(\d+(\.\d+)*)?")
+# pip/distlib's long-path launcher (distlib/scripts.py `_build_shebang`): `#!/bin/sh` plus a
+# second line `'''exec' <python> "$0" "$@"`, the python double-quoted when its path holds a space.
+TRAMPOLINE = re.compile(r"'''exec'\s+(\"[^\"]+\"|'[^']+'|\S+)\s+\"\$0\"\s+\"\$\@\"")
+READ_HEAD = 4096                    # enough for the `#!` line and distlib's second line
+
+
+def _is_python(path: str) -> bool:
+    """True for an absolute path whose basename is a python interpreter (`python`, `python3`,
+    `python3.13`), the only thing a script tool may be run under."""
+    return (path.startswith("/") and os.path.basename(path).startswith("python")
+            and PYTHON_BASENAME.fullmatch(os.path.basename(path)) is not None)
+
+
+def _trampoline_python(line: str) -> str | None:
+    """The interpreter distlib's `'''exec'` line names, unquoted, or None when the line is not that
+    shape or names no python (a shell trampoline is no interpreter for this reader)."""
+    match = TRAMPOLINE.match(line.strip())
+    if match is None:
+        return None
+    token = match.group(1)
+    if token[0] in "\"'":
+        token = token[1:-1]
+    return token if _is_python(token) else None
+
+
 def find_impacket_python(search: str | None = None) -> str | None:
     """The interpreter a script tool runs under: `SCAN_IMPACKET_PYTHON` when the deployment set it
-    to an executable, else the exact interpreter NetExec's `nxc` runs under (its `#!` line, one
-    absolute path and nothing after it — `#!/usr/bin/env python3` names a launcher and an argument,
-    not one interpreter), else None. Never a guess: the read needs impacket, and python3 alone does
-    not have it."""
+    to an executable, else the exact interpreter NetExec's `nxc` runs under, else None. Never a
+    guess: the read needs impacket, and python3 alone does not have it.
+
+    Only a python interpreter is accepted (nit 3): `#!/usr/bin/env python3` names a launcher and an
+    argument, not one interpreter, and `#!/bin/sh` is pip's long-path trampoline, whose second line
+    names the real one (`_trampoline_python`). Anything else — a bash or perl wrapper — is None."""
     override = os.environ.get("SCAN_IMPACKET_PYTHON")
-    if override and os.access(override, os.X_OK):
-        return override
+    if override and _is_python(override) and os.access(override, os.X_OK):
+        return override                 # the same basename rule as the launchers below
     nxc = find("nxc", search)
     if not nxc:
         return None
     try:
         with open(nxc, "rb") as handle:
-            first = handle.readline(256)
+            head = handle.read(READ_HEAD)
     except OSError:
         return None
-    if not first.startswith(b"#!"):
+    if not head.startswith(b"#!"):
         return None
-    parts = first[2:].decode("utf-8", "replace").strip().split()
-    if len(parts) != 1 or not parts[0].startswith("/") or not os.access(parts[0], os.X_OK):
+    first, _, rest = head.decode("utf-8", "replace").partition("\n")
+    parts = first[2:].strip().split()
+    candidate = None
+    if len(parts) == 1 and _is_python(parts[0]):
+        candidate = parts[0]
+    elif parts == ["/bin/sh"]:            # distlib's trampoline names the python on line two
+        candidate = _trampoline_python(rest.split("\n", 1)[0])
+    if candidate is None or not os.access(candidate, os.X_OK):
         return None
-    return parts[0]
+    return candidate
 
 
 def _cap_field(line: str, path: str) -> str:
