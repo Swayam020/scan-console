@@ -150,6 +150,32 @@ def test_the_promotion_carries_its_one_class_and_its_ids(g, wire):
         {"from": TF, "to": INF, "why": "infrastructure: product pattern net-ubiquiti-edgeos"}]
 
 
+@pytest.mark.parametrize("printer,camera", [
+    ("HP Color LaserJet Pro MFP M479fdw", "DS-2CD2032-I"),
+    ("Brother HL-L2350DW series", "Dahua IPC-HDW2431T-AS"),
+])
+def test_a_hold_only_camera_model_blocks_another_class_promotion(g, wire, monkeypatch, printer, camera):
+    """NEXT 527 r2 MF-A (reviewer probe): a printer title plus a clean hold-only camera model title on another port.
+    On 65597a00 the model forms were promotion rows: both classes gave product_tier embedded, `earned` None (the base
+    result) and tier_template_basis Refused "no one earning class". At b84407fd the hold-only id was dropped from the
+    judge's ids, so the printer class won alone: tier embedded, earned "printer", basis allowed (fail-open). The fix
+    blocks the promotion outright: judge product_pattern/product_tier None, tier stays truly_fragile, earned None, and
+    tier_template_basis Refused (the base's refusal, by the no-promotion path)."""
+    # the base result this restores (same two titles through the real guard on 65597a00): no template either way
+    monkeypatch.setattr(tiers, "EMBEDDED_LIVE", True)
+    build(g)
+    wire["answers"][(RT, 80, "http")] = ok("http", title=printer)
+    wire["answers"][(RT, 8080, "http")] = ok("http", title=camera)
+    read_all(g, RT)
+    reads = {(RT, 80, "http"): wire["answers"][(RT, 80, "http")],
+             (RT, 8080, "http"): wire["answers"][(RT, 8080, "http")]}
+    judged = lightjudge.judge(reads, TODAY)
+    assert judged.product_tier is None and judged.product_pattern is None
+    assert g.tier_of(RT) == TF and entry(g, RT)["earned"] is None
+    with pytest.raises(Refused, match="no tier template"):
+        g.tier_template_basis(RT)
+
+
 def test_two_classes_of_one_tier_promote_with_no_class(g, wire):
     build(g)
     wire["answers"][(RT, 80, "http")] = ok("http", title="EdgeOS")
@@ -213,6 +239,24 @@ def test_old_software_demotes_at_once(g, wire):
     assert g.tier_of(FW) == TF
 
 
+def test_rompager_451_stays_old_and_blocks_promotion(g, wire, monkeypatch):
+    """NEXT 527 r1 MF2 (reviewer probe P2c): Server "RomPager/4.51 UPnP/1.0" + an EdgeOS title stays truly_fragile.
+    R21 marks 4.34+ UNVERIFIED (unknown), so it gets no R21 row; the settled option (a) row (< 5 old) must remain."""
+    monkeypatch.setattr(tiers, "EMBEDDED_LIVE", True)
+    build(g)
+    wire["answers"][(RT, 80, "http")] = ok("http", title="EdgeOS", server="RomPager/4.51 UPnP/1.0")
+    read_all(g, RT)
+    d = entry(g, RT)
+    # base result again: truly_fragile, no promotion (the build's rule-4 tier is already TF, so no move is recorded;
+    # old software is what blocks the EdgeOS promotion)
+    assert g.tier_of(RT) == TF and d["tier"] == TF and d["held"] is None
+    assert d["moves"] == []
+    judged = lightjudge.judge({(RT, 80, "http"): wire["answers"][(RT, 80, "http")]}, TODAY)
+    assert judged.old_software is True
+    rule4 = tiers.Decision(TF, 4, "truly fragile: no signature earned a deeper tier", True)
+    assert tiers.after_reads(rule4, judged).tier == TF
+
+
 def test_a_caution_move_whose_audit_line_fails_stays_in_force(g, wire, monkeypatch):
     build(g)
     wire["answers"][(FW, 22, "ssh")] = ok("ssh", banner=OT_BANNER)
@@ -259,11 +303,23 @@ def test_a_date_it_cannot_read_refuses_the_build(g, wire, monkeypatch, today):
 
 # --- T4 pick 1: an errored text of another tier vetoes (seen with the ceiling lifted) -----------------------------------
 def test_an_errored_text_of_another_tier_vetoes_the_promotion(g, wire, monkeypatch):
+    """NEXT 527 r1 MF1 (reviewer probe P2b): the pre-527 input. The hold-only model forms keep the errored veto."""
     monkeypatch.setattr(tiers, "EMBEDDED_LIVE", True)
     build(g)
     wire["answers"][(RT, 80, "http")] = ok("http", title="EdgeOS")
     wire["answers"][(RT, 8080, "http")] = LightAnswer(kind="http", error="timeout", answered=True,
                                                        title="DS-2CD2032-I")
+    read_all(g, RT)
+    assert g.tier_of(RT) == TF
+
+
+def test_an_errored_axis_text_of_another_tier_also_vetoes(g, wire, monkeypatch):
+    """NEXT 527 addition: the Axis model form (a PROMOTION row) vetoes the same way."""
+    monkeypatch.setattr(tiers, "EMBEDDED_LIVE", True)
+    build(g)
+    wire["answers"][(RT, 80, "http")] = ok("http", title="EdgeOS")
+    wire["answers"][(RT, 8080, "http")] = LightAnswer(kind="http", error="timeout", answered=True,
+                                                       title="AXIS M3045-V Network Camera")
     read_all(g, RT)
     assert g.tier_of(RT) == TF
 
@@ -306,10 +362,19 @@ def test_a_printer_promotion_ends_left_alone_held(g, wire):
 
 
 def test_mixed_infrastructure_and_camera_hits_hold(g, wire):
-    """I-CEIL-12."""
+    """I-CEIL-12, the pre-527 input (NEXT 527 r1 MF1, reviewer probe P2a): ROSSSH + a Hikvision model title."""
     build(g)
     wire["answers"][(FW, 22, "ssh")] = ok("ssh", banner=b"SSH-2.0-ROSSSH\r\n")
     wire["answers"][(FW, 443, "http")] = ok("http", title="DS-2CD2032-I", scheme="https")
+    read_all(g, FW)
+    assert entry(g, FW)["held"] == "camera" and g.tier_of(FW) == LA
+
+
+def test_mixed_infrastructure_and_axis_hits_hold(g, wire):
+    """NEXT 527 addition: the Axis model form holds too."""
+    build(g)
+    wire["answers"][(FW, 22, "ssh")] = ok("ssh", banner=b"SSH-2.0-ROSSSH\r\n")
+    wire["answers"][(FW, 443, "http")] = ok("http", title="AXIS M3045-V Network Camera", scheme="https")
     read_all(g, FW)
     assert entry(g, FW)["held"] == "camera" and g.tier_of(FW) == LA
 

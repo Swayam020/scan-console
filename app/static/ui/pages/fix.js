@@ -74,7 +74,10 @@ export function planData(feed, model, filter) {
   const fragilePort = fragileInPlan - fragileVuln - fragileBanner;
   const fragileKev = s.headline.some((r) => r.kev && fragileSet.has(r.device));
   const kevN = items.kevFixes, kevHeld = items.kevHeld;   // NEXT 325b: a fix that clears a known-exploited flaw; the rest held
-  const kevOff = ranRan && model.kevNotChecked(feed.meta.knowledge_base, kevN + kevHeld);   // NEXT 354 M2 + 379: not checked, not 0; a positive count shows
+  // NEXT 366: the "known-exploited CVEs, counted per device" figure counts one KEV CVE once per device, so the
+  // not-checked gate reads that figure
+  // (a banner-only KEV CVE can be a positive count even when its fix line was merged away); the k/h sentences are fix counts
+  const kevOff = ranRan && model.kevNotChecked(feed.meta.knowledge_base, items.kevPairs);   // NEXT 354 M2 + 379: not checked, not 0; a positive count shows
   // cumulative reach of the first fixes
   const top = items.slice(0, 6), seen = new Set(), steps = top.map((it) => { let add = 0; it.devs.forEach((_, id) => { if (!seen.has(id)) { seen.add(id); add++; } }); return { it, add, cum: seen.size }; });
   const total = all.size || 1;

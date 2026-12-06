@@ -104,8 +104,8 @@ RULED = _ruled(WEB, 80, "CVE-2026-2005", 9.1)
 CONF2 = _row(FILE, 22, "CVE-2026-2010", 4.0, confidence="distro")
 LIKELY_KEV = _row(FILE, 22, "CVE-2026-2011", 5.0, confidence="banner", kev=True, source="nvd")
 ROWS = [CONF_KEV, CONF, LIKELY, POSSIBLE, CONF2, LIKELY_KEV]
-RULED_OUT = [RULED]
-VULNS_DOC = {"vulns": ROWS, "ruled_out": RULED_OUT}
+RULED_ROWS = [RULED]
+VULNS_DOC = {"vulns": ROWS, "ruled_out": RULED_ROWS}
 
 WEB_ORDER = ["CVE-2026-2001", "CVE-2026-2004", "CVE-2026-2002", "CVE-2026-2003", "CVE-2026-2005"]
 FILE_ORDER = ["CVE-2026-2011", "CVE-2026-2010"]
@@ -258,7 +258,7 @@ def test_the_tiles_are_the_contexts_figures_and_the_page_counts_nothing_again(tm
     page, the report and a later export cannot each invent their own arithmetic."""
     body = _get(tmp_path, monkeypatch, RUN_URL).text
     v = vulns_context(ROWS, DEVICES, StageState(state="done", counts={}),
-                      kb_as_of=None, ruled_out=RULED_OUT)
+                      kb_as_of=None, ruled_out=RULED_ROWS)
     got = _figures(body)
     assert {t: int(got[t]) for t in TIERS} == {t: v["tiers"][t]["count"] for t in TIERS}
     assert int(got["checked"]) == v["checked"]

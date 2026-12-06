@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 UI = Path(__file__).resolve().parents[1] / "app" / "static" / "ui"
@@ -18,7 +19,7 @@ def _model(expr):
           f"Promise.all([import('{(UI / 'model.js').as_uri()}'), import('{(UI / 'feed.js').as_uri()}')]).then(([m, f]) => "
           f"console.log(JSON.stringify({expr})));")
     path, env = NODE
-    out = subprocess.run([path, "--input-type=module", "-e", js], env=env, capture_output=True, text=True, timeout=60)
+    out = subprocess.run([path, "--input-type=module", "-e", js], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
 

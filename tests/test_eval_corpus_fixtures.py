@@ -44,8 +44,8 @@ DOC_NETS = tuple(ipaddress.ip_network(n) for n in
                  ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24"))
 # What analyse reads, which is the whole of `raw/` bar the register: a case may leave the register
 # out (`scanengine/inventory.py:160-178`, `scanengine/vulns.py:35`, `scanengine/run.py:70-75`).
-READ_FILES = ("hosts.json", "ports.json", "versions.json", "smb.json", "tls.json", "ssh.json",
-              "httpx.json", "nuclei.jsonl", "vulns.json", "run.json")
+READ_FILES = ("hosts.json", "ports.json", "filtered.json", "versions.json", "smb.json", "tls.json",
+              "ssh.json", "httpx.json", "nuclei.jsonl", "vulns.json", "run.json")
 REGISTER_FILES = ("wazuh_agents.json", "wazuh_agents.txt")    # inventory.py:26-27, read at :145-149
 # The four analyse writes (`scanengine/analyse.py:61-74`): derived, so never part of a fixture.
 DERIVED_FILES = ("inventory.json", "findings.json", "diff.json", "rule-stats.json")

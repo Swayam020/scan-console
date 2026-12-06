@@ -28,6 +28,7 @@ def test_the_three_lists_render(tmp_path):
     assert "192.0.2.5; 192.0.2.6." in section and "nmap exited" not in page and "timed out" not in page
     assert "group 1 (192.0.2.7, 192.0.2.8)" in section
     assert "Acme CMS: 5; Zope: 2" in section and "odd-template: 1" in section
+    assert "Pass B" not in page and "template map" not in page and "template tag" not in page
 
 
 def test_nothing_renders_when_every_key_is_absent(tmp_path):
@@ -62,7 +63,7 @@ def test_changes_section_names_hosts_whose_versions_were_not_checked(tmp_path):
 
 
 @pytest.mark.parametrize("fallback,marker", [
-    ({"wordpress": 2}, "(too broad for a tag: automatic scan ran)"),     # PASSB-3 ran -as for it
+    ({"wordpress": 2}, "(too broad for a check: automatic scan ran)"),     # PASSB-3 ran -as for it
     (None, "(too broad, not run)"),                                       # an older run: nothing ran
     ({"joomla": 1}, "(too broad, not run)")])                             # -as ran for another name
 def test_a_tag_too_broad_for_pass_b_says_what_ran(tmp_path, fallback, marker):
@@ -87,9 +88,9 @@ def test_pass_b_as_fallback_is_listed_and_the_marker_names_the_automatic_scan(tm
                                      "pass_b_unmapped_templates": {"wordpress": PASS_B_TAG_MAX + 1},
                                      "pass_b_as_fallback": {"wordpress": 3}})
     section = html_for(tmp_path, web=web).split("What the scan could not check", 1)[1].split("<h", 1)[0]
-    assert ("Unrecognised technologies whose tag is too broad: Pass B ran the automatic scan on "
+    assert ("Unrecognised technologies with too many checks to pick: the automatic scan ran on "
             "those devices instead (wordpress: 3)") in section
-    assert "(too broad for a tag: automatic scan ran)" in section and "not run)" not in section
+    assert "(too broad for a check: automatic scan ran)" in section and "not run)" not in section
 
 
 @pytest.mark.parametrize("fallback", ["not run", None, {}, {"x": "many"}])

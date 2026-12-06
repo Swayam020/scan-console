@@ -33,7 +33,7 @@ from collections import defaultdict
 from itertools import combinations
 from pathlib import Path
 
-from scanengine import cdn
+from scanengine import cdn, webgroup
 from scanengine.oui import vendor
 from scanengine.parsers import parse_httpx, parse_nuclei, testssl_capped
 from scanengine.run import check_schema, hypervisor_record
@@ -293,6 +293,33 @@ def _load(run_dir: Path, name: str, default):
     return json.loads(path.read_text()) if path.exists() else default
 
 
+FILTERED_JSON = "filtered.json"   # NEXT 512: ports nmap saw filtered, never probed (stages/ports.py)
+
+
+def _filtered_ports(run_dir: Path) -> dict[str, list[dict]]:
+    """NEXT 512: {ip: [port record, ...]} a filter gave no reply on. Only a well-formed list of port
+    dicts with an int port is read; anything else is no filtered data, never an error.
+
+    Safety MINOR 2: a row whose proto is not a str is not a row (it would break the later sort), and
+    cpes is kept only when it is a list (a scalar is corrupt data, not something to iterate)."""
+    raw = _load(run_dir, FILTERED_JSON, {})
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for ip, rows in raw.items():
+        if not isinstance(ip, str) or not isinstance(rows, list):
+            continue
+        kept = [{**{k: p.get(k, "") for k in ("port", "service", "product", "version")},
+                 "proto": p.get("proto") or "tcp",
+                 "cpes": [c for c in p["cpes"] if isinstance(c, str)]
+                          if isinstance(p.get("cpes"), list) else []}
+                for p in rows if isinstance(p, dict) and type(p.get("port")) is int
+                and isinstance(p.get("proto", "tcp"), str)]
+        if kept:
+            out[ip] = kept
+    return out
+
+
 def _agents(run_dir: Path) -> list[dict] | None:
     """The agent register this run holds, newest format first; None when the stage wrote neither
     file, which is the one thing that makes `wazuh_checked` false. The old text format (M1 and
@@ -328,6 +355,7 @@ def _tls_port(p: dict) -> bool:
 
 def _records(run_dir: Path, oui_table: dict, cdn_table: cdn.Table) -> dict[str, dict]:
     ports = _load(run_dir, "ports.json", {})
+    filtered = _filtered_ports(run_dir)          # NEXT 512
     versions = _load(run_dir, "versions.json", {})
     smb = _load(run_dir, "smb.json", {})
     tls_issues = _load(run_dir, "tls.json", {})
@@ -336,7 +364,9 @@ def _records(run_dir: Path, oui_table: dict, cdn_table: cdn.Table) -> dict[str, 
     for a in _agents(run_dir) or []:
         agents[a["ip"]].append(a)
     web, fresh, carried = defaultdict(set), defaultdict(set), defaultdict(dict)
-    for f in parse_nuclei(run_dir / "nuclei.jsonl"):     # the dropped lines are the stage's news
+    nuclei = parse_nuclei(run_dir / "nuclei.jsonl")      # the dropped lines are the stage's news
+    web_services = webgroup.services(nuclei)             # NEXT 335: each check's lines on one service as one entry
+    for f in nuclei:
         web[f["ip"]].add(f["template"])
         if f.get("carried_from"):           # copied from an earlier run (incremental web)
             carried[f["ip"]][f["template"]] = {"carried_from": f["carried_from"],
@@ -388,9 +418,12 @@ def _records(run_dir: Path, oui_table: dict, cdn_table: cdn.Table) -> dict[str, 
                                   "cpes": [c for c in p.get("cpes") or [] if isinstance(c, str)],
                                   **({"unconfirmed": True} if p.get("unconfirmed") is True else {})}
                                  for p in vports],
+                       # NEXT 512: ports a filter gave no reply on. Informational only: no rule or
+                       # deep stage reads this, so a filtered port stays out of ports[].
+                       "filtered_ports": filtered.get(ip, []),
                        "smb_signing": smb_signing(hostscripts, nxc), "smb": smb_facts(nxc),
                        "agents": agents.get(ip, []),
-                       "web": web.get(ip, set()), "http": rows,
+                       "web": web.get(ip, set()), "web_services": web_services.get(ip, {}), "http": rows,
                        "cdn": labels[0] if labels else None, "cdn_names": names,
                        "web_fresh": fresh.get(ip, set()), "web_carried": carried.get(ip, {}),
                        # NEXT 396: a capped testssl id reads at its cap, also from an older run's tls.json
@@ -459,6 +492,15 @@ def _carried(recs: list[dict]) -> dict:
     return dict(sorted(out.items()))
 
 
+def _merge_filtered(lists) -> list[dict]:
+    """NEXT 512: one filtered port per (port, proto) across a device's addresses, sorted."""
+    by_key: dict[tuple, dict] = {}
+    for rows in lists:
+        for p in rows or []:
+            by_key.setdefault((p["port"], p.get("proto", "tcp")), p)
+    return [p for _, p in sorted(by_key.items())]
+
+
 def build(run_dir: Path, oui_table: dict, scope: Scope,
           cdn_table: cdn.Table | None = None) -> list[dict]:
     """One record per device. `cdn_table` is the run's CDN edge table (scanengine.cdn); None is an
@@ -490,6 +532,10 @@ def build(run_dir: Path, oui_table: dict, scope: Scope,
             "names": {"netbios": _first(r["netbios"] for r in recs), "rdp": _first(r["rdp"] for r in recs),
                       "tls": sorted({n for r in recs for n in r["tls"]})},
             "ports": sorted(ports, key=lambda p: (p["proto"], p["port"])),
+            # NEXT 512: one entry per (port, proto); an open/unconfirmed sighting wins over filtered
+            "filtered_ports": [p for p in _merge_filtered([r["filtered_ports"] for r in recs])
+                               if (p["port"], p.get("proto", "tcp")) not in {(q["port"], q.get("proto", "tcp"))
+                                                                             for q in ports}],
             "smb_signing": _first(r["smb_signing"] for r in recs),
             "smb": _first(r["smb"] for r in recs),
             "wazuh": wazuh, "wazuh_checked": wazuh_checked,
@@ -497,6 +543,8 @@ def build(run_dir: Path, oui_table: dict, scope: Scope,
             # address answered, but for this device those agents are someone else's history
             "previous_agents": previous,
             "web": sorted({t for r in recs for t in r["web"]}),
+            # NEXT 335: {check: [{ip, port, results}]}, each check's nuclei lines on one service folded into one entry (webgroup)
+            "web_services": webgroup.merge([r["web_services"] for r in recs]),
             # templates whose every match on this device was carried from an earlier run, not
             # re-checked in this one: {template: {carried_from, checked_in}}
             "web_carried": _carried(recs),

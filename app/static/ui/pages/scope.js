@@ -92,7 +92,7 @@ export function mount(host, feed, ctx) {
       return (typeof g === 'string' && SIG_WORDS.find(([pre]) => g === pre || g.startsWith(`${pre}-`))?.[1]) || 'Judged fragile by the scanner'; };
     const whyCell = (v) => (whys ? `<td>${whyOf(v) ? `<details class="scp-why"><summary>${esc(plainOf(v))}</summary><span class="small steel">${esc(whyOf(v))}</span></details>` : '<span class="steel">On the site\'s fragile list</span>'}</td>` : '');
     // sweep 2 #25: a device no rule could name but whose network card maker is known says the maker, not "Not identified yet"
-    const kindOf = (v) => ((!v.role || v.role === 'unknown') && !v.role_likely && v.vendor && !NO_MAKER.includes(v.vendor) ? `Network card by ${v.vendor}` : roleLabel(v));   // NEXT 270: a likely role says itself
+    const kindOf = (v) => ((!v.role || v.role === 'unknown') && !v.role_likely && v.vendor && !NO_MAKER.includes(v.vendor) ? `Network card by ${v.vendor}` : (!v.role_likely && v.unknown_why) ? `${roleLabel(v)} — ${v.unknown_why}` : roleLabel(v));   // NEXT 270: a likely role says itself
     const table = !known ? `<div class="scp-none">${NA}</div>` : !judged
       ? `<div class="scp-none">Not judged yet: the scanner judges a host after the ports stage. Until then every device gets discovery and port listing only.</div>`
       : !frag.length ? `<div class="scp-none">No fragile devices${live ? ' so far' : ' in this scan'}.</div>`
@@ -104,7 +104,8 @@ export function mount(host, feed, ctx) {
         <section class="scp-card"><div class="scp-card-h"><h2>How the scanner judges</h2><span class="scp-chip">after the ports stage</span></div>
           <p>The scanner judges a host after port listing, from its open ports, its ping reply and, on the local network, its network card's maker. So discovery and port listing reached every live host first.</p>
           <p><b>This doesn't protect a device that can't take a port scan: put it on the site's fragile list first.</b></p>
-          <p class="quiet small">Not detected yet: devices seen only over UDP (BACnet, IPMI), Nutanix hosts (Prism, 9440), Hyper-V hosts (they look like Windows), and switches and firewalls with Dell, HPE or Intel network cards that do not answer ping.</p></section></div>`;
+          <p class="quiet small">Not detected yet: devices seen only over UDP (BACnet, IPMI), Nutanix hosts (Prism, 9440), and switches and firewalls with Dell, HPE or Intel network cards that do not answer ping.</p>
+          <p class="quiet small">A device with Hyper-V's connection port (2179) open is identified as Windows: as a Windows computer when 135 is open too, else labelled a likely Windows Hyper-V host. That is only a type read from the ports, not protection: the host is probed like Windows unless its address is on the site's fragile list.</p></section></div>`;
 
     const html = `<div class="page pg-scope"><div class="scp-head"><h1>Scope &amp; fragile devices</h1><p>What this site may scan, what it never touches, and the devices it finds but never probes.</p></div>
       ${strip}<div class="scp-cols"><div><p class="scp-label">What this site may scan</p>${left}</div><div><p class="scp-label">Devices we never probe</p>${right}</div></div></div>`;

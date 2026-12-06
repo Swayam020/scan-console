@@ -4,11 +4,12 @@ import os
 import sys
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from helpers import ECHO, make_scope
-from scanengine.grammar import Ctx, Grammar, Refused, int_between, target_ip
+from helpers import ECHO, FakeGuard, budget_waiters, make_scope
+from scanengine.grammar import Ctx, Grammar, Refused, int_between, one_of, target_ip
 from scanengine.guard import Guard, Stopped
 from scanengine.intensity import DEFAULT_INTENSITY, SCALE, TODAY, Intensity
 from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES
@@ -163,13 +164,13 @@ def test_stop_kills_tool_and_its_children(ctx, tmp_path):
 
     t = threading.Thread(target=worker)
     t.start()
-    for _ in range(50):
-        if g._procs:
-            break
+    end = time.monotonic() + WAIT_S                     # a deadline for the tool to start, was 2.5 s (NEXT 551)
+    while not g._procs and t.is_alive() and time.monotonic() < end:
         time.sleep(0.05)
+    assert g._procs, "the tool never started"
     pgid = next(iter(g._procs)).pid
     g.stop()
-    t.join(timeout=10)
+    t.join(timeout=10)      # stays under the 30 s sleeper: a Stop that kills nothing must fail here (r1)
     assert not t.is_alive() and outcome == {"stopped": True}
     deadline = time.time() + 3          # an orphaned child may linger briefly as a zombie
     while time.time() < deadline:
@@ -254,6 +255,224 @@ def test_other_tools_keep_the_inherited_environment(ctx, tmp_path, monkeypatch):
     g.call("nmap", ["192.0.2.5"], "nmap.log")
     assert (ctx.run_dir / "nmap.log").read_text().strip() == "NXC_PATH=unset"
     assert not (ctx.run_dir / ".nxc").exists()
+
+
+# --- env_extra: one secret a stage may pass by environment only (M6b-win) ------------------------
+
+SECRET = "S3cret-planted-pw"       # the planted secret, the same token everywhere in the plan  # pragma: allowlist secret
+PW_ENV = "SCAN_WINREG_PASSWORD"     # the variable's NAME; the only credential a call may carry
+
+
+def env_dump_tool(tmp_path):
+    """A harmless tool that prints its whole environment, so an env_extra test can read exactly what
+    the call started the tool with. The two tests above keep their one-variable `env_tool`."""
+    script = tmp_path / "envdump.sh"
+    script.write_text("#!/bin/sh\nenv\n")
+    script.chmod(0o755)
+    return str(script)
+
+
+def env_lines(ctx, log_name):
+    return (ctx.run_dir / log_name).read_text().splitlines()
+
+
+def secret_guard(ctx, tmp_path, tool="echoer"):
+    """A guard over a tool whose only credential route is the variable's name:
+    `--password-env SCAN_WINREG_PASSWORD`, never `--password <the secret>`."""
+    return make_guard(ctx, tmp_path, {tool: "/usr/bin/echo"},
+                      {tool: Grammar(positional=target_ip,
+                                     valued={"--password-env": one_of(PW_ENV)})})
+
+
+def test_env_extra_adds_a_variable_and_keeps_nxc_path_inside_the_run_folder(ctx, tmp_path):
+    g = make_guard(ctx, tmp_path, {"nxc": env_dump_tool(tmp_path)},
+                   {"nxc": Grammar(positional=target_ip)})
+    assert g.call("nxc", ["192.0.2.5"], "smb.log", env_extra={"SCAN_FOO": "bar"}) == 0
+    lines = env_lines(ctx, "smb.log")
+    assert "SCAN_FOO=bar" in lines                                 # what the stage handed over
+    assert f"NXC_PATH={ctx.run_dir / '.nxc'}" in lines             # the run-folder override too
+
+
+def test_env_extra_can_unset_an_inherited_variable_without_losing_the_rest(ctx, tmp_path,
+                                                                          monkeypatch):
+    monkeypatch.setenv("SCAN_HOME_X", "1")
+    monkeypatch.setenv("SURVIVOR_X", "kept")
+    g = make_guard(ctx, tmp_path, {"nmap": env_dump_tool(tmp_path)},
+                   {"nmap": Grammar(positional=target_ip)})
+    assert g.call("nmap", ["192.0.2.5"], "nmap.log", env_extra={"SCAN_HOME_X": None}) == 0
+    lines = env_lines(ctx, "nmap.log")
+    assert not [line for line in lines if line.startswith("SCAN_HOME_X=")]   # unset, as the call asked
+    assert "SURVIVOR_X=kept" in lines                             # the rest of it is untouched
+
+
+def test_env_extra_never_reaches_the_audit_log(ctx, tmp_path):
+    g = make_guard(ctx, tmp_path, {"echoer": "/usr/bin/echo"},
+                   {"echoer": Grammar(positional=target_ip)})
+    g.call("echoer", ["192.0.2.5"], "echo.log", env_extra={"SCAN_FOO": "bar"})
+    rec = audit_lines(tmp_path)[-1]
+    # main records the slot a call ran in; what it must never carry is the extra, or its value
+    assert rec["result"] == "ALLOWED" and rec["args"] == ["192.0.2.5"]
+    assert "env_extra" not in rec and "bar" not in json.dumps(rec)
+    assert "bar" not in (tmp_path / "audit.jsonl").read_text()
+
+
+def test_env_builds_the_scrubbed_environment_unchanged_and_merges_only_extras(ctx, tmp_path):
+    """Main's contract, kept: env() always returns the tool's own environment (the engine's, scrubbed
+    of upload/fetch switches and proxy variables) — an extra merges into that same base and
+    nothing else changes."""
+    from scanengine.tools import scrubbed_environ
+    g = make_guard(ctx, tmp_path, {"nmap": "/bin/true"}, {"nmap": Grammar(positional=target_ip)})
+    base = g.env("nmap")
+    assert base == scrubbed_environ() and g.env("nmap", {}) == base
+    merged = g.env("nmap", {"SCAN_FOO": "bar"})
+    assert merged["SCAN_FOO"] == "bar" and merged["PATH"] == base["PATH"]
+    # a tool that does get its own environment keeps it, extra or not
+    assert g.env("nxc", {PW_ENV: None})["NXC_PATH"] == str(ctx.run_dir / ".nxc")
+
+
+def test_a_grammar_refusal_is_recorded_the_same_with_or_without_env_extra(ctx, tmp_path):
+    g = make_guard(ctx, tmp_path, {"echoer": "/usr/bin/echo"},
+                   {"echoer": Grammar(positional=target_ip)})
+    lines = []
+    for env_extra in (None, {"SCAN_FOO": "bar"}):
+        with pytest.raises(Refused):
+            g.call("echoer", ["192.0.2.999"], "echo.log", env_extra=env_extra)
+        line = audit_lines(tmp_path)[-1]
+        line.pop("ts")
+        lines.append(line)
+    assert lines[0] == lines[1] == {
+        "run": "run", "result": "REFUSED", "tool": "echoer", "args": ["192.0.2.999"],
+        "reason": "target '192.0.2.999' is not an in-scope literal IPv4"}
+    assert "bar" not in json.dumps(lines)               # no env_extra key on a line, no value
+
+
+def test_the_password_env_name_is_audited_and_its_value_is_not(ctx, tmp_path):
+    g = secret_guard(ctx, tmp_path)
+    assert g.call("echoer", ["192.0.2.5", "--password-env", PW_ENV], "echo.log",
+                  env_extra={PW_ENV: SECRET}) == 0
+    raw = (tmp_path / "audit.jsonl").read_text()
+    assert json.loads(raw.splitlines()[-1])["args"] == ["192.0.2.5", "--password-env", PW_ENV]
+    assert PW_ENV in raw and SECRET not in raw      # the name is the env-only route; the pw is not
+
+
+def test_an_empty_env_extra_value_refuses_nothing(ctx, tmp_path):
+    """Only a non-empty value is a secret to look for in argv: an unset one would match anything."""
+    g = secret_guard(ctx, tmp_path)
+    assert g.call("echoer", ["192.0.2.5", "--password-env", PW_ENV], "echo.log",
+                  env_extra={PW_ENV: ""}) == 0
+    assert audit_lines(tmp_path)[-1]["result"] == "ALLOWED"
+
+
+def test_env_extra_refuses_a_name_outside_the_product_namespace(ctx, tmp_path):
+    """A key like LD_PRELOAD, HTTPS_PROXY or MAX_PARALLEL could undo the scrub, the cloud block or the
+    guard's own cap; only `SCAN_[A-Z0-9_]+` is the product's namespace. Refused before exec, and the
+    audit line carries the key's name and never its value."""
+    seen, script = pgid_tool(tmp_path)
+    g = make_guard(ctx, tmp_path, {"pgidder": str(script)},
+                   {"pgidder": Grammar(positional=target_ip)})
+    with pytest.raises(Refused, match="environment variable the guard did not allow"):
+        g.call("pgidder", ["192.0.2.5"], "p.log", env_extra={"LD_PRELOAD": "/tmp/planted.so"})
+    assert not seen.exists() and not (ctx.run_dir / "p.log").exists()
+    rec = audit_lines(tmp_path)[-1]
+    assert rec["result"] == "REFUSED" and rec["keys"] == ["LD_PRELOAD"]
+    assert "/tmp/planted.so" not in (tmp_path / "audit.jsonl").read_text()
+
+
+def test_env_extra_can_never_override_a_guard_setting_or_a_cap(ctx, tmp_path):
+    g = make_guard(ctx, tmp_path, {"echoer": "/usr/bin/echo"},
+                   {"echoer": Grammar(positional=target_ip)})
+    for key in ("MAX_PARALLEL", "HTTPS_PROXY", "XDG_CONFIG_HOME", "NXC_PATH", "ENABLE_CLOUD_UPLOAD"):
+        # a value no argument holds, so only the key's name can be what refuses it
+        with pytest.raises(Refused):
+            g.call("echoer", ["192.0.2.5"], "echo.log", env_extra={key: "planted-value"})
+
+
+def test_a_secret_in_the_log_name_is_refused_too(ctx, tmp_path):
+    """The log name becomes a file name in the run folder, so the backstop reads it like an argument
+    (NEXT 623a nit 2)."""
+    g = secret_guard(ctx, tmp_path)
+    with pytest.raises(Refused, match="appears in the arguments"):
+        g.call("echoer", ["192.0.2.5", "--password-env", PW_ENV], f"{SECRET}.log",
+               env_extra={PW_ENV: SECRET})
+    assert SECRET not in (tmp_path / "audit.jsonl").read_text()
+    assert not (ctx.run_dir / f"{SECRET}.log").exists()
+
+
+def test_fake_guard_refuses_a_secret_in_the_arguments_like_the_real_one(tmp_path):
+    """NEXT 623a minor 4: a stage test on FakeGuard must not pass a call the real guard refuses on
+    every host."""
+    g = FakeGuard(tmp_path)
+    with pytest.raises(Refused, match="appears in the arguments"):
+        g.call("nmap", [SECRET], "a.log", env_extra={PW_ENV: SECRET})
+    assert g.calls == [] and g.logs == []
+
+
+def test_fake_guard_refuses_an_env_name_outside_the_product_namespace(tmp_path):
+    g = FakeGuard(tmp_path)
+    with pytest.raises(Refused, match="environment variable the guard did not allow"):
+        g.call("nmap", ["192.0.2.5"], "a.log", env_extra={"FOO": "bar"})
+    assert g.calls == []
+
+
+def test_a_secret_in_the_arguments_is_refused_before_exec(ctx, tmp_path):
+    seen, script = pgid_tool(tmp_path)          # a tool that proves it ran by writing its own pgid
+    g = make_guard(ctx, tmp_path, {"pgidder": str(script)},
+                   {"pgidder": Grammar(positional=target_ip)})
+    with pytest.raises(Refused, match="a value passed by environment appears in the arguments"):
+        g.call("pgidder", [SECRET], "p.log", env_extra={PW_ENV: SECRET})
+    assert not seen.exists() and not (ctx.run_dir / "tool-pgids").exists()   # never reached exec
+    assert not (ctx.run_dir / "p.log").exists()
+    assert audit_lines(tmp_path)[-1]["args"] == ["<redacted>"]
+    assert SECRET not in (tmp_path / "audit.jsonl").read_text()   # neither the argv nor the reason
+
+
+def test_a_secret_inside_an_argument_is_refused_and_redacted_too(ctx, tmp_path):
+    g = secret_guard(ctx, tmp_path)
+    with pytest.raises(Refused, match="appears in the arguments"):
+        g.call("echoer", ["192.0.2.5", f"--x={SECRET}"], "echo.log", env_extra={PW_ENV: SECRET})
+    rec = audit_lines(tmp_path)[-1]
+    assert rec["result"] == "REFUSED" and rec["args"][0] == "192.0.2.5"   # the innocent token stays
+    assert "<redacted>" in json.dumps(rec)
+    assert SECRET not in (tmp_path / "audit.jsonl").read_text()
+    assert not (ctx.run_dir / "echo.log").exists()
+
+
+def test_a_refused_call_after_stop_holds_redacted_args_never_the_secret(ctx, tmp_path):
+    g = secret_guard(ctx, tmp_path)
+    g.stop()
+    with pytest.raises((Refused, Stopped)):
+        # either the secret check or the stop refuses it, and in both cases the line is redacted
+        g.call("echoer", [SECRET], "echo.log", env_extra={PW_ENV: SECRET})
+    assert_no_secret_in_the_last_refusal(ctx, tmp_path)
+
+
+def test_a_refused_call_past_the_window_holds_redacted_args_never_the_secret(ctx, tmp_path):
+    g = Guard(ctx, tmp_path / "audit.jsonl", {"echoer": "/usr/bin/echo"},
+              {"echoer": Grammar(positional=target_ip, valued={"--password-env": one_of(PW_ENV)})},
+              not_after=datetime.now(timezone.utc) - timedelta(minutes=1))
+    with pytest.raises((Refused, Stopped)):
+        g.call("echoer", [SECRET], "echo.log", env_extra={PW_ENV: SECRET})
+    assert_no_secret_in_the_last_refusal(ctx, tmp_path)
+
+
+def assert_no_secret_in_the_last_refusal(ctx, tmp_path):
+    """A refused call records <redacted> where a secret was, and its value is nowhere in the log."""
+    rec = audit_lines(tmp_path)[-1]
+    assert rec["result"] == "REFUSED" and "<redacted>" in rec["args"]
+    assert SECRET not in (tmp_path / "audit.jsonl").read_text()
+    assert not (ctx.run_dir / "echo.log").exists()
+
+
+def test_fake_guard_records_the_env_extra_of_each_call_in_order(tmp_path):
+    g = FakeGuard(tmp_path)
+    planted = {PW_ENV: SECRET}
+    g.call("nmap", ["192.0.2.5"], "a.log", env_extra=planted)
+    planted["SCAN_FOO"] = "bar"                        # what went in was a copy, not this dict
+    g.call("httpx", ["-u", "http://192.0.2.6"], "b.log")
+    g.call("nmap", ["192.0.2.7"], "c.log", 5, env_extra={PW_ENV: SECRET})
+    assert [tool for tool, _ in g.calls] == ["nmap", "httpx", "nmap"]
+    assert g.logs == ["a.log", "b.log", "c.log"] and g.timeouts == [None, None, 5]
+    assert g.env_extras == [{PW_ENV: SECRET}, None, {PW_ENV: SECRET}]
 
 
 # --- nuclei rate limits injected by the guard --------------------------------
@@ -555,9 +774,17 @@ def count_popens(monkeypatch):
     return started
 
 
-def queued_call(g, args, timeout=None, tool="sleeper", log_name="q.log"):
-    """Run g.call in a thread and return once it is waiting in the budget: (thread, outcome)."""
+# A finish-join is generous (60 s): join returns as soon as the thread ends, so a green run
+# costs nothing extra, while 2-5 s flaked under suite load (lessons-log 1 Dec, ui-3; NEXT 543).
+WAIT_S = 60
+
+
+def queued_call(g, args, timeout=None, tool="sleeper", log_name="q.log", must_wait=True):
+    """Run g.call in a thread and return once it is waiting in the budget: (thread, outcome). NEXT 551: "waiting"
+    is the thread inside the budget's cond.wait (budget_waiters), a gate where a 0.1 s settle sleep was a guess.
+    must_wait=False: the call may also end before it waits (a deadline that has already passed), once it reached acquire."""
     entered, outcome = threading.Event(), {}
+    waiting = budget_waiters(g.budget)
     real = g.budget.acquire
 
     def acquire(*a, **kw):
@@ -574,17 +801,24 @@ def queued_call(g, args, timeout=None, tool="sleeper", log_name="q.log"):
 
     t = threading.Thread(target=run, daemon=True)
     t.start()
-    assert entered.wait(5)
-    time.sleep(0.1)                     # now blocked inside acquire: the one slot is held
+    end = time.monotonic() + WAIT_S
+    while t.ident not in waiting and t.is_alive() and time.monotonic() < end:
+        time.sleep(0.01)                # fail fast if the call died before it waited (NIT 1)
+    assert entered.is_set() and (t.ident in waiting or not must_wait)
     return t, outcome
 
 
 def test_queued_call_refused_after_window_end(ctx, tmp_path, monkeypatch):
-    g = sleeper_guard(ctx, tmp_path, not_after=datetime.now(timezone.utc) + timedelta(seconds=1))
+    """NEXT 551: the window's 1 s is counted from the call's own first window check, not from the test's setup (a
+    slow setup once ended the window before the call reached the budget); the budget deadline is that check + 1 s."""
+    g = sleeper_guard(ctx, tmp_path, not_after=datetime.now(timezone.utc) + timedelta(hours=1))
+    assert 3590 < g.window_left() <= 3600                 # the real not_after reading, before it is replaced (r1)
+    lefts = iter([1.0])                                   # the call's first check; any later one: ended
+    monkeypatch.setattr(g, "window_left", lambda: next(lefts, -1.0))
     started = count_popens(monkeypatch)
     held = g.budget.acquire("sleeper", frozenset({"192.0.2.5"}), None)   # a running call's slot
-    t, outcome = queued_call(g, ["-s", "30", "192.0.2.6"])
-    t.join(5)
+    t, outcome = queued_call(g, ["-s", "30", "192.0.2.6"], must_wait=False)
+    t.join(WAIT_S)
     assert not t.is_alive() and isinstance(outcome["error"], WindowEnded)
     assert started == []                                  # never started
     assert audit_lines(tmp_path)[-1] | {"ts": None} == {
@@ -613,7 +847,7 @@ def test_queued_call_refused_after_stop(ctx, tmp_path, monkeypatch):
     held = g.budget.acquire("sleeper", frozenset({"192.0.2.5"}), None)
     t, outcome = queued_call(g, ["-s", "30", "192.0.2.6"])
     g.stop()
-    t.join(2)
+    t.join(WAIT_S)
     assert not t.is_alive() and isinstance(outcome["error"], Stopped)
     assert started == []
     assert audit_lines(tmp_path)[-1] | {"ts": None} == {
@@ -651,7 +885,7 @@ def test_a_queued_call_is_vetted_again_once_it_has_its_slot(tmp_path, monkeypatc
     os.write(fd, (line + "\n").encode())
     os.close(fd)
     g.budget.release(held)
-    t.join(5)
+    t.join(WAIT_S)
     assert not t.is_alive() and isinstance(outcome["error"], Refused)
     assert started == [] and g.budget.running("testssl") == 0
     assert [r["result"] for r in audit_lines(tmp_path)] == ["REFUSED"]
@@ -667,7 +901,7 @@ def test_slot_released_on_timeout(ctx, tmp_path):
     t = threading.Thread(target=lambda: done.append(
         g.call("sleeper", ["-s", "0", "192.0.2.6"], "t2.log")), daemon=True)
     t.start()
-    t.join(5)
+    t.join(WAIT_S)
     assert done == [0]                                    # the same family's one slot was free
 
 
@@ -910,11 +1144,25 @@ def test_exclusive_flag_in_audit(ctx, tmp_path):
     assert "exclusive" not in audit_lines(tmp_path)[-1]         # a shared call's line as before
 
 
-def test_exclusive_released_on_exception(ctx, tmp_path):
+def test_exclusive_released_on_exception(ctx, tmp_path, monkeypatch):
     """While the lone call runs no other call of its family gets a slot, and the guard's finally
     gives every slot back when the call ends in an exception (here its timeout)."""
     g = sleeper_guard(ctx, tmp_path, tool="nmap", intensity=SCALE)
-    outcome = {}
+    outcome, checked = {}, threading.Event()
+    real = _subprocess.Popen
+
+    def popen(*args, **kwargs):     # NEXT 551: the tool's 1.0 s timeout starts once the checks below are done
+        proc = real(*args, **kwargs)
+        wait = proc.wait
+
+        def gated(timeout=None):
+            checked.wait(WAIT_S)
+            return wait(timeout=timeout)
+
+        proc.wait = gated
+        return proc
+
+    monkeypatch.setattr(_guard.subprocess, "Popen", popen)
 
     def run():
         try:
@@ -924,13 +1172,16 @@ def test_exclusive_released_on_exception(ctx, tmp_path):
 
     t = threading.Thread(target=run, daemon=True)
     t.start()
-    deadline = time.time() + 5
-    while not g._procs and time.time() < deadline:
+    deadline = time.monotonic() + WAIT_S                         # was 5 s, inside the tool's 1 s life
+    while not g._procs and t.is_alive() and time.monotonic() < deadline:
         time.sleep(0.02)
-    assert g._procs and g.budget.running("nmap") == 1
-    with pytest.raises(_guard.Budget.Expired):                  # 15 slots "free", none to give
-        g.budget.acquire("nmap", frozenset({"192.0.2.6"}), time.monotonic() + 0.1)
-    t.join(10)
+    try:
+        assert g._procs and g.budget.running("nmap") == 1
+        with pytest.raises(_guard.Budget.Expired):              # 15 slots "free", none to give
+            g.budget.acquire("nmap", frozenset({"192.0.2.6"}), time.monotonic() + 0.1)
+    finally:                    # r1: a failed check still lets the 1.0 s timeout run and kill the tool
+        checked.set()                                           # now the 1.0 s timeout runs
+        t.join(WAIT_S)                                          # finish-join: see WAIT_S
     assert isinstance(outcome["error"], _subprocess.TimeoutExpired)
     assert g.budget.running("nmap") == 0
     g.budget.release(g.budget.acquire("nmap", frozenset({"192.0.2.6"}), time.monotonic() + 0.5,
@@ -1300,15 +1551,24 @@ RAW_HIT_KEPT = {k: v for k, v in RAW_HIT.items() if k not in ("request", "respon
 NUCLEI_JLE = ["-u", "http://192.0.2.5:80", "-as", "-jle", "nuclei.jsonl"]
 
 
-def fake_nuclei(ctx, tmp_path, lines: list[str], sleep: float = 0.0, torn: str = ""):
-    """A guard whose nuclei writes `lines` (then an unterminated `torn` tail) to its -jle file, then sleeps."""
+def fake_nuclei(ctx, tmp_path, lines: list[str], sleep: float = 0.0, torn: str = "", hold: Path | None = None):
+    """A guard whose nuclei writes `lines` (then an unterminated `torn` tail) to its -jle file, then sleeps.
+    `hold` replaces that sleep with waiting for that path, so only the test can let the fake end (NEXT 490:
+    a stop is never racing a wall clock; the default path is byte-identical)."""
     script = tmp_path / "fake-nuclei.py"
+    tail = (f"give_up = time.monotonic() + 120      # a Stop that never lands must not hang a suite\n"
+            f"while not os.path.exists({str(hold)!r}) and time.monotonic() < give_up:\n"
+            "    time.sleep(0.05)\n"
+            f"if not os.path.exists({str(hold)!r}):\n"
+            f"    open({str(hold)!r} + '.gave-up', 'w').close()   # NEXT 490n N1: a give-up is visible, so a stop that never kills cannot pass\n"
+            if hold is not None
+            else f"time.sleep({sleep!r})\n")
     script.write_text("#!" + sys.executable + "\n"
-                      "import sys, time\n"
+                      f"import {'os, ' if hold is not None else ''}sys, time\n"
                       "out = sys.argv[sys.argv.index('-jle') + 1]\n"
                       "with open(out, 'w') as f:\n"
                       f"    f.write(''.join(l + '\\n' for l in {lines!r}) + {torn!r})\n"
-                      f"time.sleep({sleep!r})\n", encoding="utf-8")
+                      + tail, encoding="utf-8")
     script.chmod(0o755)
     return Guard(ctx, tmp_path / "audit.jsonl", {"nuclei": str(script)}, intensity=TODAY)
 
@@ -1887,25 +2147,43 @@ def test_next392_a_retry_failure_is_audited_and_never_raised(ctx, tmp_path, monk
 
 def test_next392_a_stop_with_a_failed_scrub_ends_the_call_stopped(ctx, tmp_path, monkeypatch):
     """N-a: a Stop from another thread ends wait() normally; a scrub failure then is audited and the call says Stopped
-    (the stage reads 'stopped', not 'failed: OSError')."""
+    (the stage reads 'stopped', not 'failed: OSError').
+
+    NEXT 490: the stop is gated on the tool's own start, and the fake is held until this test lets it go, never on a
+    poll window against the fake's sleep. A starved stopper fails by name or waits; that holds only under the fake's
+    120 s give-up — past it the wait ends unnamed (OSError), which the absent-marker assert below now catches."""
     def broken(path):
         raise OSError("disk full")
     monkeypatch.setattr(_guard, "scrub_raw_output", broken)
-    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)], sleep=30)
+    hold = tmp_path / "hold-the-fake"
+    g = fake_nuclei(ctx, tmp_path, [json.dumps(RAW_HIT)], hold=hold)
+
+    started = threading.Event()
+    real_popen = _subprocess.Popen
+
+    def popen(*args, **kwargs):             # the guard's own Popen (NEXT 551 precedent): the tool starts here
+        proc = real_popen(*args, **kwargs)
+        started.set()
+        return proc
+
+    monkeypatch.setattr(_guard.subprocess, "Popen", popen)
 
     def stop_when_running():
-        for _ in range(500):
-            if g._procs:
-                g.stop()
-                return
-            time.sleep(0.01)
+        result.append("stopped" if started.wait(WAIT_S) else "the tool was never started")
+        g.stop()                            # always: a failed wait must still end the call, never hang the suite
+    result = []
     t = threading.Thread(target=stop_when_running)
     t.start()
     try:
         with pytest.raises(_guard.Stopped):
             g.call("nuclei", NUCLEI_JLE, "n.log")
     finally:
-        t.join()
+        hold.touch()                        # after g.call has returned, when the guard has reaped or killed the fake: this
+                                            # can only free an orphan a broken guard left (NEXT 490n N2)
+        t.join(WAIT_S)
+    assert not t.is_alive(), "the stop did not finish"
+    assert not Path(str(hold) + ".gave-up").exists(), "the fake gave up: the Stop never ended it (NEXT 490n N1)"
+    assert result == ["stopped"], result
     assert audit_lines(tmp_path)[-1]["result"] == "SCRUB-FAILED"
     assert set(g._scrub_failed) == {ctx.run_dir / "nuclei.jsonl"}       # 392 review NIT-1: in flight, it is still retried
 

@@ -24,13 +24,17 @@ _TOOL_TABLE = (
     (r"\bhttpx\b", "the web check"),
     (r"\bnaabu\b", "the port scan"),
     (r"\barp-scan\b", "the network check"),
-    (r"\bsslscan\b", "the TLS check"))
+    (r"\bsslscan\b", "the TLS check"),
+    # NEXT 495a (§9.5): the passive listener's binary and its two run.json row names read as one phrase, a belt
+    # for method-note text only (the client report's tools table prints the row names raw, as every other row).
+    # r2 F20: the optional suffix keeps "tcpdump-listen" from reading "the listener-listen".
+    (r"\btcpdump(?:-listen(?:-timer)?)?\b", "the passive listener"))
 # the literal each pattern needs (lower case): a pattern is tried only when one is in the text, so
 # client_text stays linear (pattern 1's leading `\s*` would otherwise be retried from every space
 # of a long run). A regex cannot match without its literal, so the table means exactly what it did.
 _TOOL_KEYS = (("(see the ssh-audit list in the appendix)",), ("ssh-audit",), ("nmap",), ("nuclei",),
               ("testssl",), ("wazuh",), ("nxc", "netexec"), ("httpx",), ("naabu",), ("arp-scan",),
-              ("sslscan",))
+              ("sslscan",), ("tcpdump",))
 _TOOL_WORDS = tuple((re.compile(p if i == 0 else f"{_THE}(?:{p})", re.IGNORECASE | re.ASCII), w)
                     for i, (p, w) in enumerate(_TOOL_TABLE))
 assert len(_TOOL_KEYS) == len(_TOOL_WORDS)

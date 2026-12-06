@@ -274,7 +274,7 @@ def stream_import_nvd_json(
         tracker.snapshot()
         if rss_bytes() > rss_limit_bytes:
             raise MemoryError(f"process RSS {rss_bytes()} exceeds {rss_limit_bytes}")
-    except Exception:
+    except Exception:  # broad: roll back the batch on any failure, then re-raise
         store.rollback_batch()
         raise
     return NvdImportStats(
@@ -319,7 +319,8 @@ def fetch_nvd_feeds(
     work_dir.mkdir(parents=True, exist_ok=True)
     limiter = NvdRateLimiter(has_api_key=bool(api_key))
     results: list[NvdImportStats] = []
-    for name in names or nvd_feed_names():
+    selected = list(names or nvd_feed_names())
+    for name in selected:
         meta_url = NVD_FEED_META.format(name=name)
         gz_url = NVD_FEED_GZ.format(name=name)
         meta_path = work_dir / f"nvdcve-2.0-{name}.meta"
@@ -370,8 +371,23 @@ def fetch_nvd_feeds(
                 )
                 results.append(stats)
                 break
-            except Exception:
+            except Exception:  # broad: roll back the batch on any failure, then re-raise
                 store.rollback_batch()
                 gz_path.unlink(missing_ok=True)
                 raise
+    # NEXT 470: every selected NVD feed finished (a .meta match counts); a failing name raises above and stamps
+    # nothing. Each name's data/meta committed already; no rollback can follow this point (pen ruling 1).
+    # r1 (as OVAL's MINOR-2): only when the selection covered every nvd-* name the store holds.
+    if _covers_every_name(store, selected):
+        store.set_feed_check("nvd", datetime.now(timezone.utc).isoformat())
     return results
+
+
+def _covers_every_name(store: VulnStore, names: list[str]) -> bool:
+    """NEXT 470 r1: True only when every nvd-<name> meta row in the store names a feed in `names`. A bare 'nvd'
+    row (no writer makes one) is never covered: fail closed, no stamp."""
+    selected = set(names)
+    for meta in store.iter_meta():
+        if meta.feed == "nvd" or (meta.feed.startswith("nvd-") and meta.feed[len("nvd-"):] not in selected):
+            return False
+    return True

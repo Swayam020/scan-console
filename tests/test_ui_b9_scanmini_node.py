@@ -5,6 +5,7 @@ import json
 import subprocess
 
 import pytest
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 from pathlib import Path
 
@@ -55,7 +56,7 @@ def _run(tmp_path, **kw):
     (root / "scene.js").write_text("export const createScene = () => globalThis.__scene();\n")
     (root / "package.json").write_text('{"type":"module"}')
     (tmp_path / "h.mjs").write_text(HARNESS)
-    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps(kw)], capture_output=True, text=True, env=env, timeout=60)
+    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps(kw)], capture_output=True, text=True, env=env, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr[-2000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
 

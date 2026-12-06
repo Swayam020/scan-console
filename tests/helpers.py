@@ -3,6 +3,8 @@
 import ipaddress
 import json
 import shutil
+import threading
+import time
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
@@ -32,9 +34,46 @@ ECHO = shutil.which("echo") or "/usr/bin/echo"
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
-def make_scope(allow, deny=(), fragile=()) -> Scope:
+def budget_waiters(budget) -> set[int]:
+    """The threads that entered `budget`'s Condition wait (idents), recorded from now on (NEXT 551). The ident is
+    added while the waiter still holds the Condition's lock, and wait() gives that lock up only once the thread
+    waits, so a cancel_all or release that takes the lock after the test has seen the ident is sure to reach a
+    waiting thread: a gate, where a settle sleep was a guess (a no-notify cancel_all passed when the sleep was short)."""
+    cond, waiting = budget._cond, set()
+    real = cond.wait
+
+    def wait(timeout=None):
+        waiting.add(threading.get_ident())
+        return real(timeout)
+
+    cond.wait = wait
+    return waiting
+
+
+def await_waiters(waiting: set[int], threads, wait_s: float) -> None:
+    """Return once every thread in `threads` is in `waiting` (see budget_waiters); fails fast when one of them ended
+    first, and after `wait_s` at most."""
+    assert threads, "no threads to wait for"
+    end = time.monotonic() + wait_s
+    idents = lambda: {t.ident for t in threads}  # noqa: E731
+    while not idents() <= waiting and all(t.is_alive() for t in threads) and time.monotonic() < end:
+        time.sleep(0.01)
+    assert idents() <= waiting, "a thread never waited in the budget"
+
+
+def join_all(threads, wait_s: float) -> None:
+    """Join every thread against one shared deadline (`wait_s` for the lot, not per thread), then fail if any is
+    still alive: a stuck acquire is a failure, never a hang (the threads are daemons)."""
+    assert threads, "no threads to join"
+    end = time.monotonic() + wait_s
+    for t in threads:
+        t.join(max(0.0, end - time.monotonic()))
+    assert not [t for t in threads if t.is_alive()], "a thread never finished"
+
+
+def make_scope(allow, deny=(), fragile=(), limit=None) -> Scope:
     nets = lambda xs: tuple(ipaddress.IPv4Network(x) for x in xs)  # noqa: E731
-    return Scope(nets(allow), nets(deny), nets(fragile))
+    return Scope(nets(allow), nets(deny), nets(fragile), None if limit is None else nets(limit))
 
 
 def as_name_map(names) -> NameMap:
@@ -78,7 +117,8 @@ _VETTING_GUARDS: list["FakeGuard"] = []
 class FakeGuard:
     """Records calls and writes canned output files instead of running tools. `handler`, when
     given, plays the tool instead: handler(tool, args, log_name) writes what that one call would
-    and returns its exit code (stages that call several tools, or one tool per target).
+    and returns its exit code (stages that call several tools, or one tool per target). A call's
+    `env_extra` is recorded as a copy, so a test sees what the stage would have handed the tool.
 
     Every call is also vetted, as it is recorded, by the real allow-only grammar (TEST1, architect
     review 20 Nov): a fake that took any argv proved only that the stage built *an* argv, not one
@@ -100,6 +140,8 @@ class FakeGuard:
         self.logs: list[str] = []
         self.timeouts: list[float | None] = []
         self.exclusive: list[bool] = []        # each call's `exclusive=` (NMAP-1, ruling R17)
+        # what each call passed by environment (a copy), in step with the three lists above
+        self.env_extras: list[dict[str, str | None] | None] = []
         self.stopped = False
         self.intensity = None        # like Guard.intensity; None = the product default
         self.vet = vet
@@ -165,7 +207,16 @@ class FakeGuard:
         from scanengine.intensity import DEFAULT_INTENSITY, tls_parallel_of
         return tls_parallel_of(self.intensity or DEFAULT_INTENSITY)
 
-    def call(self, tool, args, log_name, timeout=None, *, exclusive=False):
+    def call(self, tool, args, log_name, timeout=None, *, exclusive=False, env_extra=None):
+        # The real guard's two env_extra gates, mirrored so a stage test cannot pass a call the
+        # real guard refuses on every host (NEXT 623a minor 3, minor 4).
+        from scanengine.guard import (ENV_EXTRA_REFUSAL, SECRET_IN_ARGV, env_extra_bad_names,
+                                      secret_leaks)
+        from scanengine.grammar import Refused
+        if env_extra_bad_names(env_extra):
+            raise Refused(ENV_EXTRA_REFUSAL)
+        if any(secret_leaks(args, env_extra, log_name)):
+            raise Refused(SECRET_IN_ARGV)
         self.calls.append((tool, list(args)))
         self.exclusive.append(exclusive)
         if self.vet:
@@ -173,6 +224,7 @@ class FakeGuard:
             self._vet_log(tool, log_name)
         self.logs.append(log_name)
         self.timeouts.append(timeout)
+        self.env_extras.append(dict(env_extra) if env_extra else None)
         if self.handler is not None:
             return self.handler(tool, list(args), log_name)
         for name, content in self.outputs.items():

@@ -10,7 +10,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from scanengine.run import COUNTS_NOT_SHOWN
+from scanengine.run import COUNTS_NOT_SHOWN, client_counts
 from scanengine import coverage as cov
 from scanengine import roles as role_rules
 from scanengine import rules
@@ -32,7 +32,9 @@ def _gaps(ctx: dict, devices: list[dict]) -> list[str]:
         gaps.append(f"this run recorded no stages (profile {ctx['meta']['profile']}): which stages "
                     "ran is unknown")
     for st in method["stages"]:
-        if st["state"] != "done":
+        if st.get("configured") and st.get("clause"):       # NEXT 351: left out by the site's settings, not a step that did not run
+            gaps.append(f"stage {st['name']} is not part of this scan: {st['clause'][0].lower()}{st['clause'][1:]}")
+        elif st["state"] != "done":
             gaps.append(f"stage {st['name']} was {st['state']}"
                         + (f": {st['reason']}" if st["reason"] else ""))
     if not kpis["agents"]["checked"]:
@@ -62,7 +64,8 @@ def _gaps(ctx: dict, devices: list[dict]) -> list[str]:
         else:   # a run from before the split: do not call every carried line a web finding
             gaps.append(head + f"{wc['findings']} finding(s) were carried forward from that run")
     if ctx["changes"] is None:
-        gaps.append("no previous run to compare with: what changed is unknown")
+        why = ctx.get("changes_gap")
+        gaps.append(f"{why}: what changed is unknown" if why else "no previous run to compare with: what changed is unknown")
     gaps += [f"engine warning: {w}" for w in ctx["warnings"]]
     gaps += [f"rule error (that rule did not run): {e}" for e in ctx["rule_errors"]]
     return gaps
@@ -123,7 +126,8 @@ def facts_of(ctx: dict, devices: list[dict], site: Site | None) -> dict:
     for st in ctx["method"]["stages"]:     # minus the counts no reader prints (an address list);
         c = st.get("counts")               # counts that are not a dict are dropped (None), never
         # passed through: a hand-edited run.json could carry an address list into the prompt
-        shown = {k: v for k, v in c.items() if k not in COUNTS_NOT_SHOWN} if isinstance(c, dict) else None
+        # NEXT 335 (pen 3 Dec, AI report text): the web stage's raw result lines give way to `checks`, as in the client report's section 7
+        shown = {k: v for k, v in client_counts(c).items() if k not in COUNTS_NOT_SHOWN} if isinstance(c, dict) else None
         facts.append(_fact(f"S:{st['name']}", "stage", {**st, "counts": shown}))
     for n, gap in enumerate(_gaps(ctx, devices), 1):
         facts.append(_fact(f"G:{n}", "gap", {"gap": gap}))

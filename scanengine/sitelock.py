@@ -96,7 +96,7 @@ def acquire_print(run_dir: Path) -> SiteLock:
     except BlockingIOError:                    # EWOULDBLOCK: held. Any other OSError (ENOLCK on NFS...) stays visible.
         os.close(fd)                           # (`acquire` above keeps its bare OSError: left as it is, NEXT 104 nit)
         raise LockHeld(PRINT_BUSY) from None
-    except BaseException:
+    except BaseException:  # broad: close the lock fd on any failure, then re-raise
         os.close(fd)
         raise
     lock = _PrintLock(fd, run_dir)

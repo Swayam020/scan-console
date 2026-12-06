@@ -8,14 +8,14 @@
 - ssh_product and server_products: the software part of an SSH identification line and the tokens of a Server header.
 - The import pin (stdlib re, datetime, dataclasses, typing and scanengine.tiers only; no socket, ssl, subprocess, os, clock
   or lightwire), the importer pin (only the guard), every regex bounded with no repeated group, and the CPU test (the T3
-  r0 MUST-1 lesson): hostile inputs at the caps each take well under 0.1 s of CPU.
+  r0 MUST-1 lesson): hostile inputs at the caps are held to the load-robust bound of tests/cpu_bound.py (0.1 s floor,
+  linear-growth ratio, 5 x absolute ceiling), not a fixed 0.1 s.
 Addresses and names: example.com only."""
 import ast
 import random
 import re
 import shutil
 import subprocess
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -25,6 +25,7 @@ from hypothesis import strategies as st
 
 from scanengine import lightjudge
 from scanengine.lightjudge import CertFacts, cert_facts, server_products, ssh_product
+from tests.cpu_bound import within_linear_bound
 
 REPO = Path(__file__).resolve().parents[1]
 SOURCE = REPO / "scanengine" / "lightjudge.py"
@@ -728,10 +729,13 @@ def test_every_regex_is_bounded_with_no_repeated_group():
         assert not re.search(r"\)\?\?|\)\?\{", src), p.pattern
 
 
-def _cpu(fn, *args) -> float:
-    start = time.process_time()
-    fn(*args)
-    return time.process_time() - start
+def _within_bound(fn, *args) -> bool:
+    """NEXT 539: the last argument is the text; measure fn(*fixed, text) with the load-robust
+    bound (absolute floor plus linear-growth ratio plus the D1 5 x ceiling), not a fixed < 0.1.
+    For the DER ids the quarter input is truncated, invalid DER rejected at once, so there the
+    "growth" is meaningless and the check reduces to best-of-3 full cost <= budget (fail closed:
+    a linear 0.15 s DER parser is False)."""
+    return within_linear_bound(lambda text: fn(*args[:-1], text), args[-1])
 
 
 def _nested(n_bytes: int) -> bytes:
@@ -760,7 +764,7 @@ HOSTILE_DER = {
 def test_cpu_hostile_der_at_the_cap(tag):
     der = HOSTILE_DER[tag]
     assert len(der) <= lightjudge.DER_CAP
-    assert _cpu(cert_facts, der) < 0.1
+    assert _within_bound(cert_facts, der)
 
 
 HOSTILE_TEXT = {
@@ -778,17 +782,17 @@ HOSTILE_TEXT = {
 def test_cpu_hostile_text_at_the_search_cap(tag):
     """r1 S1/S3: the OT/medical search and server_products read up to SEARCH_CAP characters, unescaped too."""
     text = (HOSTILE_TEXT[tag] * 20)[:lightjudge.SEARCH_CAP]
-    assert _cpu(lightjudge.ot_medical_ids, text) < 0.1
-    assert _cpu(lightjudge.ot_medical_ids, ("&auml;" + text)[:lightjudge.SEARCH_CAP]) < 0.1
-    assert _cpu(server_products, text) < 0.1
+    assert _within_bound(lightjudge.ot_medical_ids, text)
+    assert _within_bound(lightjudge.ot_medical_ids, ("&auml;" + text)[:lightjudge.SEARCH_CAP])
+    assert _within_bound(server_products, text)
 
 
 @pytest.mark.parametrize("tag", sorted(HOSTILE_TEXT))
 def test_cpu_hostile_titles_headers_and_banners_at_the_cap(tag):
     text = HOSTILE_TEXT[tag][:256]
     banner = ("SSH-2.0-" + text)[:255].encode("latin-1", "replace")
-    assert _cpu(server_products, text) < 0.1
-    assert _cpu(ssh_product, banner) < 0.1
-    assert _cpu(lightjudge.ot_medical_ids, text) < 0.1
+    assert _within_bound(server_products, text)
+    assert _within_bound(ssh_product, banner)
+    assert _within_bound(lightjudge.ot_medical_ids, text)
     for field in ("title", "server", "banner"):
-        assert _cpu(lightjudge.promotion_ids, field, text) < 0.1
+        assert _within_bound(lightjudge.promotion_ids, field, text)

@@ -84,26 +84,58 @@ def _cert(script: ET.Element) -> dict:
             "self_signed": subject is not None and subject == issuer}
 
 
+def _service_fields(svc: ET.Element | None) -> dict:
+    """The service name, product line, version and cpes of one <port>'s <service> (None: no
+    <service>, all empty), shared by the open and the filtered row (NEXT 552) so the two never drift:
+    web_compare and diff compare products across them. The product line is product, version and
+    extrainfo joined by spaces, empty parts left out. cpes: every non-empty <cpe> under <service>,
+    in document order and un-normalised (nmap writes CPE 2.2, often an application and an OS one);
+    the vulns banner layer picks the application CPE."""
+    attrs = svc.attrib if svc is not None else {}
+    return {"service": attrs.get("name", ""),
+            "product": " ".join(filter(None, (attrs.get(k) for k in ("product", "version", "extrainfo")))),
+            "version": attrs.get("version", ""),
+            "cpes": [c.text.strip() for c in (svc.findall("cpe") if svc is not None else [])
+                     if c.text and c.text.strip()]}
+
+
 def _port(port: ET.Element) -> dict:
     svc = port.find("service")
     attrs = svc.attrib if svc is not None else {}
     scripts = {s.get("id"): (s.get("output") or "").strip() for s in port.findall("script")}
     sha1 = next((e.text for s in port.findall("script") if s.get("id") == "ssl-cert"
                  for e in s.iter("elem") if e.get("key") == "sha1"), None)
-    # Every non-empty <cpe> under <service>, in document order and un-normalised (nmap writes
-    # CPE 2.2, often an application and an OS one); the vulns banner layer picks the application CPE.
-    cpes = [c.text.strip() for c in (svc.findall("cpe") if svc is not None else [])
-            if c.text and c.text.strip()]
     return {"port": int(port.get("portid")), "proto": port.get("protocol", "tcp"),
-            "service": attrs.get("name", ""),
-            "product": " ".join(filter(None, (attrs.get(k) for k in ("product", "version", "extrainfo")))),
-            "version": attrs.get("version", ""), "cpes": cpes,
+            **_service_fields(svc),
             "scripts": scripts, "cert_sha1": sha1,
             # NEXT 353 r1: nmap writes an SSL-wrapped service as name="http" tunnel="ssl"; kept only as that one value
             **({"tunnel": "ssl"} if attrs.get("tunnel") == "ssl" else {}),
             # NEXT 353: present only when nmap ran ssl-cert on the port, so every other row reads as before
             **({"cert": _cert(cs)} if (cs := next((s for s in port.findall("script") if s.get("id") == "ssl-cert"),
                                                   None)) is not None else {})}
+
+
+def _filtered_port(port: ET.Element) -> dict | None:
+    """NEXT 512: one filtered <port> row, or None for anything that is not one.
+
+    Base read only open rows, so a filtered row with a missing or junk portid was ignored; the
+    filtered capture must not make a well-formed file that parsed on base fail. Only an integer
+    portid in 1..65535 is a port: "abc", no portid, -5 and 99999999 are skipped (safety MINOR 1)."""
+    state = port.find("state")
+    if state is None or state.get("state") != "filtered":
+        return None
+    try:
+        number = int(port.get("portid"))
+    except (TypeError, ValueError):
+        return None
+    if not 1 <= number <= 65535:
+        return None
+    # r3 NIT 2: a filtered port is never probed, so only the fields inventory/diff/compare read
+    # are kept (port, proto, service name/product/version, cpes). The _port row's scripts,
+    # cert_sha1, cert and tunnel are for open ports (NEXT 353); parsing and storing them for a
+    # filtered row is the measured scan-time residual (+0.23 ms/host for full rows).
+    return {"port": number, "proto": port.get("protocol", "tcp"),
+            **_service_fields(port.find("service"))}
 
 
 def parse_nmap(path: Path) -> dict[str, dict]:
@@ -120,10 +152,18 @@ def parse_nmap(path: Path) -> dict[str, dict]:
         status = host.find("status")
         ports = [_port(p) for p in host.iter("port")
                  if p.find("state") is not None and p.find("state").get("state") == "open"]
+        # NEXT 512: a filtered port is an answer ("no reply through the filter"), not an open port and
+        # not a missing one. Keep it apart so the ports stage can record it without any deep stage
+        # treating it as a target, and so the diff can say "no longer answers (filtered)".
+        # Safety MINOR 1: only a well-formed portid 1..65535 becomes a row. Base ignored a filtered
+        # <port> entirely, so a junk portid must stay ignored (no crash, no invented port) rather
+        # than failing a parse that succeeded on base.
+        filtered = [row for row in (_filtered_port(p) for p in host.iter("port"))
+                    if row is not None]
         hostscripts = {s.get("id"): (s.get("output") or "").strip()
                        for s in host.findall("hostscript/script")}
         hosts[ip] = {"state": status.get("state") if status is not None else "unknown",
-                     "ports": ports, "hostscripts": hostscripts}
+                     "ports": ports, "filtered": filtered, "hostscripts": hostscripts}
     return hosts
 
 

@@ -520,8 +520,14 @@ def test_the_cli_gives_the_guard_the_rules_and_table_it_gives_the_pipeline():
 # --- 5. fix round (review b077071e S3, N2; the pen's S1 (a)) ------------------------------------------------------------
 
 def test_a_device_whose_first_read_ends_after_the_budget_never_starts_its_second(tmp_path, monkeypatch):
+    # NEXT 625: the fake clock (NEXT 294/478's `_handoff_clock`), never real elapsed time, so a loaded VM cannot spend
+    # the budget before the first read starts (was `assert [] == ['192.0.2.40']` under load: the worker thread had not
+    # been scheduled inside 0.1 s of real time, so no read ran at all). Only the read itself moves the clock, past the
+    # budget; the device's second read must still never start.
+    _handoff_clock(monkeypatch)
     monkeypatch.setattr(pipeline, "HV_BUDGET_S", 0.1)
-    g = HvGuard(runs(tmp_path), [dev(TWO_A, TWO_B)], reads={(TWO_A, "vmware"): lambda: (time.sleep(0.3), CLEARED)[1]})
+    g = HvGuard(runs(tmp_path), [dev(TWO_A, TWO_B)],
+                reads={(TWO_A, "vmware"): lambda: (pipeline.time.sleep(0.3), CLEARED)[1]})
     state, ctx, stage, blocked = hand_off(tmp_path, g)
     assert [e[1] for e in g.events if isinstance(e, tuple)] == [TWO_A]
     assert {TWO_A, TWO_B} <= set(state.auto_fragile) and stage.counts["hv_cleared"] == 0

@@ -56,17 +56,19 @@ def page(tmp_path, site):  # noqa: F811
 
 def test_1_the_finding_tiles_say_how_many_devices_were_probed(page):
     # v1's two finding tiles ("High and critical findings (1 of 3 devices fragile, not probed)") have no v2 home: p2 has the
-    # "Left alone on purpose" figure and the scope note under the numbers instead (R0 review: by design)
+    # "Left alone on purpose" figure instead (R0 review: by design). NEXT 581 (SF6/SF7): the figure's count names
+    # its unit (wholly fragile devices) and the "<n> of <m> devices are fragile" share sentence is not repeated on p2.
     s1 = _text(_part(page, "glance"))
     # review 462af543 M1: with a SIEM, the agent rules fire on fragile devices too (the fixture's CAM01 "No Wazuh agent")
-    assert f"{SCOPE_NOTE}. Findings at a fragile address come only from what discovery, port listing and the SIEM's agent list saw." in s1
+    assert "1 wholly fragile device (every address left alone)" in s1
+    assert "Findings at a fragile address come only from what discovery, port listing and the SIEM's agent list saw." in s1
 
 
 def test_2_the_summary_points_say_what_the_counts_cover(page):
-    # v2's p2 prints the first 3 summary points (PLAN §R1 item 6) and this point is the 4th; the context still carries it,
-    # and p2 carries the same sentence in the scope note (pen 30 Nov, B3; test_next168_r0_carry pins the page)
+    # v2's p2 prints the first 3 summary points (PLAN §R1 item 6) and this point is the 4th; the context still carries it.
+    # NEXT 581 (SF7): p2's lead is the one figure's unit statement, not the repeated share sentence.
     s1 = _text(_part(page, "glance"))
-    assert f"{SCOPE_NOTE}. Findings at a fragile address" in s1
+    assert "wholly fragile device" in s1 and "Findings at a fragile address" in s1
 
 
 def test_3_the_cve_tiers_say_they_cover_the_probed_devices_only(tmp_path, site):  # noqa: F811
@@ -107,7 +109,7 @@ def test_1_m1_no_siem_no_siem_words(tmp_path):
 def test_1_m2_all_fragile_and_quick_profile(tmp_path, site):  # noqa: F811
     allf = [{**d, "fragile": True} for d in trc.DEVICES]
     out = _text(_v2(trc.build_ctx(tmp_path / "all", site, over={"inventory.json": allf})))
-    assert "3 of 3 devices are fragile: left alone, port-listed only" in out and "probed;" not in out
+    assert "3 wholly fragile devices (every address left alone)" in out and "probed;" not in out
     quick = {k: v for k, v in trc.STAGES.items() if k in ("discover", "ports", "analyse")}
     out = _text(_v2(trc.build_ctx(tmp_path / "q", site, stages=quick)))
     assert "devices probed)" not in out and "devices probed;" not in out and "probed for versions;" not in out

@@ -165,13 +165,23 @@ def test_a_site_rule_disable_still_works_and_is_no_fragile_error(tmp_path):
     assert rs.fragile_errors == [] and "vnc-exposed" not in [r.id for r in rs.rules]
 
 
-@pytest.mark.parametrize("key, value", [("on_link", True), ("ttl_family", "linux"), ("vendor_not_regex", "x")])
+@pytest.mark.parametrize("key, value", [("on_link", True), ("ttl_family", "linux")])
 def test_signature_conditions_are_not_role_or_rule_conditions(tmp_path, key, value):
-    """Three of the four new conditions live in `fragile:` only. ports_only is also a role-rule condition since NEXT 332
-    (pen 1 Dec: an iPhone's port shape; test_next332_apple_mobile.py), never a finding rule's."""
+    """on_link and ttl_family live in `fragile:` only (never a finding rule's). ports_only is also a role-rule condition
+    since NEXT 332 (an iPhone's port shape; test_next332_apple_mobile.py), and vendor_not_regex since NEXT 494 r1 (the
+    Hyper-V rule's network-maker exclusion, a string or a list of strings); both stay fragile conditions too."""
     rs = load(write(tmp_path, "rules.yml", {"roles": [{"role": "x", "when": {"ports_any": [80], key: value}}]}))
     assert rs.roles == [] and "unknown condition" in rs.errors[0]
     assert {"ports_only", "on_link", "ttl_family", "vendor_not_regex"} <= FRAGILE_CONDITIONS
+    # the role rule's vendor_not_regex is accepted (string or list), and a fragile signature's is a single string only
+    ok = load(write(tmp_path, "rules.yml", {"roles": [{"role": "x", "when": {"ports_any": [80], "vendor_not_regex": "x"}}]}))
+    assert [r.role for r in ok.roles] == ["x"]
+    ok_list = load(write(tmp_path, "rules.yml", {"roles": [{"role": "x", "when": {"ports_any": [80],
+                                                                              "vendor_not_regex": ["x", "y"]}}]}))
+    assert [r.role for r in ok_list.roles] == ["x"]
+    bad = load(write(tmp_path, "rules.yml", {"fragile": [{"id": "x", "when": {"on_link": True,
+                                                                              "vendor_not_regex": ["x", "y"]}}]}))
+    assert bad.fragile == [] and "must be a string" in bad.fragile_errors[0]
 
 
 # --- the matcher ---------------------------------------------------------------------------------

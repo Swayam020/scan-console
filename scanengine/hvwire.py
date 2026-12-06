@@ -166,7 +166,7 @@ def exchange(ip: str, port: int, request: bytes, *, connect_s: float = CONNECT_S
             return done("incomplete")
         return done(None, version=resp.version, status=resp.status, reason=resp.reason or "",
                     headers=tuple(resp.getheaders()), body=body)
-    except Exception:                      # never raises: an unforeseen failure is no answer
+    except Exception:                      # never raises: an unforeseen failure is no answer; broad: never raises: an unforeseen failure is one error answer, not a crash
         return done("error")
     finally:
         for s in reversed(socks):

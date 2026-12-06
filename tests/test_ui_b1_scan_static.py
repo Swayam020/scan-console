@@ -529,6 +529,7 @@ import subprocess
 
 import pytest
 
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 MODEL = REPO / "app" / "static" / "ui" / "model.js"
@@ -576,7 +577,7 @@ def test_item6b_by_hand_links_only_a_site_and_run_id_the_server_makes(tmp_path):
     harness = tmp_path / "hand.mjs"
     harness.write_text(HAND_HARNESS)
     path, env = NODE
-    r = subprocess.run([path, str(harness), _hand_src(), json.dumps(HAND_CASES)], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, str(harness), _hand_src(), json.dumps(HAND_CASES)], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["good"] == ("Stop it by hand: <code>kill -INT</code> the pid in <code>runs/lab/20261117_100214/engine.pid</code>. "
@@ -706,7 +707,7 @@ def test_nit6_an_old_proposal_shows_only_the_discover_line(tmp_path):
     harness = tmp_path / "grid.mjs"
     harness.write_text(GRID_HARNESS)
     path, env = NODE
-    r = subprocess.run([path, str(harness), _grid_src(), json.dumps(cases)], env=env, capture_output=True, text=True, timeout=30,
+    r = subprocess.run([path, str(harness), _grid_src(), json.dumps(cases)], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT,
                        check=False)
     assert r.returncode == 0, r.stderr
     old_html, new_html = json.loads(r.stdout.strip().splitlines()[-1])

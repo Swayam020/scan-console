@@ -87,6 +87,10 @@ Env switches (set by the test's launcher):
   FAKE_LATE_HANDLER=SEC a confirmed scan makes its folder and run.json `running` with no stage
                         started, waits SEC, then installs its SIGINT handler and starts the first
                         stage (the engine's own order: folder, then handler, then stages; I-2)
+  FAKE_QS_RUN_HOLD=FILE
+                        a confirmed scan makes its folder and engine.pid, then waits until FILE
+                        exists before it writes run.json (NEXT 530: the window in which the state
+                        route says phase "running" while its run card is still null)
   FAKE_LEAVE_TOOL=1     on SIGINT exit at once, no object printed, the tool group left alive and
                         recorded in tool-pgids, run.json still `running`
   FAKE_POST_STAGE=STAGE:SEC[,STAGE:SEC…]  on SIGINT kill the tool, then each step as
@@ -439,6 +443,9 @@ class Call:
             time.sleep(float(late))
             if not finish:
                 signal.signal(signal.SIGINT, on_sigint)
+        run_hold = os.environ.get("FAKE_QS_RUN_HOLD")
+        while run_hold and not os.path.exists(run_hold):
+            time.sleep(0.05)                               # NEXT 530: folder + engine.pid, no run.json yet
         stages[STAGES[0]].state, stages[STAGES[0]].started = "running", now_iso()
         stages[STAGES[0]].counts.update(estimate_counts())
         state.save(run_dir)

@@ -13,6 +13,8 @@ briefs/next343-t7b-design-ui3.md): the guard's one door for a tier nuclei call, 
 Fakes only: no socket opens, no real nuclei (one test starts a shell script that sleeps). Documentation addresses only."""
 import ast
 import dataclasses
+import functools
+import inspect
 import json
 import os
 import threading
@@ -127,8 +129,10 @@ def g(tmp_path, wire):
     guard = make(tmp_path)
     guard.runs = []
 
-    def fake_run(tool, args, argv, log_name, timeout, left, on_start=None):
-        guard.runs.append({"tool": tool, "argv": list(argv), "timeout": timeout, "left": left, "log": log_name})
+    def fake_run(tool, args, argv, log_name, timeout, left, on_start=None,
+                 stdout=None, finish=None, env_extra=None):
+        guard.runs.append({"tool": tool, "argv": list(argv), "timeout": timeout, "left": left,
+                           "log": log_name, "env_extra": env_extra})
         if on_start is not None:
             on_start()
         hook = getattr(guard, "during", None)
@@ -138,6 +142,20 @@ def g(tmp_path, wire):
     guard._run = fake_run
     guard._exclusion_list = lambda: EXCL
     return guard
+
+
+REAL_RUN_PARAMS = ["tool", "args", "argv", "log_name", "timeout", "left", "on_start", "stdout", "finish", "env_extra"]
+
+
+def test_the_run_fakes_take_exactly_the_real_run_keywords(g):
+    """r3 nit 6: a fake wider (or narrower) than Guard._run can hide a TypeError; pin the real keyword list and the
+    fixture fake's signature to it, kinds and defaults included."""
+    real = inspect.signature(Guard._run).parameters
+    assert list(real) == ["self", *REAL_RUN_PARAMS]
+    fake = inspect.signature(g._run).parameters
+    assert list(fake) == REAL_RUN_PARAMS
+    for name, param in fake.items():
+        assert param.kind == real[name].kind and param.default == real[name].default, name
 
 
 def read_all(g, ip):
@@ -208,10 +226,23 @@ def test_a_lower_intensity_rate_still_wins(g, wire, monkeypatch):
     assert argv[argv.index("-rl") + 1] == "1"
 
 
-def test_the_window_shortens_the_call(g, wire):
-    """r1 N3: a window a few seconds ahead reaches `_run` as its `left` (the tool's timeout is still 60)."""
+def test_the_window_shortens_the_call(g, wire, monkeypatch):
+    """r1 N3: a window a few seconds ahead reaches `_run` as its `left` (the tool's timeout is still 60).
+    NEXT 573: the guard's clock is pinned, so the seconds left are the window itself however long the call's own
+    work takes on a loaded machine (the old `10 < left` assumed under 2 s; the trial took 2.86 s)."""
     ready(g, PAN)
-    g.not_after = datetime.now(timezone.utc) + timedelta(seconds=12)
+    now = datetime.now(timezone.utc)
+
+    class _Frozen(datetime):
+        """guard's `datetime` with `now` pinned; a subclass, so the type and every other class behaviour stay. With no
+        `tz` it gives naive local time, as datetime.now() does (NEXT 573 r1: it used to give naive UTC; the VM is IST)."""
+
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz is not None else now.astimezone().replace(tzinfo=None)
+
+    monkeypatch.setattr(guard_mod, "datetime", _Frozen)
+    g.not_after = now + timedelta(seconds=12)
     g.tiernuclei(PAN, 443, [T1])
     run = nuclei_runs(g)[0]
     assert run["timeout"] == guard_mod.TIER_CALL_S == 60
@@ -740,7 +771,8 @@ def test_no_deep_step_when_the_call_never_started(g, wire, monkeypatch):
 def test_a_nonzero_exit_still_ends_the_deep_step(g, wire):
     ready(g, PAN)
 
-    def fail_run(tool, args, argv, log_name, timeout, left, on_start=None):
+    def fail_run(tool, args, argv, log_name, timeout, left, on_start=None,
+                 stdout=None, finish=None, env_extra=None):
         g.runs.append({"tool": tool, "argv": list(argv)})
         if on_start is not None:
             on_start()
@@ -816,7 +848,7 @@ def test_the_deep_step_starts_even_when_the_pgids_write_fails(tmp_path, wire, mo
     the device is freed."""
     marker = tmp_path / "late"
     script = tmp_path / "nuclei"
-    script.write_text(f"#!/bin/sh\nsleep 4\ntouch {marker}\n")
+    script.write_text(f"#!/bin/sh\nsleep 1\ntouch {marker}\n")     # r2 N2-2: 1 s, not 4: the kill is synchronous
     script.chmod(0o700)
     g = make(tmp_path, nuclei=str(script))
     g._exclusion_list = lambda: EXCL
@@ -843,8 +875,62 @@ def test_the_deep_step_starts_even_when_the_pgids_write_fails(tmp_path, wire, mo
     assert owned == [True]                            # MUST-1: _procs.add happens before the write (X4 killed)
     assert g._procs == set()                          # nothing is left running or owned
     assert g._deep_ports.get(ips) == {(PAN, 443)} and ips in g._deep_end and not g._light_busy
-    time.sleep(5)
+    time.sleep(1.5)                                   # r2 N2-2: an unkilled fake touches it at 1 s, a killed one never
     assert not marker.exists()                        # MUST-1: the call's error never leaves nuclei running
+
+
+# --- the raced stop and a raising on_start (r2 N2-1, N2-3; NEXT 481) -------------------------------------------------------
+def test_a_stop_that_races_the_start_still_kills_the_call(tmp_path, wire, monkeypatch):
+    """r2 N2-1 (Y4): a Stop landing between Popen and `_procs.add` finds a process the guard has not recorded yet,
+    so only the `raced` kill can stop it. Stopped comes back, nothing is left owned, and the fake's later command
+    never runs."""
+    marker = tmp_path / "late"
+    script = tmp_path / "nuclei"
+    script.write_text(f"#!/bin/sh\nsleep 1\ntouch {marker}\n")
+    script.chmod(0o700)
+    g = make(tmp_path, nuclei=str(script))
+    g._exclusion_list = lambda: EXCL
+    real_call = g._call
+
+    def call(tool, args, log_name, timeout=None, **kw):
+        if tool == "ping":
+            return 0
+        return real_call(tool, args, log_name, timeout, **kw)
+    g._call = call
+    ready(g, PAN)
+    real_popen = guard_mod.subprocess.Popen
+
+    def popen(argv, *a, **kw):
+        proc = real_popen(argv, *a, **kw)
+        if str(argv[0]) == str(script):
+            g.stop()                                  # the window between Popen and `_procs.add`
+        return proc
+    monkeypatch.setattr(guard_mod.subprocess, "Popen", popen)
+    with pytest.raises(Stopped):
+        g.tiernuclei(PAN, 443, [T1])
+    assert g._procs == set()                          # nothing is left running or owned
+    time.sleep(1.5)
+    assert not marker.exists()                        # N2-1: the raced process was killed
+
+
+def test_a_raising_on_start_still_ends_in_the_kill(tmp_path):
+    """r2 N2-3: `on_start()` is the first line inside the wait's try, so a hook that raises still ends in the
+    BaseException kill: the process is killed and `_procs` ends empty. (The tier door's `started.set` cannot raise
+    today; this pins the belt.)"""
+    marker = tmp_path / "late"
+    script = tmp_path / "nuclei"
+    script.write_text(f"#!/bin/sh\nsleep 1\ntouch {marker}\n")
+    script.chmod(0o700)
+    g = make(tmp_path, nuclei=str(script))
+
+    def boom():
+        raise RuntimeError("on_start failed")
+
+    with pytest.raises(RuntimeError, match="on_start failed"):
+        g._run("nuclei", [], [str(script)], "nuclei-n23.log", None, None, on_start=boom)
+    assert g._procs == set()                          # N2-3: nothing is left owned
+    time.sleep(1.5)
+    assert not marker.exists()                        # N2-3: and the process was killed
 
 
 # --- the run-wide stop (v6 §3 Ruling 2; v6.1 B4, B5) --------------------------------------------------------------------
@@ -911,7 +997,7 @@ def test_a_stopped_device_with_the_same_pattern_stops_the_call(g, wire):
     with g._lock:
         cur = g._tier_plan[key(g, PAN)]
         assert "same pattern" in g._tier_halt(dataclasses.replace(cur, product_ids=("net-pfsense",)))
-        assert g._tier_halt(dataclasses.replace(cur, product_ids=("net-cisco-nxos",))) is None
+        assert g._tier_halt(dataclasses.replace(cur, product_ids=("net-cisco-ios-server",))) is None
         assert g._tier_halt(cur) is None
 
 
@@ -1016,9 +1102,18 @@ def test_the_after_slot_vet_refuses_a_template_on_the_outside_fetch_list(g, wire
 
 
 # --- pins: one door, #10 unchanged (pen Q3; r1 N4: every file, aliases too) -----------------------------------------------
-GUARD = (REPO / "scanengine" / "guard.py").read_text()
-TREE = ast.parse(GUARD)
-FNS = {n.name: n for n in ast.walk(TREE) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+@functools.cache
+def _guard_source():
+    """guard.py's text and its function nodes by name, parsed on first use and then once per process.
+
+    This used to run at module import, so every xdist worker paid it (and `_tier_pins()` below) during
+    collection, before a test ran (NEXT 603). Only the pin tests read the tree; they get the same text
+    and the same nodes as before."""
+    text = (REPO / "scanengine" / "guard.py").read_text()
+    tree = ast.parse(text)
+    return text, {n.name: n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+
 TIER_METHODS = ("_call", "_vet_again")            # the only methods that take the door's `tier=` hand-off
 
 
@@ -1056,7 +1151,7 @@ def _mentions(tree, name):
 def _tier_pins():
     """r1 N4, one pass over every .py under scanengine/ (stages included) and app/: each file's tree is dropped as soon
     as it is walked. Never keep the package's ASTs alive: a suite worker's RSS is pinned by another test
-    (test_vulnkb_nvd's 400 MiB import bound), and four workers' copies of them took the suite scope past its 2 GB."""
+    (test_vulnkb_nvd's 64 MiB VmHWM bound), and four workers' copies of them took the suite scope past its 2 GB."""
     handoffs, vet_callers, named, builders = set(), set(), set(), set()
     files = sorted((REPO / "scanengine").rglob("*.py")) + sorted((REPO / "app").rglob("*.py"))
     for p in files:
@@ -1077,40 +1172,55 @@ def _tier_pins():
     return frozenset(handoffs), frozenset(vet_callers), frozenset(named), frozenset(builders)
 
 
-HAND_OFFS, VET_CALLERS, NAMED_OUTSIDE, TIER_CALL_BUILDERS = _tier_pins()
+@functools.cache
+def _pins():
+    """`_tier_pins()` once per process, on first use: (hand_offs, vet_callers, named_outside,
+    tier_call_builders). It walks every .py under scanengine/ and app/, so it used to make every xdist
+    worker pay that walk at collection (NEXT 603); the pin tests now pay it, once, when they run."""
+    return _tier_pins()
 
 
 def test_only_the_door_hands_a_tier_call_to_the_private_path():
-    assert sorted(HAND_OFFS) == [("guard.py", "_call"), ("guard.py", "tiernuclei")]   # the door and _call's own re-vet
-    (door_call,) = _calls_with_tier(FNS["tiernuclei"])
+    hand_offs = _pins()[0]
+    fns = _guard_source()[1]
+    assert sorted(hand_offs) == [("guard.py", "_call"), ("guard.py", "tiernuclei")]   # the door and _call's own re-vet
+    (door_call,) = _calls_with_tier(fns["tiernuclei"])
     assert isinstance(door_call.func, ast.Attribute) and door_call.func.attr == "_call"
     assert isinstance(door_call.args[0], ast.Constant) and door_call.args[0].value == "nuclei"
-    (inner,) = _calls_with_tier(FNS["_call"])
+    (inner,) = _calls_with_tier(fns["_call"])
     assert isinstance(inner.func, ast.Attribute) and inner.func.attr == "_vet_again"
 
 
 def test_vet_and_call_never_reach_the_tier_path():
+    fns = _guard_source()[1]
     for name in ("vet", "call", "_vet_args"):
-        assert not _calls_with_tier(FNS[name]), name
-        assert not any(isinstance(n, ast.Attribute) and n.attr in ("_tier_vet", "tiernuclei") for n in ast.walk(FNS[name]))
-    assert FNS["call"].args.kwonlyargs and [a.arg for a in FNS["call"].args.kwonlyargs] == ["exclusive"]
+        assert not _calls_with_tier(fns[name]), name
+        assert not any(isinstance(n, ast.Attribute) and n.attr in ("_tier_vet", "tiernuclei") for n in ast.walk(fns[name]))
+    # `env_extra` (NEXT 623a t3) is the stage's route for a secret's environment, never a tier one:
+    # the door's own `wall_s`/`tier` stay on `_call` alone.
+    assert fns["call"].args.kwonlyargs and [a.arg for a in fns["call"].args.kwonlyargs] == [
+        "exclusive", "env_extra"]
 
 
 def test_only_the_tier_path_calls_the_tier_vet():
-    assert sorted(VET_CALLERS) == [("guard.py", "_call"), ("guard.py", "_vet_again")]
+    vet_callers = _pins()[1]
+    assert sorted(vet_callers) == [("guard.py", "_call"), ("guard.py", "_vet_again")]
 
 
 def test_no_other_file_names_the_tier_door_or_its_type():
     """r1 N4: neither scanengine/ (stages included) nor app/ names the door's private parts."""
-    assert sorted(NAMED_OUTSIDE) == []
+    named_outside = _pins()[2]
+    assert sorted(named_outside) == []
 
 
 def test_only_the_door_builds_the_tier_call_type():
-    assert sorted(TIER_CALL_BUILDERS) == [("guard.py", "tiernuclei")]
+    tier_call_builders = _pins()[3]
+    assert sorted(tier_call_builders) == [("guard.py", "tiernuclei")]
 
 
 def test_ssh_audit_is_still_no_tier_step():
-    assert "ssh-audit" not in GUARD and "ssh-audit" not in (REPO / "scanengine" / "tiers.py").read_text()
+    guard = _guard_source()[0]
+    assert "ssh-audit" not in guard and "ssh-audit" not in (REPO / "scanengine" / "tiers.py").read_text()
 
 
 def test_call_with_a_tier_argv_is_still_refused_by_10(g, wire):
@@ -1134,7 +1244,7 @@ _LOOKUPS = ("tier_of", "tier_template_basis", "_tier_basis", "_tier_gate", "tier
 def test_no_lookup_walks_a_plan(name):
     """460 (r1 NIT-6): every address lookup goes through `_tier_index`; none iterates the tier or light plan (r1
     MINOR-2: `_tier_halt` reads its O(1) flag, never `_final`)."""
-    fn = FNS[name]
+    fn = _guard_source()[1][name]
     walked = ("_tier_plan", "_light_plan", "_final") if name == "_tier_halt" else ("_tier_plan", "_light_plan")
     for n in ast.walk(fn):
         if isinstance(n, ast.Attribute) and n.attr in ("items", "keys", "values", "copy"):

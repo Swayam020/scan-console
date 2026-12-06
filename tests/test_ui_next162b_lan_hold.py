@@ -22,7 +22,8 @@ import subprocess
 import pytest
 
 from app.manager import ScanManager
-from test_l98_js_modules_parse import NODE, NODE_BROKEN, TIMEOUT
+from node_timeout import NODE_TIMEOUT
+from test_l98_js_modules_parse import NODE, NODE_BROKEN
 
 UI = __import__("pathlib").Path(__file__).resolve().parent.parent / "app" / "static" / "ui"
 UNCONF = UI / "pages" / "unconfirmed.js"
@@ -79,7 +80,7 @@ def _run_driver(tmp_path):
     shutil.copyfile(UNCONF, tmp_path / "unconfirmed.mjs")
     (tmp_path / "driver.mjs").write_text(DRIVER)
     path, env = NODE
-    r = subprocess.run([path, str(tmp_path / "driver.mjs")], env=env, capture_output=True, text=True, timeout=TIMEOUT, cwd=tmp_path)
+    r = subprocess.run([path, str(tmp_path / "driver.mjs")], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT, cwd=tmp_path)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
 

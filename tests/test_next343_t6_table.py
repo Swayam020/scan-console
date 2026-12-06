@@ -25,7 +25,7 @@ from types import MappingProxyType
 import pytest
 
 from scanengine import tiers, tierselect
-from scanengine.lightjudge import PROMOTION_PATTERNS
+from scanengine.lightjudge import HOLD_MEMORY, HOLD_ONLY_PATTERNS, PROMOTION_PATTERNS
 from scanengine.rules import load
 
 REPO = Path(__file__).resolve().parents[1]
@@ -136,16 +136,20 @@ EXPECTED_CLASS_COUNTS = {NET: 61, CAM: 10, PRN: 10, BMC: 7, VOIP: 7}
 
 EXPECTED_PRODUCTS = {
     "net-mikrotik-webfig": (NET, {("mikrotik", "routeros")}),
+    "net-mikrotik-swos": (NET, set()),
     "net-mikrotik-ssh": (NET, {("mikrotik", "routeros")}),
     "net-juniper-jweb": (NET, {("juniper", "junos"), ("juniper", "srx100")}),
     "net-fortigate": (NET, {("fortinet", "fortios"), ("fortinet", "fortigate"), ("fortinet", "fortiproxy")}),
     "net-cisco-ios-ssh": (NET, {("cisco", "ios"), ("cisco", "ios_xe")}),
     "net-cisco-ios-server": (NET, {("cisco", "ios"), ("cisco", "ios_xe")}),
-    "net-cisco-nxos": (NET, {("cisco", "nx-os")}),
     "net-ubiquiti-edgeos": (NET, {("ui", "edgeos")}),
+    "net-ubiquiti-edgeswitch": (NET, set()),
     "net-ubiquiti-unifi": (NET, {("ui", "unifi_network_application")}),
+    "net-ubiquiti-usg": (NET, set()),
     "net-pfsense": (NET, {("netgate", "pfsense"), ("pfsense", "pfsense")}),
+    "net-pfsense-plus": (NET, {("netgate", "pfsense"), ("pfsense", "pfsense")}),
     "net-opnsense": (NET, {("opnsense", "opnsense")}),
+    "net-opnsense-short": (NET, {("opnsense", "opnsense")}),
     "hv-esxi": (HV, {("vmware", "esxi")}),
     "hv-vcenter": (HV, {("vmware", "vcenter_server")}),
     "hv-proxmox": (HV, {("proxmox", "proxmox")}),
@@ -153,15 +157,16 @@ EXPECTED_PRODUCTS = {
     "prn-hp-ews": (PRN, {("hp", "laserjet"), ("hp", "color_laserjet_pro_mfp_m183_7kw56a"),
                          ("hp", "officejet_pro_8730_m9l80a")}),
     "prn-brother-ews": (PRN, set()),
-    "cam-hikvision-model": (CAM, {("hikvision", "ds-2cd2032-i_firmware"),
-                                  ("hikvision", "ds-2cd2026g2-iu\\/sl_firmware")}),
     "cam-hikvision-server": (CAM, {("hikvision", "ds-2cd2032-i_firmware"),
                                    ("hikvision", "ds-2cd2026g2-iu\\/sl_firmware")}),
     "cam-axis": (CAM, set()),
+    # NEXT 527 r1 (MF1): hold-only rows, not PROMOTION_PATTERNS (a test pins the split both ways)
+    "cam-hikvision-model": (CAM, {("hikvision", "ds-2cd2032-i_firmware"),
+                                  ("hikvision", "ds-2cd2026g2-iu\\/sl_firmware")}),
     "cam-dahua-model": (CAM, {("dahuasecurity", "ipc-hum7xxx_firmware"),
                               ("dahuasecurity", "dh-ipc-hdbw23a0rn-zs_firmware")}),
 }
-NOT_IN_TREE = {("cisco", "nx-os")}     # [J] NVD's CPE spelling; no NX-OS template in the pinned tree yet
+NOT_IN_TREE = set()     # R21 dropped the one pair no template spells (cisco, nx-os) with its pattern
 EXPECTED_CLASS_TIER = {NET: INFRA, HV: INFRA, CAM: EMB, PRN: EMB, VOIP: EMB, BMC: EMB}
 PATTERN_PREFIX_CLASS = {"net-": NET, "hv-": HV, "prn-": PRN, "cam-": CAM}
 # the built-in rules whose makers each class may name (rules.yml roles and fragile signatures)
@@ -360,11 +365,27 @@ def test_every_vendor_spelling_is_lowercase_and_bare():
 
 def test_every_promotion_pattern_has_a_product_row_of_its_own_tier_and_class():
     patterns = {p.id: p.tier for p in PROMOTION_PATTERNS}
-    assert set(tiers.PRODUCTS) == set(patterns)
+    hold_only = {p.id: p.tier for p in HOLD_ONLY_PATTERNS}
+    # NEXT 527 r1 MF1: PRODUCTS is the promotion rows plus the HOLD_ONLY rows (guard._hold_class reads the class of a
+    # hold id); only the promotion rows are in PROMOTION_PATTERNS, so only they promote or select a template.
+    assert not set(patterns) & set(hold_only)
+    assert set(tiers.PRODUCTS) == set(patterns) | set(hold_only)
     for pid, row in tiers.PRODUCTS.items():
-        assert row.tier == patterns[pid], pid
+        assert row.tier == (patterns | hold_only)[pid], pid
         prefix = [c for p, c in PATTERN_PREFIX_CLASS.items() if pid.startswith(p)]
         assert prefix == [row.cls], pid
+    assert {row.cls for pid, row in tiers.PRODUCTS.items() if pid in hold_only} == {CAM}
+
+
+def test_the_hold_only_rows_never_promote():
+    """NEXT 527 r1 MF1: no capture (R21), so no promotion and no product id from judge."""
+    for row in HOLD_ONLY_PATTERNS:
+        assert row.tier == EMB
+        assert row.id not in {p.id for p in PROMOTION_PATTERNS}
+        assert row.source.startswith("Hikvision" if row.id == "cam-hikvision-model" else "Dahua")
+        assert HOLD_MEMORY in row.source
+    assert {row.id for row in HOLD_ONLY_PATTERNS} == {"cam-hikvision-model", "cam-dahua-model"}
+    assert {row.id for row in PROMOTION_PATTERNS}.isdisjoint({"cam-hikvision-model", "cam-dahua-model"})
 
 
 def _tree_metadata():

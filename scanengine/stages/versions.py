@@ -114,7 +114,7 @@ def _run_per_host(ctx: StageContext, targets: dict[str, list[int]], slots: int) 
             return timeout_reason(PER_HOST_TIMEOUT)
         except Stopped:
             raise
-        except Exception as exc:             # noqa: BLE001 - a refusal on one host is that host's failure
+        except Exception as exc:             # noqa: BLE001 - a refusal on one host is that host's failure; broad: a refusal on one host is that host's failure
             return f"{type(exc).__name__}: {exc}"
         if rc != 0:
             return f"nmap exited {rc}"
@@ -164,7 +164,7 @@ def _stopped_with_finished(ctx: StageContext, out: Path, order: list[str], futur
     clean-up that raises) leaves every host not finished, with the reason in the counts, and the same Stop goes up."""
     try:
         stop.counts = _keep_finished(ctx, out, order, futures)
-    except Exception as exc:                          # noqa: BLE001  (any failure: the Stop must go up)
+    except Exception as exc:                          # noqa: BLE001  (any failure: the Stop must go up); broad: any failure: the Stop must go up
         stop.counts = {"probed": 0, "finished": [], "failed_hosts": 0, "failed": [],
                        "not_finished": [{"ip": ip, "reason": NOT_SORTED} for ip in order],
                        "cleanup_failed": f"the Stop's results could not be sorted: {type(exc).__name__}"}
@@ -203,7 +203,7 @@ def _keep_finished(ctx: StageContext, out: Path, order: list[str], futures) -> d
         # finished host reads not finished, and the counts say why; the same Stop is still returned to be raised.
         try:
             derive(ctx.run_dir)
-        except Exception as exc:                      # noqa: BLE001  (any failure: the Stop must go up)
+        except Exception as exc:                      # noqa: BLE001  (any failure: the Stop must go up); broad: any failure: the Stop must go up
             try:
                 (ctx.run_dir / "versions.json").unlink(missing_ok=True)
             except OSError:                           # S5 (P3b): versions.json is not a file; nothing was written to it

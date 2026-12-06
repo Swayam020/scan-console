@@ -217,8 +217,14 @@ def test_profiles_select_the_m5_stages():
 
 
 
-def test_pipeline_writes_counts_while_a_stage_is_running(tmp_path):
-    """A stage can publish counts mid-run: run.json shows them while state is still running."""
+def test_pipeline_writes_counts_while_a_stage_is_running(tmp_path, monkeypatch):
+    """A stage can publish counts mid-run: run.json shows them while state is still running.
+
+    NEXT 514 (nit 3): the stage's counts also carry the scanner load; pin the load reader to a
+    fixed snapshot so the assertion never reads the real machine (a platform without
+    getloadavg/cpu_count) and checks exactly what was recorded."""
+    monkeypatch.setattr("scanengine.loadavg.snapshot",
+                        lambda: {"load_1m": 1.5, "load_5m": 0.75, "load_15m": 0.5, "load_cores": 8})
     run = setup(tmp_path)
     seen = {}
 
@@ -234,7 +240,12 @@ def test_pipeline_writes_counts_while_a_stage_is_running(tmp_path):
 
     state = run_pipeline(new_state(["discover", "ports", "web"]), make_ctx(run), {},
                          registry={"discover": ok, "ports": ok, "web": web_stage})
-    assert seen == {"total_requests": 106880, "eta_s": 2137.6}
+    # NEXT 514: the pipeline also records the scanner's own load at stage start; it is a count
+    # like any other, so compare the mid-stage counts this test is about, not the whole map
+    assert {k: v for k, v in seen.items() if not k.startswith("load_")} == {
+        "total_requests": 106880, "eta_s": 2137.6}
+    assert {k: v for k, v in seen.items() if k.startswith("load_")} == {
+        "load_1m": 1.5, "load_5m": 0.75, "load_15m": 0.5, "load_cores": 8}
     assert state.stages["web"].state == "done"
     assert state.stages["web"].counts["total_requests"] == 106880
 
