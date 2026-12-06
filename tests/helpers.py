@@ -71,9 +71,9 @@ def join_all(threads, wait_s: float) -> None:
     assert not [t for t in threads if t.is_alive()], "a thread never finished"
 
 
-def make_scope(allow, deny=(), fragile=()) -> Scope:
+def make_scope(allow, deny=(), fragile=(), limit=None) -> Scope:
     nets = lambda xs: tuple(ipaddress.IPv4Network(x) for x in xs)  # noqa: E731
-    return Scope(nets(allow), nets(deny), nets(fragile))
+    return Scope(nets(allow), nets(deny), nets(fragile), None if limit is None else nets(limit))
 
 
 def as_name_map(names) -> NameMap:
