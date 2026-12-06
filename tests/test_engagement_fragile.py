@@ -611,11 +611,15 @@ def test_an_engagement_with_a_cap_and_a_lookalike_is_still_refused(eng_site):
         _eng(eng_site, fragile_mode=ALONE, **{"fragile-mode": SLOW})
 
 
-def test_a_key_nested_under_another_does_not_cap_and_says_nothing(eng_site):
-    # the residue the review named (p1 E7), stated rather than fixed: only top-level lookalikes are refused; a key
-    # nested under another top-level key is inert (no error, no cap) and the site's mode still runs
-    e = _eng(eng_site, **{"notes": {"fragile_mode": ALONE}})
-    assert e.fragile_mode is None
+@pytest.mark.parametrize("container", ["notes", "window", "approver"],
+                         ids=["notes-mapping", "window-indent-slip", "approver-indent-slip"])
+def test_a_fragile_key_below_the_top_level_is_refused(eng_site, container):
+    # review 81d104ec finding 2: a `fragile*` key at any depth below the top level must be refused, not silently
+    # inert. The realistic shape is an indentation slip under window/approver (which accept extra keys), p1 E5/E6.
+    doc = base_doc(eng_site)
+    doc[container] = dict(doc.get(container, {})) | {"fragile_mode": ALONE}
+    with pytest.raises(EngagementError, match="fragile"):
+        _engagement("x.yml", doc["id"], eng_site.name, doc)
 
 
 @pytest.mark.parametrize("key, value", [("fragile_mode", LIGHT), ("fragile_deep", "none"),
@@ -638,6 +642,50 @@ def test_a_written_engagement_with_a_quoted_fragile_key_is_refused(eng_site):
         engagement.load_engagement(eng_site, doc["id"])
 
 
+# finding 1 (r1 finding 2, not closed): the cap's one line plus its block, loaded alone, must equal the loaded
+# value, and an absent key must be named by no line. These are the p1 twins: a second spelling YAML reads over
+# the plain line, and decoys inside a multi-line scalar.
+ENG_TWINS = {
+    "quoted-twin": ('fragile_mode: leave-alone\n"fragile_mode": slow-deep\n', {"fragile_mode": SLOW}),
+    "single-quoted-twin": ("fragile_mode: leave-alone\n'fragile_mode': slow-deep\n", {"fragile_mode": SLOW}),
+    "explicit-key-twin": ("fragile_mode: leave-alone\n? fragile_mode\n: slow-deep\n", {"fragile_mode": SLOW}),
+    "tagged-key-twin": ("fragile_mode: leave-alone\n!!str fragile_mode: slow-deep\n", {"fragile_mode": SLOW}),
+    "decoy-plus-quoted-twin": ('notes_x: "a\nfragile_mode: leave-alone\nb"\n"fragile_mode": slow-deep\n',
+                               {"notes_x": "a fragile_mode: leave-alone b", "fragile_mode": SLOW}),
+    "decoy-only-mode": ('notes_x: "a\nfragile_mode: leave-alone\nb"\n',
+                        {"notes_x": "a fragile_mode: leave-alone b"}),
+    "decoy-only-ot": ('notes_x: "a\nfragile_ot_light: false\nb"\n',
+                      {"notes_x": "a fragile_ot_light: false b"}),
+    "deep-twin": ('fragile_deep: [192.0.2.0/28]\n"fragile_deep": [192.0.2.0/25]\n',
+                  {"fragile_deep": ["192.0.2.0/25"]}),
+}
+
+
+@pytest.mark.parametrize("cid", list(ENG_TWINS))
+def test_a_written_engagement_twin_or_decoy_is_refused(eng_site, cid):
+    from test_engagement import EID, doc_checksum
+    tail, loaded = ENG_TWINS[cid]
+    doc = base_doc(eng_site)
+    cs = doc_checksum(dict(doc) | loaded, EID, eng_site.name)   # signed for what YAML loads, so only the line check refuses
+    d = eng_site.dir / "engagements"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{EID}.yml").write_text(yaml.safe_dump(doc, sort_keys=False) + tail + f"checksum: {cs}\n", encoding="utf-8")
+    with pytest.raises(EngagementError, match="one plain top-level line"):
+        engagement.load_engagement(eng_site, EID)
+
+
+# finding 4 (nit): site.yml's fragile_deep list is compared with what its line and block load alone, so a quoted
+# second line cannot narrow or widen what the site approves
+@pytest.mark.parametrize("text", [
+    'fragile_deep: [192.0.2.0/28]\n"fragile_deep": [192.0.2.0/25]\n',
+    'notes_x: "a\nfragile_deep: [192.0.2.0/28]\nb"\n"fragile_deep": [192.0.2.0/25]\n',
+], ids=["quoted-twin", "decoy-plus-quoted-twin"])
+def test_a_site_fragile_deep_twin_is_refused(tmp_path, text):
+    fs = _site(tmp_path, text).fragile
+    assert fs.error and "fragile_deep" in fs.error, fs
+    assert _cautious(fs), fs
+
+
 # finding 3: dropping the line-word == loaded-value check survives every other test (p5); these two decoys kill it
 def test_a_decoy_plain_line_never_supplies_a_mode(tmp_path):
     fs = _site(tmp_path, 'notes_x: "a\nfragile_mode: leave-alone\nb"\n"fragile_mode": slow-deep\n').fragile
@@ -651,8 +699,84 @@ def test_a_decoy_plain_line_never_turns_ot_light_on(tmp_path):
     assert _cautious(fs), fs
 
 
-# finding 5: the rule "the tier sources are built at the one CLI build, never from a stage" as an AST pin over the
-# product code; a stage that built its own (T8 builds one in parallel) turns this red
+# finding 5 (nit): the pin must also see an aliased import, replace() on a `.tier_sources`, annotated/augmented or
+# tuple assignments and setattr(x, "tier_sources", ...), not only a direct call and a plain Assign
+def _ts_target(node) -> bool:
+    """A `.tier_sources` attribute target, or a tuple/list/starred assignment holding one."""
+    if isinstance(node, ast.Attribute):
+        return node.attr == "tier_sources"
+    if isinstance(node, (ast.Tuple, ast.List)):
+        return any(_ts_target(e) for e in node.elts)
+    if isinstance(node, ast.Starred):
+        return _ts_target(node.value)
+    return False
+
+
+def _ts_where(rel: str, parents: dict, node) -> tuple:
+    fn = parents.get(node)
+    while fn is not None and not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        fn = parents.get(fn)
+    cls = parents.get(fn)
+    return (rel, getattr(fn, "name", None), getattr(cls, "name", None))
+
+
+def _tier_sources_hits(tree: ast.AST, rel: str) -> tuple[list[str], list[tuple]]:
+    """Every place a module builds a TierSources or overwrites a Guard.tier_sources: a direct or aliased call,
+    replace() on a `.tier_sources`, a plain/annotated/augmented or tuple assignment, and
+    setattr(x, "tier_sources", ...)."""
+    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    aliases = {"TierSources"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "scanengine.guard":
+            aliases |= {a.asname for a in node.names if a.name == "TierSources" and a.asname}
+    calls: list[str] = []
+    assigns: list[tuple] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+            if name in aliases or (name == "replace" and any(
+                    isinstance(a, ast.Attribute) and a.attr == "tier_sources" for a in node.args)):
+                calls.append(rel)
+            elif (name == "setattr" and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
+                  and node.args[1].value == "tier_sources"):
+                assigns.append(_ts_where(rel, parents, node))
+        targets: list = []
+        if isinstance(node, ast.Assign):
+            targets = list(node.targets)
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            targets = [node.target]
+        if any(_ts_target(t) for t in targets):
+            assigns.append(_ts_where(rel, parents, node))
+    return calls, assigns
+
+
+_TS_SNIPPETS = {
+    "direct-call": "from scanengine.guard import TierSources\ndef f():\n    return TierSources()\n",
+    "alias-import": "from scanengine.guard import TierSources as TS\ndef f():\n    return TS()\n",
+    "attribute-call": "def f(g):\n    return g.TierSources()\n",
+    "replace-attr": "import dataclasses\ndef f(ctx):\n    return dataclasses.replace(ctx.guard.tier_sources, mode='x')\n",
+    "attribute-assign": "def f(ctx, ts):\n    ctx.guard.tier_sources = ts\n",
+    "annotated-assign": "def f(ctx, ts):\n    ctx.guard.tier_sources: object = ts\n",
+    "augmented-assign": "def f(ctx, ts):\n    ctx.guard.tier_sources |= ts\n",
+    "tuple-assign": "def f(ctx, ts):\n    ctx.guard.tier_sources, y = ts, 1\n",
+    "setattr-literal": "def f(ctx, ts):\n    setattr(ctx.guard, 'tier_sources', ts)\n",
+}
+
+
+@pytest.mark.parametrize("snip", list(_TS_SNIPPETS), ids=list(_TS_SNIPPETS))
+def test_the_tier_sources_pin_sees_every_build_or_overwrite_shape(snip):
+    calls, assigns = _tier_sources_hits(ast.parse(_TS_SNIPPETS[snip]), "synthetic.py")
+    assert calls or assigns
+
+
+def test_the_tier_sources_pin_ignores_unrelated_code():
+    calls, assigns = _tier_sources_hits(
+        ast.parse("from scanengine.guard import Guard\ndef f(s, g):\n"
+                  "    g.tier_plan = 1\n    return s.replace('a', 'b')\n"), "synthetic.py")
+    assert calls == [] and assigns == []
+
+
 def test_tier_sources_are_built_only_at_the_one_cli_build_and_assigned_only_in_guard_init():
     root = Path(__file__).resolve().parents[1]
     calls: list[str] = []
@@ -660,20 +784,38 @@ def test_tier_sources_are_built_only_at_the_one_cli_build_and_assigned_only_in_g
     for base in ("scanengine", "app"):
         for py in sorted((root / base).rglob("*.py")):
             rel = py.relative_to(root).as_posix()
-            tree = ast.parse(py.read_text(encoding="utf-8"))
-            parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Call):
-                    func = node.func
-                    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
-                    if name == "TierSources":
-                        calls.append(rel)
-                if isinstance(node, ast.Assign) and any(
-                        isinstance(t, ast.Attribute) and t.attr == "tier_sources" for t in node.targets):
-                    fn = parents.get(node)
-                    while fn is not None and not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        fn = parents.get(fn)
-                    cls = parents.get(fn)
-                    assigns.append((rel, getattr(fn, "name", None), getattr(cls, "name", None)))
+            found_calls, found_assigns = _tier_sources_hits(ast.parse(py.read_text(encoding="utf-8")), rel)
+            calls += found_calls
+            assigns += found_assigns
     assert calls == ["scanengine/cli.py"]
     assert assigns == [("scanengine/guard.py", "__init__", "Guard")]
+
+
+# finding 3 (record): every error object takes FRAGILE_MODE_FAILED, kept apart from the absent-key default; T11
+# can change the default without changing what an unreadable key falls back to
+def test_the_failure_mode_is_a_separate_constant_from_the_default():
+    assert sitemod.FRAGILE_MODE_FAILED == ALONE
+    assert sitemod.FRAGILE_MODE_DEFAULT == ALONE          # unchanged until T11 (needs Swayam, T9-Q1-4D)
+
+
+def test_a_site_error_takes_the_failure_mode_not_the_default(tmp_path, monkeypatch):
+    monkeypatch.setattr(sitemod, "FRAGILE_MODE_FAILED", LIGHT)
+    fs = _site(tmp_path, "fragile_budget_minutes: 99\n").fragile             # a key that does not read
+    assert fs.error and fs.mode == LIGHT
+
+
+def test_a_resolver_error_takes_the_failure_mode(eng_site, monkeypatch):
+    monkeypatch.setattr(engagement, "FRAGILE_MODE_FAILED", LIGHT)
+    got = engagement.fragile_settings({"mode": SLOW}, None, None)            # not a FragileSettings: off()
+    assert got.error and got.mode == LIGHT
+
+
+# finding 6 (nit): an engagement error never echoes an unbounded value or key list
+def test_an_engagement_error_is_bounded_to_400_characters(eng_site):
+    with pytest.raises(EngagementError) as bad_mode:
+        _eng(eng_site, fragile_mode="x" * 5000)
+    assert len(str(bad_mode.value)) <= 400
+    many = base_doc(eng_site) | {f"fragile_k{i}": 1 for i in range(500)}
+    with pytest.raises(EngagementError) as bad_keys:
+        _engagement("x.yml", many["id"], eng_site.name, many)
+    assert len(str(bad_keys.value)) <= 400
