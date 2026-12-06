@@ -13,7 +13,7 @@ import { getJSON, postAnswer } from '/static/ui/net.js';
 const STOP_WAIT_MS = 150000;   // the stop's own wait: SIGINT, its grace, the post-scan report (≤ 120 s), the last checks
 const LIVE_POLL_MS = 2000, NOTE_POLL_MS = 10000;
 // the answers that keep their line; 'stopping' and 'not-yet' hand the block back to the poll
-const HOLD = ['stopped', 'done', 'stale', 'failed'];
+const HOLD = ['stopped', 'done', 'stale', 'cleaned', 'nothing', 'failed'];
 
 const LINES = `
   <button class="btn small ui-stop-btn" type="button" data-stop-line="button" data-stop-open hidden>Stop scan</button>
@@ -23,6 +23,8 @@ const LINES = `
   <span class="ui-stop-line" data-stop-line="stopped" hidden>Scan stopped</span>
   <span class="ui-stop-line" data-stop-line="done" hidden>Scan finished before the stop took effect</span>
   <span class="ui-stop-line" data-stop-line="stale" hidden>This scan is no longer running</span>
+  <span class="ui-stop-line" data-stop-line="cleaned" hidden>This scan is no longer running. The tool processes it left behind were stopped.</span>
+  <span class="ui-stop-line" data-stop-line="nothing" hidden>This scan is no longer running. Nothing it left behind was still running.</span>
   <span class="ui-stop-line bad" data-stop-line="failed" hidden>The scan did not confirm it stopped</span>
   <button class="ui-stop-line ui-stop-other" type="button" data-stop-other aria-expanded="false" hidden>Started by another console</button>
   <div class="ui-stop-pop loud" data-stop-confirm role="dialog" aria-label="Stop this scan" hidden>
@@ -33,10 +35,10 @@ const LINES = `
     <p><b>The scan did not confirm it stopped.</b> <span data-stop-lead>Stop it by hand: </span><span data-stop-note-text></span></p>
   </div>
   <div class="ui-stop-pop bad" data-stop-byhand role="status" hidden>
-    <p><b>The scan did not confirm it stopped.</b> Stop it by hand: <code>kill -INT</code> the pid in <code data-stop-pidfile></code>.</p>
+    <p><b>The scan did not confirm it stopped.</b> Stop it by hand: only if <code>ps -o args= -p</code> on the pid in <code data-stop-pidfile></code> shows <code>scanengine</code>, <code>kill -INT</code> that pid.</p>
   </div>
   <div class="ui-stop-pop" data-stop-manual role="status" hidden>
-    <p>This scan was started by another console. To stop it: use the console that started it, or <code>kill -INT</code> the pid in <code data-stop-pidfile></code>.</p>
+    <p>This scan was started by another console. To stop it: use the console that started it, or check the run's folder under <code>runs/</code> and restart this console.</p>
   </div>`;
 
 /** Mount the Stop into the top bar, before `before`; `live()` says whether the shown run is live. */
@@ -72,6 +74,9 @@ export function mount(before, { site, runId, token, live }) {
   const fromOwn = (st) => {
     last = st;
     const own = st && st.here === true && st.site === site && st.run_id === runId ? st : null;
+    // NEXT 468: a dead engine's run whose recorded tool groups refused a start (the state route's stop_ready). Its
+    // Stop clears them (the same POST, no new path), so the button is offered for that run too.
+    const ready = Boolean(st && st.stop_ready && st.stop_ready.site === site && st.stop_ready.run_id === runId);
     const text = st && typeof st.stop_note === 'string' && st.stop_note ? st.stop_note : '';
     // item 31 b (R3: "stop it by hand" twice): every note the server sends says the by-hand step itself ("…: stop it by hand",
     // "check by hand…", manager.py). Such a note drops the lead and opens the sentence, first letter up (display only); a note
@@ -97,7 +102,8 @@ export function mount(before, { site, runId, token, live }) {
     // never sits beside a finished run. Never on a blip (one stoppable false while the run is live): the box is not yanked away
     // while the user moves to Yes. A read that failed (st null) proves nothing. Nothing is sent. Focus moves only if it was in the
     // confirm: to the page, as K3 does when "Stop scan" is gone.
-    const runOver = !live() || Boolean(st && (st.here !== true || st.site !== site || st.run_id !== runId));
+    // NEXT 468: a ready dead run is over by definition, and its Stop is the point: the confirm stays open for it.
+    const runOver = !ready && (!live() || Boolean(st && (st.here !== true || st.site !== site || st.run_id !== runId)));
     if (confirming && !pending && runOver) {
       const inside = confirm.contains(document.activeElement);
       confirming = false; confirm.hidden = true;
@@ -105,6 +111,7 @@ export function mount(before, { site, runId, token, live }) {
     }
     if (answered || confirming) return;
     if (pending) { show(own && own.stop_phase === 'finishing_report' ? 'finishing' : 'stopping'); return; }
+    if (!own && ready) { show('button'); return; }
     if (!own) { show(slotFailed ? 'failed' : slotStopping ? 'stopping' : null); return; }
     if (own.stop_failed === true) { show('failed'); return; }
     if (own.stopping === true) { show(own.stop_phase === 'finishing_report' ? 'finishing' : 'stopping'); return; }
@@ -118,6 +125,8 @@ export function mount(before, { site, runId, token, live }) {
     const j = r && typeof r === 'object' ? r.json : null;
     if (r && r.status === 202 && j && j.status === 'stopped') return 'stopped';
     if (r && r.status === 202 && j && j.status === 'done') return 'done';
+    if (r && r.status === 202 && j && j.status === 'cleaned') return 'cleaned';
+    if (r && r.status === 202 && j && j.status === 'nothing') return 'nothing';
     if (r && r.status === 409 && j && j.error === 'stopping') return 'stopping';
     if (r && r.status === 409 && j && j.error === 'not_started') return 'not-yet';
     if (r && r.status === 409 && j && j.error === 'stale') return 'stale';
@@ -132,7 +141,8 @@ export function mount(before, { site, runId, token, live }) {
     show('stopping');
     let r = false;
     try {
-      r = await postAnswer('/ui/scan', new URLSearchParams({ action: 'stop', run: runId, token: token || '' }), STOP_WAIT_MS);
+      // r1 n6: this bar's site goes too; the dead run's cleanup acts only when its offer names exactly that (site, run)
+      r = await postAnswer('/ui/scan', new URLSearchParams({ action: 'stop', run: runId, site, token: token || '' }), STOP_WAIT_MS);
     } finally {
       pending = false;
       const key = answerKey(r);
@@ -155,7 +165,8 @@ export function mount(before, { site, runId, token, live }) {
     // poll on a finished run with "Stop scan" showing): read once more, now
     if (again && !inflight) { again = false; poll(); return; }
     const out = Boolean(last && (last.stopping === true || last.stop_failed === true));
-    const ms = live() || pending || out ? LIVE_POLL_MS : !note.hidden ? NOTE_POLL_MS : 0;
+    const ready = Boolean(last && last.stop_ready && last.stop_ready.site === site && last.stop_ready.run_id === runId);
+    const ms = live() || pending || out || ready ? LIVE_POLL_MS : !note.hidden ? NOTE_POLL_MS : 0;   // NEXT 468: while the Stop is offered
     if (ms) { clearTimeout(timer); timer = setTimeout(poll, ms); }
   }
 

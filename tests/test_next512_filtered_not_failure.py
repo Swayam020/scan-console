@@ -411,6 +411,8 @@ def test_filtered_json_keeps_only_the_fields_its_readers_use(tmp_path):
     assert [p["port"] for p in dev["filtered_ports"]] == [80]
 
 
+# The History compare page and its caveat tests went with that page (NEXT 458a).
+
 # --- changes.js in node: no false zero, no crash ---------------------------------------------------
 
 STUB = "export const stopSlot = () => Promise.resolve(null);\n"
