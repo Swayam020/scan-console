@@ -217,6 +217,13 @@ STAGE_LOGS = {"discover": ("discover.log", "arp.txt"), "ports": ("naabu.log", "p
               "versions": ("versions.log", "versions/*.log"), "smb": ("smb.log",),
               "web": ("httpx.log", "web-pass-a.log", "web-pass-b.log"), "tls": ("tls/*.log",), "ssh": ("ssh/*.log",)}
 TOOL_KILL_PASSES = 5        # re-reads of tool-pgids in a forced kill: a tool may still be starting
+LISTENER_TOOLS = frozenset({"tcpdump-listen", "tcpdump-listen-timer"})   # NEXT 495 §6.6: timeout leads the group; the
+#                             capture binary is its member. Kept here by name (the guard's LISTEN_TOOL/LISTEN_TIMER_TOOL);
+#                             a test pins the two together, so a rename cannot leave a live capture unchecked.
+LEADER_ONLY_TOOLS = frozenset({"tcpdump-listen-timer"})   # NEXT 495 r2 F4: timeout is the timer row's path, and testssl
+#                             runs `timeout` for its openssl calls: that row proves a group only as its leader, never as a
+#                             member, so "every other tool left exactly as today" (§6.6) stays true. The capture binary's
+#                             own row still proves an orphaned tcpdump.
 # NEXT 246b: the busy rule's look-again at a live pid whose cmdline reads empty (NEXT 324's execve window: a
 # second console can read this console's just-written `.quickstart/<id>.pid` while the child is still inside
 # execve, before the kernel lays out argv). 4 reads, at most 3 x 10 ms = ~30 ms of wait, then the pid counts
@@ -598,7 +605,9 @@ def _groups_with_run_tools(pgids: set[int], exes: set[str],
     (`_started_after_run`, fail closed) puts its group in may-be: such a group reads live (a stop never
     says stopped while it can still scan) but is never signalled, because it cannot be proved this
     run's tool. A member failing pgrp, session or starttime proves nothing. pgid 1 is skipped (init's
-    group; no tool is pid 1). Never raises; a host without procfs proves nothing."""
+    group; no tool is pid 1). `exes` is the member set (`_tool_exes(tools, members=True)`): a
+    LEADER_ONLY_TOOLS row (the listener's timer) never proves a group by a member (r2 F4). Never
+    raises; a host without procfs proves nothing."""
     proved: set[int] = set()
     maybe: set[int] = set()
     led: set[int] = set()                      # groups whose own leader row read live in this pass
@@ -686,11 +695,15 @@ def _tool_pgid_junk(run_dir: Path) -> list[str]:
     return list(dict.fromkeys(line for line in _tool_pgid_lines(run_dir) if _pgid(line) is None))
 
 
-def _tool_exes(tools: dict | None) -> set[str]:
+def _tool_exes(tools: dict | None, *, members: bool = False) -> set[str]:
     """Every binary path the run recorded in run.json, resolved the way /proc resolves an exe. A
-    `tools` that is not a mapping (a hand-edited or torn run.json: null, a list) records none."""
+    `tools` that is not a mapping (a hand-edited or torn run.json: null, a list) records none.
+    `members=True` is the set a member may prove a group by: LEADER_ONLY_TOOLS rows are dropped
+    (r2 F4: the timer row's `timeout` is also testssl's openssl timeout, so only a leader proves by it)."""
     exes = set()
-    for entry in (tools if isinstance(tools, dict) else {}).values():   # an old run.json may say null
+    for name, entry in (tools if isinstance(tools, dict) else {}).items():   # an old run.json may say null
+        if members and name in LEADER_ONLY_TOOLS:
+            continue
         path = entry.get("path") if isinstance(entry, dict) else None
         if isinstance(path, str) and path:
             try:
@@ -766,7 +779,7 @@ def _live_tool_groups(run_dir: Path, tools: dict | None, pgids: list[int] | None
     live = {pgid for pgid in groups if _leads_as_run_tool(pgid, exes)}
     rest = [pgid for pgid in groups if pgid not in live and _group_maybe_alive(pgid)]
     if rest:
-        proved, maybe = _groups_with_run_tools(set(rest), exes, started)
+        proved, maybe = _groups_with_run_tools(set(rest), _tool_exes(tools, members=True), started)
         live |= proved | maybe
     return [pgid for pgid in groups if pgid in live]
 
@@ -810,7 +823,7 @@ def kill_tool_groups(run_dir: Path, tools: dict | None,
     if rest:                                   # one /proc pass for every remaining group
         scan = [pgid for pgid in rest if _group_maybe_alive(pgid)]
         if scan:
-            proved, maybe = _groups_with_run_tools(set(scan), exes, started)
+            proved, maybe = _groups_with_run_tools(set(scan), _tool_exes(tools, members=True), started)
     for pgid in rest:
         if pgid in proved:                     # a member is the run's tool: the group kill reaches it
             _kill_group(pgid)
@@ -1370,7 +1383,16 @@ class ScanManager:
             if run_dir is None:
                 return
             state = self._load_quiet(run_dir)
-            if state is None or state.state != "running" or not self._tools_gone(run_dir):
+            if state is None or state.state != "running":
+                return
+            # NEXT 495 (§6.6): first kill the listener's own group, from those two rows only. Restricted this way the
+            # proof can match only a timeout- or tcpdump-led group, so every other tool is left exactly as today (MF1:
+            # the member alone may not prove a group). The NEXT 383 raw sweep then runs as on a listen-off run.
+            tools = state.tools if isinstance(state.tools, dict) else {}
+            listener = {name: row for name, row in tools.items() if name in LISTENER_TOOLS}
+            if listener:
+                kill_tool_groups(run_dir, listener, started=state.started)
+            if not self._tools_gone(run_dir):
                 return
             record_run_raw(self.runs_root, run_dir, self._state_write)
         except Exception:  # noqa: BLE001  # broad: a watcher must not die; the died-alone sweep is best effort and only logged
