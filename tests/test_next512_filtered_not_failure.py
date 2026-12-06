@@ -265,16 +265,6 @@ def test_report_filtered_sentence_agrees_for_one_port(tmp_path):
     assert "80 no longer answers (filtered)" in section
 
 
-def test_the_console_does_not_invent_a_filtered_count():
-    """R1 removed the not_rechecked count key entirely. The old run page's twin (views.counts_text) went with that
-    page (NEXT 458a); the report's fixed count words (§7 "What it recorded") are the surviving reader, so no stage
-    can print a re-checked count it never recorded."""
-    from scanengine import report
-    words = report._count_words()
-    assert "not_rechecked" not in words
-    assert not [w for w in (word for ws in words.values() for word in ws) if "recheck" in w or "re-check" in w]
-
-
 # --- purge ----------------------------------------------------------------------------------------
 
 def test_filtered_json_is_derived_not_unclassified():

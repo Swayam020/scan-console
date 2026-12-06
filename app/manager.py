@@ -837,18 +837,6 @@ def kill_tool_groups(run_dir: Path, tools: dict | None,
     return killed
 
 
-def _decode_tail(chunk: bytes) -> str:
-    """Decode a tail cut at a byte boundary: one partial character at either end is dropped."""
-    for lead in range(4):                                  # a continuation byte without its lead
-        part = chunk[lead:] if lead else chunk
-        for drop in range(4):                              # a lead byte whose bytes got cut off
-            try:
-                return (part[:len(part) - drop] if drop else part).decode("utf-8")
-            except UnicodeDecodeError:
-                continue
-    return ""
-
-
 def _parse_stamp(stamp: str | None) -> datetime | None:
     """A run.json stamp as a datetime, or None: not a non-empty string, one that will not parse, or
     one at the edge of time whose local conversion cannot be done (a naive year 1 or 9999). A naive

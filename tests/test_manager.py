@@ -133,17 +133,6 @@ def wait_for_refusal(h, what: str) -> None:
     assert wait_until(lambda: bool(h.manager.last_error), ENGINE_TIMEOUT), what
 
 
-def row_fields(row: dict) -> dict:
-    """A history() row's run fields, whether the row flattens run.json or nests it under "run"."""
-    nested = row.get("run")
-    return {**(nested if isinstance(nested, dict) else {}), **row}
-
-
-def row_id(row: dict):
-    fields = row_fields(row)
-    return fields.get("id") or fields.get("run_id")
-
-
 def plant_run(runs_root: Path, run_id: str, *, site: str = SITE, state: str = "done",
               stages: dict[str, StageState] | None = None, pid: int | None = None,
               started: str = STARTED, tools: dict | None = None) -> Path:
