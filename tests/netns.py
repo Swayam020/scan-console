@@ -11,14 +11,29 @@ runs once per process. Every other answer is None: the plant then runs as before
 scan-procs.py counts it (a refusal, the safe direction). Fail closed: an unshare that fails in the child raises there, so
 Popen raises and the command never runs. The new namespace holds only lo (down); the fake engine needs no network.
 Tests: tests/test_next554_netns.py (this module), tests/test_manager_quickstart.py (the plant; on root it fails, never
-skips, when the namespace did not take)."""
+skips, when the namespace did not take).
+
+NEXT 495a (§11.5 test 5): the passive listener's real-capture test needs a link of its own. run_in_veth() forks a child
+that unshares CLONE_NEWNET and builds a veth pair inside it (both ends only there), runs the caller's function in that
+namespace, and returns its result. The pair is ve0 (the listener end: no address, every frame injected for the capture
+arrives here) and ve1 (the peer: frames are sent from it). IPv6 is off on both ends through the namespace's sysctl, so
+the kernel makes no IPv6 noise; the listener end is never given an address, so it cannot send. No frame touches a real
+interface. Nothing here decides skip-vs-fail: callers ask veth_skip_reason() first (not root, no unshare, or a missing
+binary is a skip with that reason); once the namespace can be made, a failure to make it raises."""
 import functools
+import multiprocessing
 import os
+import shutil
 import subprocess
 import sys
 
 PROBE = [sys.executable, "-c", "pass"]               # what the probe child runs once it is in its own namespace
 PROBE_TIMEOUT = 30
+VETH_TIMEOUT = 180
+LISTENER_END = "ve0"                                 # the interface the listener's tcpdump captures on: no address
+PEER_END = "ve1"                                     # the other end: the test sends every frame from here
+LISTENER_MAC = "00:00:5e:00:53:a0"                   # RFC 7042 (the spec's fixture range)
+PEER_MAC = "00:00:5e:00:53:a1"
 
 
 def enter_own_netns() -> None:
@@ -42,3 +57,87 @@ def can_unshare() -> bool:
 def no_net_child():
     """A preexec_fn for Popen that runs the child in a net namespace of its own; None when that cannot be done here."""
     return enter_own_netns if can_unshare() else None
+
+
+# --- NEXT 495a: the veth pair inside a private namespace (§11.5 test 5) --------------------------------------
+
+def _ip(*args: str) -> None:
+    subprocess.run(["ip", *args], check=True, capture_output=True, text=True)
+
+
+def make_veth_pair() -> None:
+    """Create ve0/ve1 in THIS process's namespace, with the fixture MACs, IPv6 off on both ends, both up, and no
+    address on the listener end. Run only after unshare(CLONE_NEWNET): both ends then live here only."""
+    _ip("link", "add", LISTENER_END, "type", "veth", "peer", "name", PEER_END)
+    _ip("link", "set", "dev", LISTENER_END, "address", LISTENER_MAC)
+    _ip("link", "set", "dev", PEER_END, "address", PEER_MAC)
+    for name in (LISTENER_END, PEER_END):
+        with open(f"/proc/sys/net/ipv6/conf/{name}/disable_ipv6", "w") as sysctl:
+            sysctl.write("1")
+    _ip("link", "set", "dev", LISTENER_END, "up")
+    _ip("link", "set", "dev", PEER_END, "up")
+
+
+def veth_skip_reason() -> str | None:
+    """Why this host cannot run the veth test, or None. Only the spec's three skip causes: not root, no unshare, or a
+    missing binary. Root with the syscall present is never a skip: a failure to make the namespace is a test failure."""
+    if os.geteuid() != 0:
+        return "the veth test needs root (a private network namespace and a raw socket)"
+    if not hasattr(os, "unshare") or not hasattr(os, "CLONE_NEWNET"):
+        return "this Python has no os.unshare/os.CLONE_NEWNET"
+    if shutil.which("ip") is None:
+        return "the veth test needs iproute2's `ip` to make the pair"
+    from scanengine.guard import LISTEN_BIN, LISTEN_TIMEOUT_BIN
+    missing = [path for path in (LISTEN_BIN, LISTEN_TIMEOUT_BIN) if not os.access(path, os.X_OK)]
+    if missing:
+        return f"the listener's binaries are not here: {', '.join(missing)}"
+    return None
+
+
+def run_in_veth(fn, *, timeout: float = VETH_TIMEOUT):
+    """Run fn() in a forked child that unshares CLONE_NEWNET and builds the ve0/ve1 pair there; return fn's result.
+
+    The child is a fork (no exec), so fn may close over the test's own helpers. Its result crosses a pipe, so it must
+    be picklable. A namespace or pair that cannot be made raises AssertionError: on root with unshare the spec fails,
+    never skips. Callers ask veth_skip_reason() first."""
+    ctx = multiprocessing.get_context("fork")
+    read_end, write_end = ctx.Pipe(duplex=False)
+
+    def child() -> None:
+        try:
+            os.unshare(os.CLONE_NEWNS)       # a private mount namespace: the fresh sysfs below is this child's only
+            subprocess.run(["mount", "--make-rprivate", "/"], check=True, capture_output=True, text=True)
+            os.unshare(os.CLONE_NEWNET)
+            # this host's /sys is not filtered by the reader's net namespace, so the guard's /sys/class/net link
+            # check would see the host's NICs. A sysfs mounted after the unshare shows this namespace's links.
+            subprocess.run(["mount", "-t", "sysfs", "sysfs", "/sys"], check=True, capture_output=True, text=True)
+            make_veth_pair()
+            result = fn()
+            write_end.send(("ok", result))
+        except BaseException as exc:  # noqa: BLE001  # every failure is the test's, reported with its own words
+            try:
+                write_end.send(("error", f"{type(exc).__name__}: {exc}"))
+            except Exception:         # noqa: BLE001, S110  # the read end is gone; nothing left to report to
+                pass
+        finally:
+            write_end.close()
+
+    proc = ctx.Process(target=child)
+    proc.start()
+    write_end.close()
+    try:
+        if not read_end.poll(timeout):
+            raise AssertionError(f"the veth child did not finish in {timeout:.0f} s")
+        try:
+            status, payload = read_end.recv()
+        except EOFError:
+            raise AssertionError(f"the veth child died without a result (exit {proc.exitcode})") from None
+        if status != "ok":
+            raise AssertionError(f"the veth child failed: {payload}")
+        return payload
+    finally:
+        read_end.close()
+        proc.join(timeout)
+        if proc.is_alive():
+            proc.kill()
+            proc.join()

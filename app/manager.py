@@ -217,6 +217,9 @@ STAGE_LOGS = {"discover": ("discover.log", "arp.txt"), "ports": ("naabu.log", "p
               "versions": ("versions.log", "versions/*.log"), "smb": ("smb.log",),
               "web": ("httpx.log", "web-pass-a.log", "web-pass-b.log"), "tls": ("tls/*.log",), "ssh": ("ssh/*.log",)}
 TOOL_KILL_PASSES = 5        # re-reads of tool-pgids in a forced kill: a tool may still be starting
+LISTENER_TOOLS = frozenset({"tcpdump-listen", "tcpdump-listen-timer"})   # NEXT 495 §6.6: timeout leads the group; the
+#                             capture binary is its member. Kept here by name (the guard's LISTEN_TOOL/LISTEN_TIMER_TOOL);
+#                             a test pins the two together, so a rename cannot leave a live capture unchecked.
 # NEXT 246b: the busy rule's look-again at a live pid whose cmdline reads empty (NEXT 324's execve window: a
 # second console can read this console's just-written `.quickstart/<id>.pid` while the child is still inside
 # execve, before the kernel lays out argv). 4 reads, at most 3 x 10 ms = ~30 ms of wait, then the pid counts
@@ -1370,7 +1373,16 @@ class ScanManager:
             if run_dir is None:
                 return
             state = self._load_quiet(run_dir)
-            if state is None or state.state != "running" or not self._tools_gone(run_dir):
+            if state is None or state.state != "running":
+                return
+            # NEXT 495 (§6.6): first kill the listener's own group, from those two rows only. Restricted this way the
+            # proof can match only a timeout- or tcpdump-led group, so every other tool is left exactly as today (MF1:
+            # the member alone may not prove a group). The NEXT 383 raw sweep then runs as on a listen-off run.
+            tools = state.tools if isinstance(state.tools, dict) else {}
+            listener = {name: row for name, row in tools.items() if name in LISTENER_TOOLS}
+            if listener:
+                kill_tool_groups(run_dir, listener, started=state.started)
+            if not self._tools_gone(run_dir):
                 return
             record_run_raw(self.runs_root, run_dir, self._state_write)
         except Exception:  # noqa: BLE001  # broad: a watcher must not die; the died-alone sweep is best effort and only logged
