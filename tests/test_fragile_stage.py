@@ -668,7 +668,9 @@ def test_a_slot_wait_past_the_budget_starts_no_call(g, wire, monkeypatch):
         clock.t = 10 * 60                           # the phase budget ends during that wait
         return real(ip, port, paths)
     monkeypatch.setattr(g, "tiernuclei", call)
-    result = fragile.run(parallel_ctx(g, 2))
+    # two workers without the intensity key: this test pins the post-acquire budget check, not `_parallel`'s source
+    monkeypatch.setattr(fragile, "_parallel", lambda ctx: 2)
+    result = fragile.run(ctx_of(g))
     devices = result.counts[fragile.RECORD]["devices"]
     assert len(names(calls, "tiernuclei")) == 1
     assert result.state == "partial"
