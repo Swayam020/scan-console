@@ -457,11 +457,11 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
                       f"(choose {' or '.join(sorted(known))})")
     chosen_stages = list(stages)
     for s in [s for s in chosen_stages if s not in STAGE_ORDER]:
-        errors.append(f"unknown stage {s!r}; choose from {', '.join(STAGE_ORDER)}")
+        errors.append(f"unknown stage {s!r}; choose from {', '.join(_shown_stages())}")
     if not _tiers_on():                 # MF-2: no fragile stage in shadow mode, even from a stale form
         chosen_stages = [s for s in chosen_stages if s != "fragile"]
     if not chosen_stages:
-        errors.append("choose at least one stage: " + ", ".join(STAGE_ORDER))
+        errors.append("choose at least one stage: " + ", ".join(_shown_stages()))
     if profile in known:                         # an unknown profile is already its own line above
         # SAFE1: the stages the approved profile runs, never more — the engine's own check, so the
         # form refuses exactly what `scan run` would. The unknown names were refused just above.

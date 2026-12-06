@@ -99,6 +99,17 @@ def test_tiers_off_by_default_today():
     assert tiers.FRAGILE_TIERS_ON is False and tiers.EMBEDDED_LIVE is False
 
 
+def test_the_shadow_belt_behind_the_pop_answers_shadow_on_a_direct_call():
+    """n3: `_fragile_gate` itself reads the tiers as off and answers SHADOW, touching nothing (no cap, no budget, no
+    record), even when a caller reaches it with the row still planned. The pop is the first belt; this pins the second,
+    which the review's mutant P deleted without a test noticing."""
+    state = RunState(id="r", range="192.0.2.0/24", profile="standard", started="2026-12-04T00:00:00+05:30",
+                     scanner_ip="192.0.2.6", privileged=False, stages={"fragile": StageState()})
+    ctx = SimpleNamespace(guard=SimpleNamespace(tiers_on=False))
+    assert pipeline._fragile_gate(state, ctx, 1, 0.0) == fragile.SHADOW
+    assert state.fragile is None and state.fragile_tiers is None and state.stages["fragile"].state == "queued"
+
+
 def test_no_tier_sources_is_the_recorded_skip(tmp_path, monkeypatch):
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
     g = make_guard(tmp_path, tier=False)

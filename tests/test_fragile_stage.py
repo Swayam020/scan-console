@@ -508,6 +508,45 @@ def test_a_thread_that_cannot_start_halts_and_joins_the_started_workers(g, wire,
     assert [t for t in threading.enumerate() if t.name == "fragile" and t.is_alive()] == []
 
 
+def test_a_start_failure_halts_before_the_started_workers_ask_another_door(g, wire, monkeypatch):
+    """m2 (review r1 Minor m2): when a worker's start raises, the finally halts the workers that did start, so after the
+    failed start no door is asked again for the devices left. The join alone does not prove it: mutant C2, `ph.halt.set()`
+    removed, still joins, and the worker that started keeps calling doors for every device left."""
+    build(g)
+    real_thread = threading.Thread
+    made, gate, failed, blocked = [], threading.Event(), threading.Event(), threading.Event()
+    after = []
+    # hold the first worker inside its first light read; record any door call that begins after the failed start
+    for name in DOORS:
+        real = getattr(g, name)
+        def wrapped(*a, _real=real, _name=name, **k):
+            if failed.is_set():
+                after.append((_name, a))
+            if _name == "lightread" and not blocked.is_set():
+                blocked.set()
+                gate.wait(5)
+            return _real(*a, **k)
+        monkeypatch.setattr(g, name, wrapped)
+
+    class Flaky(real_thread):
+        def start(self):
+            made.append(self)
+            if len(made) == 2:                       # the second worker cannot start
+                blocked.wait(5)                      # the first worker is inside its first door call
+                failed.set()
+                raise RuntimeError("no thread")
+            return super().start()
+
+    releaser = real_thread(target=lambda: (failed.wait(5), gate.set()), daemon=True)
+    releaser.start()
+    monkeypatch.setattr(threading, "Thread", Flaky)
+    with pytest.raises(RuntimeError, match="no thread"):
+        fragile.run(parallel_ctx(g, 2))
+    releaser.join(5)
+    assert blocked.is_set() and failed.is_set()
+    assert after == []                               # halt set: no door began after the failed start
+
+
 def test_a_light_phase_error_stops_that_device_before_its_deep_steps(g, wire, monkeypatch):
     """MINOR-b: a device whose light phase hit an internal error is stopped (module doc); it gets no baseline, template
     call or final check, and the other devices still get theirs."""

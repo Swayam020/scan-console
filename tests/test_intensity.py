@@ -265,7 +265,7 @@ def test_today_preset_resolves_to_today():     # from the site or from the engag
 
 
 def test_today_values_are_ruling_r1():
-    assert TODAY == Intensity(50, 10, 4, 300, 50, 1, 300, 1, fragile_devices_parallel=8, preset="today")
+    assert TODAY == Intensity(50, 10, 4, 300, 50, 1, 300, 1, preset="today")
 
 
 def test_engagement_today_beats_site_scale():   # lower wins: an engagement can always slow a site down
@@ -314,7 +314,7 @@ def test_ceilings_clamp_with_note(key):
 def test_ceilings_are_the_design_table_and_cover_every_key():
     assert CEILINGS == {"web_rps": 1600, "web_device_rps": 150, "web_concurrency": 25,
                         "web_devices_parallel": 32, "port_rate": 2000, "port_device_rate": 300,
-                        "versions_parallel": 32, "tls_parallel": 16, "fragile_devices_parallel": 16}
+                        "versions_parallel": 32, "tls_parallel": 16}
     assert set(CEILINGS) == set(KEYS)
     for preset in (TODAY, SCALE):
         assert all(getattr(preset, k) <= CEILINGS[k] for k in KEYS)
@@ -475,16 +475,14 @@ def test_m2_a_lone_nmap_call_peaks_at_main_s_300():
     assert nmap_lone_rate(TODAY, 64) == 300 and nmap_max_rate(TODAY, 64) == 300     # today unchanged
 
 
-def test_fragile_devices_parallel_is_a_key_with_the_spec_default_and_ceiling():
-    """NEXT 343 T8 review r0 nit 1 (spec v6 §2.5): `fragile_devices_parallel` is a real intensity key (default 8,
-    ceiling 16), lower-only like every other key, so a site can quiet the fragile stage and never louder than the preset."""
-    assert "fragile_devices_parallel" in KEYS and CEILINGS["fragile_devices_parallel"] == 16
-    assert (TODAY.fragile_devices_parallel, SCALE.fragile_devices_parallel) == (8, 8)
-    assert resolve_intensity(parse_intensity(None, "site.yml", required=True))[0].fragile_devices_parallel == 8
-    quiet = parse_intensity({"preset": "scale", "fragile_devices_parallel": 3}, "site.yml", required=True)
-    got, notes = resolve_intensity(quiet)
-    assert got.fragile_devices_parallel == 3 and notes == []
-    loud = parse_intensity({"preset": "scale", "fragile_devices_parallel": 40}, "site.yml", required=True)
-    assert resolve_intensity(loud)[0].fragile_devices_parallel == 8      # min with the preset: never louder
-    capped, notes = clamp_to_ceiling(Intensity(fragile_devices_parallel=40, preset="scale"))
-    assert capped.fragile_devices_parallel == 16 and any("exceeds product ceiling 16" in n for n in notes)
+def test_fragile_devices_parallel_is_deferred_to_t11():
+    """NEXT 343 T8 review r1 MF-B option (2): `fragile_devices_parallel` is NOT an intensity key yet. It waits for T11,
+    when FRAGILE_TIERS_ON flips and the key first bounds something; adding it now made every acknowledged site ask again
+    for a key that bounds nothing while the tiers are off. The stage still reads the field from the run's intensity with
+    its own default and clamp (`fragile._parallel`), so T11 only re-adds the key."""
+    assert "fragile_devices_parallel" not in KEYS and "fragile_devices_parallel" not in CEILINGS
+    assert set(CEILINGS) == set(KEYS)                                   # every key, and no key without a ceiling
+    assert (TODAY.fragile_devices_parallel, SCALE.fragile_devices_parallel) == (None, None)
+    assert resolve_intensity(parse_intensity(None, "site.yml", required=True))[0].fragile_devices_parallel is None
+    with pytest.raises(ValueError, match="fragile_devices_parallel.*unknown key"):
+        parse_intensity({"preset": "scale", "fragile_devices_parallel": 3}, "site.yml", required=True)

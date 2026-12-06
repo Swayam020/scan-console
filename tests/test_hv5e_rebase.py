@@ -242,7 +242,10 @@ def test_run_schema_1_6_puts_the_signatures_beside_the_record():
     names = [f.name for f in dataclasses.fields(RunState)]
     i = names.index("free_run_hours")      # 1.7 (NEXT 343 T7a-1) appends fragile_tiers after them
     assert names[i:i + 3] == ["free_run_hours", "hypervisor", "hypervisor_signatures"], names[i:]
-    assert names[i + 3:] in ([], ["fragile_tiers"]), names[i:]
+    # NEXT 343 T8 review r1 MF-A: this branch appends `fragile` and `fragile_settings` after `fragile_tiers` (run schema
+    # 1.8); the empty and `fragile_tiers`-only tails stay allowed too, so the pin keeps every older shape it held
+    assert names[i + 3:] in ([], ["fragile_tiers"],
+                             ["fragile_tiers", "fragile", "fragile_settings"]), names[i:]
 
 
 def _hand_off(tmp_path, config_dir=CONFIG_RULES.parent, state=None):

@@ -442,9 +442,12 @@ def cmd_run(args) -> int:
     profiles = engagement.load_profiles(CONFIG / "profiles.yml")
     profile = profiles[args.profile]
     selected = args.stages.split(",") if args.stages else list(profile["stages"])
+    # NEXT 343 T8 review r1 n2: a name the run cannot choose is refused against the stages shown now, so the line never
+    # offers `fragile` while the tiers are off (choosing it would only be refused a few lines below)
+    shown = [s for s in STAGE_ORDER if s != "fragile" or tiers_on()]
     unknown = sorted(set(selected) - set(STAGE_ORDER))
     if unknown:
-        return _refused(f"unknown stage {unknown[0]!r}; choose from {', '.join(STAGE_ORDER)}")
+        return _refused(f"unknown stage {unknown[0]!r}; choose from {', '.join(shown)}")
     # NEXT 343 T8 review r0 MF-2 (spec v6 §5.4, I5): while the fragile tiers are off there is no `fragile` stage at all, so
     # a profile that names it plans no StageState for it (no run.json row, so the report and the console page stay the ones a
     # run without the stage has). A run that asks for it by hand is refused, never silently narrowed; the pipeline drops a

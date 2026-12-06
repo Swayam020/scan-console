@@ -425,6 +425,20 @@ def test_raised_intensity_needs_ack(env):
     assert check_ack(load_acknowledgement(site), reload(site), n) == []
 
 
+def test_an_entry_written_as_main_writes_it_still_passes_check_ack(env):
+    """NEXT 343 T8 review r1 MF-B option (2): `fragile_devices_parallel` is deferred to T11, so an acknowledgement entry
+    as main writes it (no such key) still matches the resolved intensity and passes `check_ack`: a free run on an
+    acknowledged site is not asked again for a key that bounds nothing while the tiers are off."""
+    sites, _ = env
+    site = make_site(sites)
+    n = net(**A)
+    a = ack(site, n)
+    (entry,) = a.networks
+    assert "fragile_devices_parallel" not in entry.intensity   # the key is not written, so main's entry is unchanged
+    assert set(entry.intensity) == set(KEYS)
+    assert check_ack(a, site, n) == []
+
+
 def test_intensity_key_missing_from_entry_is_a_problem(env):
     """An entry written before a key existed bounds nothing for it: ask again, never assume."""
     sites, _ = env

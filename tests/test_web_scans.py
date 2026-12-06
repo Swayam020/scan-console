@@ -479,6 +479,18 @@ def test_a_stale_post_naming_fragile_while_tiers_are_off_launches_no_fragile_sta
     assert flag(launcher.argvs[0], "--stages") == "ports"
 
 
+def test_the_stage_refusal_lines_offer_only_the_stages_shown_while_tiers_are_off(tmp_path, monkeypatch):
+    """NEXT 343 T8 review r1 n2: the refusal lines that list the stages a run may choose do not offer `fragile` while
+    the tiers are off: choosing it there would only be dropped (a stale post) or refused (a hand-written --stages)."""
+    app, _, client = build(tmp_path, monkeypatch)
+    shown_now = ", ".join(web_scans._shown_stages())
+    assert "fragile" not in shown_now
+    unknown = unescape(post(client, app, stages=["bogus"]).text)
+    assert f"unknown stage 'bogus'; choose from {shown_now}" in unknown
+    empty = unescape(post(client, app, stages=None).text)
+    assert f"choose at least one stage: {shown_now}" in empty
+
+
 def test_get_with_a_profile_the_engagement_does_not_approve_opens_on_its_first(tmp_path, monkeypatch):
     """A hand-typed `?profile=full` that the engagement does not approve is not offered: the form
     opens on the engagement's first profile, as it does with no profile at all."""

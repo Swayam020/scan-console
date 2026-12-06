@@ -1822,8 +1822,8 @@ class Guard:
     def tier_entries(self) -> tuple:
         """The tier nuclei door's own run list (made once per guard; the door checks every path again), or Refused: tiers
         off, the run stopped or its window ended (both before any probe), the auto-fragile hand-off held, the plan
-        withdrawn or no plan at all (review r0 MINOR-d: the same gate as the door, each refusal audited), or the list's
-        own error."""
+        withdrawn or no plan at all (review r0 MINOR-d: the same gate as the door; each refusal is audited under this
+        door's own tool name, TIERNUCLEI, with empty args), or the list's own error."""
         args: list[str] = []
         if tiers.FRAGILE_TIERS_ON is not True:
             self._tier_refuse(args, "fragile tiers are off (shadow mode): no tier list")
