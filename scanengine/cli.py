@@ -80,11 +80,18 @@
                       [--ranges A,B] [--hosts H1,H2] [--approved-on YYYY-MM-DD]
                       [--sector S] [--frameworks F1,F2]
                       [--network-limit [--limit-rps N] [--limit-pps N]]
+                      [--cred-hosts A,B --cred-methods smb-registry
+                       [--cred-timeout N] [--cred-max-hosts N]]
                       an approval covers ranges, hostnames, or both: at least one of the two;
                       it runs at standard speed (scale) unless the client's network has a
                       traffic limit or sensitive equipment (--network-limit: today, capped by
-                      the client's numbers if its IT team gave any)
-  scan engagement check --site S --id ID --profile P (--range CIDR | --host NAME)
+                      the client's numbers if its IT team gave any). The optional `credentialed:`
+                      clause names the hosts of these ranges the scanner may log into, and how
+                      (M6b-win): inside the approval's checksum, so an edit is a refusal; hosts
+                      without methods is a usage error
+  scan engagement check --site S --id ID --profile P (--range CIDR | --host NAME) [--stages a,b]
+                      [--stages is what makes a named `winreg` ask for that clause: a run from a
+                      profile's stage list never does, and the stage skips itself]
   scan doctor --site S [--detect] [--probe] [--json] [--confirm KIND [--operator NAME]]
              [--profile quick|standard|full]
                                       what this host cannot do and what this site's folder lacks,
@@ -232,6 +239,10 @@ PURGE_CLASSES = ("raw", "derived", "record")
 OLDER_THAN_RE = re.compile(r"^(?P<days>\d+)d$")
 COMPLIANCE_FLOOR_DAYS = 180
 UNCLASSIFIED_HEADING = "unclassified (kept: this plan knows no class for it)"
+# the engagement gate's credentialed half (M6b-win Task 2): the one stage that cannot run without an
+# approved `credentialed:` clause, and the method it logs in with. Only `--stages` can ask for it —
+# a stage coming from a profile's own list skips itself instead of refusing the run.
+CREDENTIALED_STAGE, CRED_METHOD = "winreg", "smb-registry"
 
 
 def runs_dir() -> Path:
@@ -509,8 +520,9 @@ def cmd_run(args) -> int:
         except SiteError:
             scope_hash = None
     else:
-        # the engagement gate (spec §8b): the approval, the window, the range, the profile and the
-        # scope hash. Every problem is printed; nothing below runs until there are none.
+        # the engagement gate (spec §8b): the approval, the window, the range, the profile, the scope
+        # hash, and the credentialed clause when `--stages` named the stage that needs one. Every
+        # problem is printed; nothing below runs until there are none.
         eng = engagement.load_engagement(site, args.engagement)
         approval_hash = engagement.engagement_checksum(eng)   # which approval, not just which id
         now = datetime.now().astimezone()
@@ -523,7 +535,8 @@ def cmd_run(args) -> int:
         except SiteError:
             scope_hash = None
         problems = engagement.check(eng, site, args.range, args.profile, now=now,
-                                    current_sha256=scope_hash)
+                                    current_sha256=scope_hash,
+                                    needs_credentialed=_needs_credentialed(args.stages))
         for name in names:
             # a name is gated the way a range is: this approval must carry it, and the site's own
             # scope.hosts must still allow it as that file reads now. The other problems repeat per
@@ -1394,6 +1407,16 @@ def _quickstart(args, out: dict | None) -> int:
     return _run_and_report(args, out, args.site)
 
 
+def _needs_credentialed(stages: str | None) -> str | None:
+    """The method a stage named on the command line needs: `winreg` only, and only when an operator
+    typed it (`--stages`). A stage coming from the profile's own list is never an ask — an approval
+    with no `credentialed:` clause still runs `standard`, and that stage skips itself (Linux review
+    F1), so an engagement written before this clause existed keeps running exactly as it did."""
+    if stages is None or CREDENTIALED_STAGE not in stages.split(","):
+        return None
+    return CRED_METHOD
+
+
 def _run_and_report(args, out: dict | None, site_name: str) -> int:
     """Step 4-5 of quickstart for `site_name`: `scan run` in free mode (its own gate judges the
     acknowledgement again), then the report's path."""
@@ -2116,13 +2139,20 @@ def build_parser() -> argparse.ArgumentParser:
     n.add_argument("--network-limit", action="store_true")   # traffic limit or sensitive equipment
     n.add_argument("--limit-rps")                       # with --network-limit: web requests/s
     n.add_argument("--limit-pps")                       # with --network-limit: port-scan packets/s
-    n.set_defaults(func=cmd_engagement_new)
+    # the optional `credentialed:` clause (M6b-win Task 2): hosts this approval lets the scanner log
+    # into, and how. Half a clause is a usage error (`_cred_clause`), a bad value is a refusal.
+    n.add_argument("--cred-hosts")                     # addresses or CIDRs, comma-separated
+    n.add_argument("--cred-methods")                   # smb-registry today
+    n.add_argument("--cred-timeout", type=int)         # per host, 10..300 s, default 60
+    n.add_argument("--cred-max-hosts", type=int)       # 1..200, default 20
+    n.set_defaults(func=cmd_engagement_new, parser=n)
     c = esub.add_parser("check")
     c.add_argument("--site", required=True)
     c.add_argument("--id", required=True)
     c.add_argument("--range")                     # the address to check; one of this, --host
     c.add_argument("--host")                      # ... or the hostname, checked instead of a range
     c.add_argument("--profile", choices=("quick", "standard", "full"), required=True)
+    c.add_argument("--stages")                         # only a named `winreg` asks for the clause
     c.set_defaults(func=cmd_engagement_check)
     # the host and the site folder, read before a run costs it twenty minutes (spec §8d steps 2 and
     # 2a). `--probe` is the only way this command asks another machine anything (constraint 1) and

@@ -28,6 +28,10 @@ FLAGS = {
 NUCLEI = tools.find("nuclei")
 UNSHARE = shutil.which("unshare")
 LIMIT = 60
+# NEXT 625: the one help call normally takes about 4 s and ran past a 60 s bound on this machine, which errored all 9
+# tests. It runs once per session (the fixture below) and has its own bound, with a clear skip.
+HELP_LIMIT = 300
+_HELP_CACHE: dict = {}
 
 
 class NoIsolation(Exception):
@@ -55,20 +59,29 @@ def read_help(nuclei, unshare, home, run=subprocess.run) -> list[str]:
         raise NoIsolation(f"unshare -n cannot start here: {type(err).__name__}") from None
     if probe.returncode != 0:
         raise NoIsolation(f"unshare -n cannot run here (rc {probe.returncode}): {(probe.stderr or '').strip()[:200]}")
-    out = run([unshare, "-n", nuclei, "-h", "-duc"], capture_output=True, text=True, timeout=LIMIT,
-              stdin=subprocess.DEVNULL, env=env)
+    try:
+        out = run([unshare, "-n", nuclei, "-h", "-duc"], capture_output=True, text=True, timeout=HELP_LIMIT,
+                  stdin=subprocess.DEVNULL, env=env)
+    except subprocess.TimeoutExpired:
+        raise NoIsolation(f"nuclei -h did not finish in {HELP_LIMIT} s; the help was not read") from None
     assert out.returncode == 0, (out.stderr or "")[-2000:]
     return [line.strip() + " " for line in ((out.stdout or "") + (out.stderr or "")).splitlines()]
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def help_lines(tmp_path_factory):
+    """The one real help read for the session (NEXT 625): the old 60 s bound was run past on this machine and every
+    test in the module errored. `read_help` is called once and its lines cached; the call has its own longer bound and a
+    timeout is a clear skip, like every other reason the help cannot be read (it is never run with the network)."""
     if NUCLEI is None:
         pytest.skip("no nuclei binary on this machine")
-    try:
-        return read_help(NUCLEI, UNSHARE, tmp_path_factory.mktemp("nuclei-home"))
-    except NoIsolation as why:
-        pytest.skip(f"nuclei -h not run: {why} (never run with the network)")
+    key = (NUCLEI, UNSHARE)
+    if key not in _HELP_CACHE:
+        try:
+            _HELP_CACHE[key] = read_help(NUCLEI, UNSHARE, tmp_path_factory.mktemp("nuclei-home"))
+        except NoIsolation as why:
+            pytest.skip(f"nuclei -h not run: {why} (never run with the network)")
+    return _HELP_CACHE[key]
 
 
 @pytest.mark.skipif(NUCLEI is None, reason="no nuclei binary on this machine")
@@ -114,12 +127,14 @@ def test_nuclei_runs_only_inside_unshare_n_with_the_scrubbed_env_and_a_temporary
     assert lines == ["-or, -omit-raw   x ", "unshare: denied "]
     assert [c[0] for c in rec.calls] == [["/usr/bin/unshare", "-n", "true"],
                                          ["/usr/bin/unshare", "-n", "/opt/example/nuclei", "-h", "-duc"]]
+    # NEXT 625: the one help call has its own, longer bound; the namespace probe keeps the short one
+    assert [kw["timeout"] for _argv, kw in rec.calls] == [LIMIT, HELP_LIMIT]
     for _argv, kw in rec.calls:
         env = kw["env"]
         assert env["HOME"] == str(tmp_path)
         assert all(env[n].startswith(str(tmp_path)) for n in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME"))
         assert not {"PDCP_API_KEY", "HTTPS_PROXY", "NUCLEI_CONFIG_DIR"} & set(env)
-        assert kw["stdin"] is subprocess.DEVNULL and kw["timeout"] == LIMIT
+        assert kw["stdin"] is subprocess.DEVNULL
 
 
 def test_refuses_with_no_unshare_and_runs_nothing(tmp_path):

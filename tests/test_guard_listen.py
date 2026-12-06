@@ -402,6 +402,17 @@ def test_env_and_tool_rows(tmp_path, monkeypatch):
     assert guard.listen_tool_rows()[guard_mod.LISTEN_TIMER_TOOL]["privileged"] is False
 
 
+def test_the_listener_env_refuses_every_env_extra(tmp_path, monkeypatch):
+    """Pen merge of main (623a env_extra) into 495a: the listener's environment stays exactly LISTEN_ENV. An extra
+    for it, even a product-namespace one or an unset, is refused, never merged; no extra still gives the literal."""
+    guard, _ = ready_guard(tmp_path, monkeypatch)
+    for extra in ({"SCAN_TOKEN": "x"}, {"SCAN_TOKEN": None}, {"LD_PRELOAD": "/x.so"}):
+        with pytest.raises(Refused):
+            guard.env(LISTEN_TOOL, extra)
+    assert guard.env(LISTEN_TOOL, None) == {"PATH": "/usr/sbin:/usr/bin", "LC_ALL": "C"}
+    assert guard.env(LISTEN_TOOL, {}) == {"PATH": "/usr/sbin:/usr/bin", "LC_ALL": "C"}
+
+
 # --- test 2: no caller argv ---------------------------------------------------------------------
 
 def test_guard_vet_and_call_refuse_the_listener_and_its_binaries(tmp_path):
