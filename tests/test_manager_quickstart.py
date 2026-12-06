@@ -40,8 +40,8 @@ from helpers import carries_env
 from scanengine import purge
 from scanengine.run import private_mkdir
 from test_manager import (CLOCK, OTHER_SITE, RANGE, REPO_ROOT, RUN_ID, SITE, alive,  # noqa: F401
-                          assert_no_tool_left, dead_pid, harness, plant_run, request, runs_root,
-                          tool_recorded, wait_until)
+                          assert_marker_readable, assert_no_tool_left, dead_pid, harness, plant_run,
+                          request, runs_root, tool_recorded, wait_until)
 
 FAKE = "tests/fake_quickstart.py"
 FAKE_ENGINE = REPO_ROOT / "tests" / "fake_engine.py"
@@ -363,6 +363,7 @@ def test_start_quickstart_refuses_while_a_run_is_active(qs, runs_root, tmp_path)
     run_dir = runs_root / SITE / run_id
     assert wait_until(lambda: (run_dir / "run.json").is_file())
     wait_tool(run_dir)                                    # NEXT 580b: a stop before the tool starts leaks it
+    assert_marker_readable(run_dir, "FAKE_RUNS", str(runs_root))     # NEXT 631: the proof before the stop
     with pytest.raises(RunInProgress) as refused:
         m.start_quickstart("start")
     assert (refused.value.site, refused.value.run_id, refused.value.here) == (SITE, run_id, True)
@@ -688,6 +689,7 @@ def test_classic_stop_reaches_a_quickstart_child(qs, runs_root):
     run_dir = runs_root / site / run_id
     wait_run(run_dir)
     wait_tool(run_dir)                                    # NEXT 580b: wait for the record, not the file
+    assert_marker_readable(run_dir, "FAKE_QS_TAG", qs.launcher.tag)  # NEXT 631: the proof before the stop
     assert m.active() == (site, run_id)
     assert m.stop(site, run_id) is True
     ran = answered(m)
@@ -705,6 +707,7 @@ def test_same_second_run_id_elsewhere_does_not_confuse_the_slot(qs, plants, runs
     child = qs.launcher.procs[-1]
     wait_run(runs_root / site / run_id)                    # no poll yet: the slot is unresolved
     wait_tool(runs_root / site / run_id)                   # NEXT 580b: the stop must find the tool recorded
+    assert_marker_readable(runs_root / site / run_id, "FAKE_QS_TAG", qs.launcher.tag)  # NEXT 631
     engine = plants.module_form()
     plant = plant_run(runs_root, run_id, site=FIRST_SITE, state="running", pid=engine.pid)
     assert FIRST_SITE < site                               # the plant's folder is met first
@@ -741,6 +744,7 @@ def test_the_child_gets_the_consoles_folders(qs, runs_root, harness, recorder, t
     run_dir = runs_root / SITE / run_id
     assert wait_until(lambda: (run_dir / "run.json").is_file())
     wait_tool(run_dir)                                         # NEXT 580b: a stop before the tool starts leaks it
+    assert_marker_readable(run_dir, "FAKE_RUNS", str(runs_root))     # NEXT 631: the proof before the stop
     assert h.manager.stop(site, run_id)                          # one scan at a time, in tests too
     assert_no_tool_left(run_dir, timeout=30)
 
@@ -766,6 +770,7 @@ def test_the_log_moves_into_the_site_and_quickstart_is_pruned(qs, runs_root):
     site_log = runs_root / site / f".{run_id}.engine.log"
     wait_run(runs_root / site / run_id)
     wait_tool(runs_root / site / run_id)                   # NEXT 580b: the stop must find the tool recorded
+    assert_marker_readable(runs_root / site / run_id, "FAKE_QS_TAG", qs.launcher.tag)  # NEXT 631
     assert paths.log.is_file() and not site_log.exists()   # nothing has looked at the slot yet
     assert m.active() == (site, run_id)                    # the first match moves the log
     assert site_log.is_file() and not paths.log.exists()
@@ -1908,6 +1913,7 @@ def test_the_fake_run_lists_every_stage_a_real_run_plans(qs, runs_root):
     run_dir = runs_root / site / run_id
     wait_run(run_dir)
     wait_tool(run_dir)                                     # NEXT 580b: the stop must find the tool recorded
+    assert_marker_readable(run_dir, "FAKE_QS_TAG", qs.launcher.tag)     # NEXT 631: the proof before the stop
     stages = json.loads((run_dir / "run.json").read_text())["stages"]
     assert list(stages) == real and len(real) == 13
     assert [s["state"] for s in stages.values()] == ["running"] + ["queued"] * 12

@@ -15,11 +15,13 @@ import time
 from pathlib import Path
 
 import live_fixture
+from helpers import carries_env
 
 REPO = Path(__file__).resolve().parents[1]
 FAKE = REPO / "tests" / "fake_engine.py"
 RUN_ID = "20261130_070000"
 WAIT = 30.0
+CLOSE_GRACE = 10.0                  # s: SIGINT to the engine, its own stop, then SIGKILL (NEXT 631)
 POST = ["vulns", "analyse", "analyst", "report"]
 
 
@@ -30,6 +32,15 @@ def wait_until(predicate, timeout=WAIT) -> bool:
             return True
         time.sleep(0.05)
     return bool(predicate())
+
+
+def _carriers(runs: Path) -> list[int]:
+    """The live processes, this one aside, whose environment holds FAKE_RUNS=<runs> (helpers.carries_env)."""
+    if not Path("/proc").is_dir():
+        return []
+    me = os.getpid()
+    return [pid for pid in (int(d.name) for d in Path("/proc").iterdir() if d.name.isdigit())
+            if pid != me and carries_env(pid, "FAKE_RUNS", str(runs))]
 
 
 class Run:
@@ -62,9 +73,30 @@ class Run:
         self.gate.write_text(str(k))
 
     def close(self) -> None:
+        """NEXT 631: nothing of the run outlives the test. SIGINT first, as the engine's own stop is,
+        and a bounded wait: its handler kills the `sleep 300` it started, which a SIGKILL never lets
+        it do (the first two tests here leaked exactly that on every suite run). Then anything left
+        is SIGKILLed, and the marker check proves the run is gone; a survivor fails the test here,
+        never leaks quietly."""
         if self.proc.poll() is None:
-            self.proc.kill()
+            self.proc.send_signal(signal.SIGINT)
+            try:
+                self.proc.wait(timeout=CLOSE_GRACE)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
         self.proc.wait(timeout=WAIT)
+        for pid in _carriers(self.runs):
+            try:
+                if os.getpgid(pid) == pid:
+                    os.killpg(pid, signal.SIGKILL)
+                else:
+                    os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        if _carriers(self.runs):
+            wait_until(lambda: _carriers(self.runs) == [], 5)     # a killed tool leaves /proc in a moment
+        left = _carriers(self.runs)
+        assert not left, f"a process of run {self.dir.name} outlived Run.close: {left}"
 
 
 def test_the_first_save_queues_vulns_analyse_and_the_post_stages_as_the_cli_does(tmp_path):
@@ -85,6 +117,19 @@ def test_stages_already_named_are_not_planned_twice(tmp_path):
         assert list(run.state()["stages"]) == ["discover", "ports", "versions", *POST]
     finally:
         run.close()
+
+
+def test_close_leaves_no_tool_of_the_run_alive(tmp_path):
+    """NEXT 631: the two tests above used to leak their `sleep 300` on every suite run, because the
+    engine was SIGKILLed and its tool lives in a session of its own. close() now SIGINTs the engine
+    first, so its handler kills its own tool, and checks the run's marker after the close; this pins
+    that on a live tool with no stop of the test's own."""
+    run = Run(tmp_path, "discover,ports,versions")
+    live_tool = lambda: [pid for pid in _carriers(run.runs) if pid != run.proc.pid]  # noqa: E731
+    assert wait_until(lambda: run.running("discover"))
+    assert wait_until(live_tool, WAIT), "the tool never started"
+    run.close()
+    assert _carriers(run.runs) == []
 
 
 def test_a_full_gated_run_ends_as_the_pipeline_does(tmp_path):
