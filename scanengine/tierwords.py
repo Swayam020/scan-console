@@ -9,7 +9,7 @@ from scanengine.textscrub import scrub
 
 LIGHT_STEPS = (tierfind.LIGHT_READS_STEP,)           # the one step that is not deeper than a light read; any other step run is a deeper check
 # The four tier names as plain text (pen ruling T10-PIN-4D, option B: only the guard and the pinned readers import the
-# tiers module); tests/test_fragile_tier_reads.py pins them equal to that module's names and TIER_WORDS' keys to its TIERS.
+# tiers module); tests/test_fragile_tier_*.py pins them equal to that module's names and TIER_WORDS' keys to its TIERS.
 INFRASTRUCTURE, EMBEDDED, TRULY_FRAGILE, LEAVE_ALONE = "infrastructure", "embedded", "truly_fragile", "leave_alone"
 TIER_WORDS = {
     INFRASTRUCTURE: "network or management equipment: light reads, then slow one-connection-at-a-time checks",
