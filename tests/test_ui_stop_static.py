@@ -157,7 +157,7 @@ def test_the_failed_line_says_how_to_stop_it_by_hand():
     code = _code(UISTOP.read_text())
     lines = _between(code, "const LINES = `", "`;")
     byhand = _between(lines, "data-stop-byhand", "</div>")
-    assert " hidden" in byhand and "Stop it by hand: <code>kill -INT</code> the pid in <code data-stop-pidfile></code>." in byhand
+    assert " hidden" in byhand and "Stop it by hand: only if <code>ps -o args= -p</code> on the pid in <code data-stop-pidfile></code> shows <code>scanengine</code>, <code>kill -INT</code> that pid." in byhand
     assert "byhand.hidden = !(key === 'failed' && note.hidden);" in _between(code, "const show = (key) => {", "\n")
 
 

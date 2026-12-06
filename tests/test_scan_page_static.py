@@ -581,9 +581,9 @@ def test_a_failed_stop_shows_its_sentence_and_no_start():
     assert "${esc(upFirst(st.stop_note) || 'The scan did not confirm it stopped: stop it by hand')}" in failed   # item 31 c
     assert "No new scan starts until it is gone. ${byHand(st)}</p>" in failed and "Runs in the menu" not in page   # item 6
     hand = _function_body(page, "byHand")
-    assert "Stop it by hand: <code>kill -INT</code> the pid in <code>runs/${esc(site)}/${esc(id)}/engine.pid</code>." in hand
+    assert "Stop it by hand: only if <code>ps -o args= -p</code> on the pid in <code>runs/${esc(site)}/${esc(id)}/engine.pid</code> shows <code>scanengine</code>, <code>kill -INT</code> that pid; else stop the process groups in that run's <code>tool-pgids</code>." in hand
     assert "/runs/" not in hand and "Its run page" not in hand          # the run page went (NEXT 458a): the words alone
-    assert "if (!site || !id) return 'Stop it by hand: <code>kill -INT</code> the pid in that run\\'s <code>engine.pid</code>" in hand
+    assert "if (!site || !id) return 'Stop it by hand, in that run\\'s folder under <code>runs/</code>: only if <code>ps -o args= -p</code> on the pid in <code>engine.pid</code> shows <code>scanengine</code>, <code>kill -INT</code> that pid" in hand
     assert "callBtn" not in hand and "data-call" not in hand and "<button" not in hand
     assert "callBtn" not in failed and "data-call" not in failed and "<button" not in failed
 

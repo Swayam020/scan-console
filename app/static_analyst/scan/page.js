@@ -532,8 +532,8 @@ function oldStoppingScreen() {
 function byHand(st) {
   const site = typeof st.site === 'string' && SITE_NAME.test(st.site) ? st.site : null;
   const id = typeof st.run_id === 'string' && st.run_id.length <= RUN_MAX && RUN_NAME.test(st.run_id) ? st.run_id : null;
-  if (!site || !id) return 'Stop it by hand: <code>kill -INT</code> the pid in that run\'s <code>engine.pid</code>, in its folder under <code>runs/</code>.';
-  return `Stop it by hand: <code>kill -INT</code> the pid in <code>runs/${esc(site)}/${esc(id)}/engine.pid</code>.`;
+  if (!site || !id) return 'Stop it by hand, in that run\'s folder under <code>runs/</code>: only if <code>ps -o args= -p</code> on the pid in <code>engine.pid</code> shows <code>scanengine</code>, <code>kill -INT</code> that pid; else stop the process groups in <code>tool-pgids</code>.';
+  return `Stop it by hand: only if <code>ps -o args= -p</code> on the pid in <code>runs/${esc(site)}/${esc(id)}/engine.pid</code> shows <code>scanengine</code>, <code>kill -INT</code> that pid; else stop the process groups in that run's <code>tool-pgids</code>.`;
 }
 // "nothing scanned yet": no site on this console has a run folder (ctx.sites, /api/sites); never guessed from one site
 // review SHOULD-2: PAGE_CTX.sites is read once, at load; a scan seen running or ran in this load is a run too, so the first-run

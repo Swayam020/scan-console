@@ -35,7 +35,7 @@ const LINES = `
     <p><b>The scan did not confirm it stopped.</b> <span data-stop-lead>Stop it by hand: </span><span data-stop-note-text></span></p>
   </div>
   <div class="ui-stop-pop bad" data-stop-byhand role="status" hidden>
-    <p><b>The scan did not confirm it stopped.</b> Stop it by hand: <code>kill -INT</code> the pid in <code data-stop-pidfile></code>.</p>
+    <p><b>The scan did not confirm it stopped.</b> Stop it by hand: only if <code>ps -o args= -p</code> on the pid in <code data-stop-pidfile></code> shows <code>scanengine</code>, <code>kill -INT</code> that pid.</p>
   </div>
   <div class="ui-stop-pop" data-stop-manual role="status" hidden>
     <p>This scan was started by another console. To stop it: use the console that started it, or check the run's folder under <code>runs/</code> and restart this console.</p>
