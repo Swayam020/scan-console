@@ -1176,9 +1176,16 @@ def test_print_in_group_starts_the_browser_in_its_own_session(tmp_path):
     assert pid == pgid, "the browser is not its own session: a group kill would miss its children"
 
 
-def test_a_hung_browser_and_its_child_are_both_killed(tmp_path):
+def test_a_hung_browser_and_its_child_are_both_killed(tmp_path, monkeypatch):
     """The real thing, with a stand-in browser that hangs: the timeout is a ReportError, the child
-    the browser started is gone with it, and no profile dir is left in the run folder."""
+    the browser started is gone with it, and no profile dir is left in the run folder.
+
+    NEXT 625: the print's 1 s timeout is measured from the browser's OWN readiness, never from a loaded
+    VM's exec. The stand-in writes its child's pid and only then hangs; the test waits for that pid
+    file first (bounded, loud) and hands the real `communicate(timeout=1)` on after it, so the same
+    1 s still times out and the same group kill still takes the browser and its child. Was
+    `FileNotFoundError` on child.pid under load: the 1 s had run out while the interpreter was still
+    starting, so the kill left the test nothing to check."""
     import os
     import time
 
@@ -1194,6 +1201,21 @@ def test_a_hung_browser_and_its_child_are_both_killed(tmp_path):
     html_path = tmp_path / "report.html"
     html_path.write_text("<!doctype html><p>x</p>", encoding="utf-8")
     pdf_path = tmp_path / "report.pdf"
+
+    real_communicate = subprocess.Popen.communicate
+
+    def communicate_once_ready(proc, input=None, timeout=None):
+        if timeout is not None:            # the print's own timeout: start it only once the browser is up
+            end = time.monotonic() + 30
+            while not child_pid.exists():
+                if proc.poll() is not None:
+                    raise AssertionError("the stand-in browser exited before it wrote its child's pid")
+                if time.monotonic() >= end:
+                    raise AssertionError(f"the stand-in browser never wrote {child_pid.name}")
+                time.sleep(0.02)
+        return real_communicate(proc, input, timeout=timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", communicate_once_ready)
     with pytest.raises(ReportError, match="did not finish in 1 s"):
         render_pdf(html_path, pdf_path, chrome=str(browser), timeout=1)
     pid = int(child_pid.read_text())
