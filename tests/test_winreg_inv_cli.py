@@ -35,7 +35,7 @@ from pathlib import Path
 import pytest
 
 from helpers import FIXTURES
-from scanengine.readers.winreg_inv import main
+from scanengine.readers.winreg_inv import RemoteError, main
 from test_winreg_inv import EXPECTED_OS, EXPECTED_PROGRAMS, FakeRemote
 
 REPO = Path(__file__).resolve().parents[1]
@@ -48,10 +48,18 @@ HANDLED = (signal.SIGALRM, signal.SIGTERM, signal.SIGINT)
 # every rrp/scmr entry point one read needs, and nothing wider: one name off these lists is a write
 # to a production host's registry or to its service configuration.
 ALLOWED = {"rrp": frozenset({"hOpenLocalMachine", "hBaseRegOpenKey", "hBaseRegEnumKey",
-                             "hBaseRegQueryValue", "hBaseRegCloseKey"}),
+                             "hBaseRegQueryValue", "hBaseRegCloseKey", "MSRPC_UUID_RRP"}),
            "scmr": frozenset({"hROpenSCManagerW", "hROpenServiceW", "hRQueryServiceStatus",
                               "hRQueryServiceConfigW", "hRChangeServiceConfigW", "hRStartServiceW",
-                              "hRControlService", "hRCloseServiceHandle"})}
+                              "hRControlService", "hRCloseServiceHandle", "MSRPC_UUID_SCMR"})}
+# The import statements themselves: the only spelling each module may arrive under, so a direct
+# `from impacket.dcerpc.v5.rrp import hBaseRegDeleteKey`, or any `as` alias, is refused before a
+# name is even looked at.
+IMPORT_RULES = {"impacket.smbconnection": frozenset({"SMBConnection"}),
+                "impacket.dcerpc.v5": frozenset({"rrp", "scmr", "transport"}),
+                "impacket.version": frozenset({"VERSION"})}
+DYNAMIC = frozenset({"getattr", "__getattribute__", "__dict__", "__import__", "importlib"})
+RAW_CALLS = frozenset({"request", "call"})
 # the seven writes a reader could reach for by mistake, listed apart so a failure says which one
 FORBIDDEN = frozenset({"hBaseRegSetValue", "hBaseRegCreateKey", "hBaseRegDeleteKey",
                        "hBaseRegDeleteValue", "hBaseRegSaveKey", "hRCreateServiceW",
@@ -135,6 +143,12 @@ def _text_of(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+@pytest.fixture()
+def _source() -> str:
+    """The reader's own text, so a mutant test edits a private copy and never the file."""
+    return _text_of(SOURCE)
+
+
 def _rpc_calls() -> dict[str, set[str]]:
     """Every `rrp.<x>` and `scmr.<x>` attribute access in the reader's source, as the parser sees it:
     a name in a comment or a docstring is not a call, which is why this is `ast` and not a grep."""
@@ -200,6 +214,18 @@ def test_a_command_line_that_is_not_the_documented_one_is_exit_two(tmp_path, mon
     assert not out.exists()
 
 
+@pytest.mark.parametrize("value", ["0", "-1", "9", "301", "600", "ten"])
+def test_a_timeout_outside_the_clauses_bounds_is_exit_two(tmp_path, monkeypatch, value):
+    """`signal.alarm(0)` would switch the deadline off, and the clause itself is 10..300, so anything
+    outside it is usage: refused before a host, a secret or a file is touched (NEXT 623a nit 5)."""
+    monkeypatch.setenv(PW_ENV, SECRET)
+    out, factory = tmp_path / "host.json", Factory(transport("win10_22h2"))
+    argv = [value if a == TIMEOUT else a for a in cli_args(out)]
+    assert rc(argv, remote_factory=factory) == 2
+    assert factory.built == []
+    assert not out.exists()
+
+
 # --- a read that worked
 
 
@@ -239,6 +265,39 @@ def test_the_out_file_lands_by_a_replace_that_leaves_no_temporary_behind(tmp_pat
     assert moved[0] != out and moved[0].parent == out.parent  # a temp next to the target
     assert not moved[0].exists()                              # ... and it is gone again
     assert [p.name for p in tmp_path.iterdir()] == ["host.json"]
+
+
+def test_the_answer_is_on_disk_before_close_runs(tmp_path, monkeypatch):
+    """P3: close() comes after the write, so a close that stalls or dies cannot take the answer with
+    it. The fake checks the file at the moment it is closed."""
+    monkeypatch.setenv(PW_ENV, SECRET)
+    out = tmp_path / "host.json"
+    seen: list[bool] = []
+
+    class CloseChecksTheFile(Transport):
+        def close(self):
+            seen.append(out.is_file())
+            super().close()
+
+    assert rc(cli_args(out), remote_factory=Factory(transport("win10_22h2", CloseChecksTheFile))) == 0
+    assert seen == [True]
+
+
+def test_a_connect_failure_is_an_object_in_the_out_file_and_exit_three(tmp_path, monkeypatch):
+    """A login that never happens is still an answer: the same object (nothing read, nothing
+    started), written before close, with the kind that says why."""
+    monkeypatch.setenv(PW_ENV, SECRET)
+
+    class NoLogin(Transport):
+        def connect(self, *args, **kwargs):
+            raise RemoteError("auth-failed")
+
+    fake, out = transport("win10_22h2", NoLogin), tmp_path / "host.json"
+    assert rc(cli_args(out), remote_factory=Factory(fake)) == 3
+    got = json.loads(_text_of(out))
+    assert got["ok"] is False and got["error"] == "auth-failed"
+    assert got["remote_registry"] == {"before": None, "started": False, "restored": True}
+    assert ("close",) in fake.calls                            # best effort, after the write
 
 
 # --- a read the host refused, or a read that ran out of time
@@ -284,17 +343,125 @@ def test_a_sigterm_mid_read_is_a_timeout_in_the_out_file_and_still_restores(tmp_
 # --- the source itself: read-only by construction
 
 
+def _calls_on(tree: ast.AST, mod: str, func: str) -> list[ast.Call]:
+    """Every `mod.func(...)` call, matched by the exact spelling the import rules allow: an alias
+    cannot stand in for `scmr` here, because an alias is already a violation of its own."""
+    return [node for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == func and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == mod]
+
+
+def _is_name(node: ast.AST, name: str) -> bool:
+    return isinstance(node, ast.Name) and node.id == name
+
+
+def _pin_violations(source: str) -> list[str]:
+    """Every way a source reaches past the reader's read-only surface; empty is the only pass.
+
+    Five rules, one per P6 bypass: (a) each impacket import is exactly an allowed statement with no
+    alias; (b) no dynamic attribute access; (c) the one `hRChangeServiceConfigW` call is five
+    positional args, no keywords, and changes only `dwStartType`; (d) the one `hRControlService` call
+    sends only STOP; (e) no raw `.request()`/`.call()`. The rrp/scmr name allow-list stays too, so
+    a forbidden entry point is refused even under an import spelling some later rule lets through."""
+    tree = ast.parse(source)
+    bad: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] != "impacket":
+                    continue
+                if alias.name != "impacket":
+                    bad.append(f"import {alias.name}")
+                elif alias.asname:
+                    bad.append(f"import impacket as {alias.asname}")
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "impacket":
+            names = frozenset(alias.name for alias in node.names)
+            aliased = [alias.name for alias in node.names if alias.asname]
+            if aliased:
+                bad.append(f"from {node.module} import {aliased[0]} as ...")
+            elif not names or not names <= IMPORT_RULES.get(node.module, frozenset()):
+                bad.append(f"from {node.module} import {sorted(names)}")
+        elif isinstance(node, ast.Name) and node.id in DYNAMIC:
+            bad.append(f"dynamic access: {node.id}")
+        elif isinstance(node, ast.Attribute) and node.attr in DYNAMIC:
+            bad.append(f"dynamic access: .{node.attr}")
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and node.func.attr in RAW_CALLS:
+            bad.append(f"raw opnum call: .{node.func.attr}()")
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
+                and node.value.id in ALLOWED and node.attr not in ALLOWED[node.value.id]:
+            bad.append(f"{node.value.id}.{node.attr} is not on the allow-list")
+    change = _calls_on(tree, "scmr", "hRChangeServiceConfigW")
+    if len(change) != 1:
+        bad.append(f"{len(change)} hRChangeServiceConfigW calls, exactly 1 allowed")
+    elif len(change[0].args) != 5 or change[0].keywords \
+            or not _is_name(change[0].args[2], "SERVICE_NO_CHANGE") \
+            or not _is_name(change[0].args[4], "SERVICE_NO_CHANGE"):
+        bad.append("hRChangeServiceConfigW must change only dwStartType, in 5 positional args")
+    control = _calls_on(tree, "scmr", "hRControlService")
+    if len(control) != 1:
+        bad.append(f"{len(control)} hRControlService calls, exactly 1 allowed")
+    elif len(control[0].args) != 3 or control[0].keywords \
+            or not _is_name(control[0].args[2], "SERVICE_CONTROL_STOP"):
+        bad.append("hRControlService may send only SERVICE_CONTROL_STOP")
+    return bad
+
+
 def test_the_reader_calls_only_the_rpc_entry_points_the_plan_lists():
     """Global constraint 3, pinned on the source: the reader is read-only because the only RPC names
     it reaches for are these. A name on the line of a comment or of a docstring is not a call, so the
     parse is the point — anything else, and `hBaseRegDeleteKey` in prose would keep passing."""
+    source = _text_of(SOURCE)
+    assert _pin_violations(source) == []
     calls = _rpc_calls()
     assert "hOpenLocalMachine" in calls["rrp"], calls["rrp"]          # the two handles a read needs
     assert {"hROpenSCManagerW", "hRQueryServiceStatus"} <= calls["scmr"], calls["scmr"]
-    for mod in ALLOWED:
-        extra = calls[mod] - ALLOWED[mod]
-        assert not extra, f"{mod}.{sorted(extra)[0]} is not on the allow-list"
-        assert not calls[mod] & FORBIDDEN, f"{mod} writes: {sorted(calls[mod] & FORBIDDEN)}"
+    assert "hRChangeServiceConfigW" in calls["scmr"], calls["scmr"]   # the one write, pinned below
+    assert "hRControlService" in calls["scmr"], calls["scmr"]
+    assert not calls["rrp"] & FORBIDDEN and not calls["scmr"] & FORBIDDEN
+
+
+# --- the five P6 mutants: each is the source a reviewer could write, and the pin must refuse it
+
+
+def test_the_pin_refuses_an_aliased_direct_import(_source):
+    """P6-1: `from impacket.dcerpc.v5.rrp import hBaseRegDeleteKey as d` never passes the import
+    rule, alias or not."""
+    source = _source + "\ndef _probe():\n    from impacket.dcerpc.v5.rrp import " \
+                       "hBaseRegDeleteKey as d\n    return d\n"
+    assert any("impacket.dcerpc.v5.rrp" in v or "as" in v for v in _pin_violations(source))
+
+
+def test_the_pin_refuses_an_aliased_module_import(_source):
+    """P6-2: `from impacket.dcerpc.v5 import rrp as r` puts the write behind a name the allow-list
+    has never heard of, so the alias itself is what has to be refused."""
+    source = _source + "\ndef _probe():\n    from impacket.dcerpc.v5 import rrp as r\n" \
+                       "    return r.hBaseRegSetValue\n"
+    assert any("as" in v for v in _pin_violations(source))
+
+
+def test_the_pin_refuses_a_dynamic_attribute_lookup(_source):
+    """P6-3: `getattr(rrp, "hBaseRegDelete" + "Key")` builds a forbidden name at run time; no such
+    lookup may exist in the module at all."""
+    source = _source + "\ndef _probe(rrp):\n" \
+                       "    return getattr(rrp, 'hBaseRegDelete' + 'Key')\n"
+    assert any("getattr" in v for v in _pin_violations(source))
+
+
+def test_the_pin_refuses_a_service_config_write_past_the_start_type(_source):
+    """P6-4: `hRChangeServiceConfigW` is the remote-execution primitive if `lpBinaryPathName` may
+    ride along, so the call is pinned argument by argument."""
+    source = _source.replace(
+        "SERVICE_NO_CHANGE, START_CODES[start_type], SERVICE_NO_CHANGE)",
+        "SERVICE_NO_CHANGE, START_CODES[start_type], SERVICE_NO_CHANGE, lpBinaryPathName='x')")
+    assert any("hRChangeServiceConfigW" in v for v in _pin_violations(source))
+
+
+def test_the_pin_refuses_a_control_other_than_stop(_source):
+    """P6-5: `hRControlService(..., 0x3)` is a reboot; the third argument must be the STOP name."""
+    source = _source.replace("SERVICE_CONTROL_STOP)", "0x3)")
+    assert any("hRControlService" in v for v in _pin_violations(source))
 
 
 def test_impacket_is_imported_inside_a_function_and_nowhere_else():

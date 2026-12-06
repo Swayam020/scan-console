@@ -18,6 +18,7 @@ from pathlib import Path
 
 from helpers import FIXTURES
 from scanengine.readers.winreg_inv import (
+    ABSENT,
     ERRORS,
     SERVICE,
     Abort,
@@ -125,7 +126,7 @@ class FakeRemote:
         self._fail("open_key")
         found = self._resolve(parent.path, path)
         if found is None:
-            raise RemoteError("other")        # a key that is not there: a code Task 5 maps to "other"
+            raise RemoteError(ABSENT)         # a key the host does not have: the one internal kind
         self._opened.add(found)
         return FakeKey(found)
 
@@ -338,6 +339,126 @@ def test_the_error_kinds_are_the_closed_list_the_plan_names():
                       "smb-unreachable", "timeout", "other")
     assert RemoteError("access-denied").kind == "access-denied"
     assert Abort("timeout").kind == "timeout"
+
+
+def test_abort_is_not_an_exception_so_no_except_exception_swallows_it():
+    """The transport's own broad `except Exception` lines, and impacket's bare `except:`, must not be
+    able to turn a timeout into a failed (or absent) read and carry on (NEXT 623a must-fix 2a)."""
+    assert issubclass(Abort, BaseException)
+    assert not issubclass(Abort, Exception)
+
+
+# --- the restore: every way a start can fail or be cut, and every state it must leave
+
+
+class StartsThenAborts(FakeRemote):
+    """The host runs the start RPC and its reply is cut by the timeout: the state moved, our call
+    never returned, so `started` is False while the service is really running."""
+
+    def start_service(self, name):
+        self.calls.append(("start_service", name))
+        self.service["state"] = "running"
+        raise Abort("timeout")
+
+
+class SetsThenAborts(FakeRemote):
+    """The host applies the start-type change and the reply is cut before the reader recorded it: the
+    fix records `was_type` BEFORE the call, so this path is still undone."""
+
+    def set_start_type(self, name, start_type):
+        self.calls.append(("set_start_type", name, start_type))
+        self.service["start_type"] = start_type
+        if start_type == "demand":
+            raise Abort("timeout")
+
+
+class FailsRestoringTheType(FakeRemote):
+    """The read worked; putting a disabled service's start type back is what fails."""
+
+    def set_start_type(self, name, start_type):
+        if start_type == "disabled":
+            self.calls.append(("set_start_type", name, start_type))
+            raise RemoteError("access-denied")
+        super().set_start_type(name, start_type)
+
+
+class FailsOneEntry(FakeRemote):
+    """A socket that dies while the programs are walked, after the OS block was read."""
+
+    def query_value(self, key, name):
+        if key.path.endswith("zebra-agent"):
+            raise RemoteError("smb-unreachable")
+        return super().query_value(key, name)
+
+
+def _fixture(name: str, cls=FakeRemote) -> FakeRemote:
+    body = json.loads((FIXTURES / "winreg" / f"{name}.json").read_text(encoding="utf-8"))
+    return cls(body)
+
+
+def test_a_failed_start_leaves_a_disabled_service_disabled_and_says_restored():
+    """The start fails after the start-type change: the change is undone, and the record is honest."""
+    fake = _fixture("service_disabled")
+    fake.fail_error["start_service"] = "access-denied"
+    got = read_host(fake, IP, NOW)
+    assert got["ok"] is False and got["error"] == "access-denied"
+    assert got["remote_registry"]["started"] is False
+    assert got["remote_registry"]["restored"] is True
+    assert fake.service == {"state": "stopped", "start_type": "disabled"}
+
+
+def test_a_start_aborted_before_any_reply_is_stopped_and_put_back():
+    """`start_service` raises Abort itself: nothing is known to have run, the type change still goes back."""
+    fake = _fixture("service_disabled")
+    fake.fail_abort["start_service"] = "timeout"
+    got = read_host(fake, IP, NOW)
+    assert got["error"] == "timeout"
+    assert got["remote_registry"]["started"] is False
+    assert got["remote_registry"]["restored"] is True
+    assert fake.service == {"state": "stopped", "start_type": "disabled"}
+
+
+def test_a_start_whose_reply_is_cut_is_stopped_again():
+    """The host is RUNNING but our start call never returned: the restore reads the state and stops it."""
+    fake = _fixture("service_disabled", StartsThenAborts)
+    got = read_host(fake, IP, NOW)
+    assert got["error"] == "timeout"
+    assert got["remote_registry"]["started"] is False
+    assert got["remote_registry"]["restored"] is True
+    assert fake.service == {"state": "stopped", "start_type": "disabled"}
+
+
+def test_a_start_type_change_cut_before_it_was_recorded_is_put_back():
+    """The change applied on the host and the reply was cut; `was_type` was recorded first, so it is undone."""
+    fake = _fixture("service_disabled", SetsThenAborts)
+    got = read_host(fake, IP, NOW)
+    assert got["error"] == "timeout"
+    assert got["remote_registry"]["restored"] is True
+    assert fake.service == {"state": "stopped", "start_type": "disabled"}
+
+
+def test_restored_is_false_when_a_restore_call_fails():
+    fake = _fixture("service_disabled", FailsRestoringTheType)
+    got = read_host(fake, IP, NOW)
+    assert got["ok"] is True                              # the read itself worked
+    assert got["remote_registry"]["restored"] is False    # the type is left at demand, and it says so
+    assert fake.service["start_type"] == "demand"
+
+
+def test_a_failure_mid_programs_is_a_failed_read_that_keeps_what_was_read():
+    """A dying socket is never "absent": the read is not ok, and it carries the OS block and the one
+    program it had read before the failure."""
+    fake = _fixture("win10_22h2", FailsOneEntry)
+    got = read_host(fake, IP, NOW)
+    assert got["ok"] is False
+    assert got["error"] == "smb-unreachable"
+    assert got["os"] == EXPECTED_OS
+    assert got["programs"] == [{"name": "Widget Toolkit", "version": "3.1.0",
+                                "publisher": "Widget Works", "arch": "x64"}]
+
+
+def test_absent_is_the_internal_missing_key_kind_and_never_reported():
+    assert ABSENT not in ERRORS
 
 
 IMPORT_CODE = ("import sys; import scanengine.readers.winreg_inv as m;"

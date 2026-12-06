@@ -287,28 +287,28 @@ def secret_guard(ctx, tmp_path, tool="echoer"):
 def test_env_extra_adds_a_variable_and_keeps_nxc_path_inside_the_run_folder(ctx, tmp_path):
     g = make_guard(ctx, tmp_path, {"nxc": env_dump_tool(tmp_path)},
                    {"nxc": Grammar(positional=target_ip)})
-    assert g.call("nxc", ["192.0.2.5"], "smb.log", env_extra={"FOO": "bar"}) == 0
+    assert g.call("nxc", ["192.0.2.5"], "smb.log", env_extra={"SCAN_FOO": "bar"}) == 0
     lines = env_lines(ctx, "smb.log")
-    assert "FOO=bar" in lines                                      # what the stage handed over
+    assert "SCAN_FOO=bar" in lines                                 # what the stage handed over
     assert f"NXC_PATH={ctx.run_dir / '.nxc'}" in lines             # the run-folder override too
 
 
 def test_env_extra_can_unset_an_inherited_variable_without_losing_the_rest(ctx, tmp_path,
                                                                           monkeypatch):
-    monkeypatch.setenv("HOME_X", "1")
+    monkeypatch.setenv("SCAN_HOME_X", "1")
     monkeypatch.setenv("SURVIVOR_X", "kept")
     g = make_guard(ctx, tmp_path, {"nmap": env_dump_tool(tmp_path)},
                    {"nmap": Grammar(positional=target_ip)})
-    assert g.call("nmap", ["192.0.2.5"], "nmap.log", env_extra={"HOME_X": None}) == 0
+    assert g.call("nmap", ["192.0.2.5"], "nmap.log", env_extra={"SCAN_HOME_X": None}) == 0
     lines = env_lines(ctx, "nmap.log")
-    assert not [line for line in lines if line.startswith("HOME_X=")]   # unset, as the call asked
+    assert not [line for line in lines if line.startswith("SCAN_HOME_X=")]   # unset, as the call asked
     assert "SURVIVOR_X=kept" in lines                             # the rest of it is untouched
 
 
 def test_env_extra_never_reaches_the_audit_log(ctx, tmp_path):
     g = make_guard(ctx, tmp_path, {"echoer": "/usr/bin/echo"},
                    {"echoer": Grammar(positional=target_ip)})
-    g.call("echoer", ["192.0.2.5"], "echo.log", env_extra={"FOO": "bar"})
+    g.call("echoer", ["192.0.2.5"], "echo.log", env_extra={"SCAN_FOO": "bar"})
     rec = audit_lines(tmp_path)[-1]
     # main records the slot a call ran in; what it must never carry is the extra, or its value
     assert rec["result"] == "ALLOWED" and rec["args"] == ["192.0.2.5"]
@@ -324,8 +324,8 @@ def test_env_builds_the_scrubbed_environment_unchanged_and_merges_only_extras(ct
     g = make_guard(ctx, tmp_path, {"nmap": "/bin/true"}, {"nmap": Grammar(positional=target_ip)})
     base = g.env("nmap")
     assert base == scrubbed_environ() and g.env("nmap", {}) == base
-    merged = g.env("nmap", {"FOO": "bar"})
-    assert merged["FOO"] == "bar" and merged["PATH"] == base["PATH"]
+    merged = g.env("nmap", {"SCAN_FOO": "bar"})
+    assert merged["SCAN_FOO"] == "bar" and merged["PATH"] == base["PATH"]
     # a tool that does get its own environment keeps it, extra or not
     assert g.env("nxc", {PW_ENV: None})["NXC_PATH"] == str(ctx.run_dir / ".nxc")
 
@@ -334,7 +334,7 @@ def test_a_grammar_refusal_is_recorded_the_same_with_or_without_env_extra(ctx, t
     g = make_guard(ctx, tmp_path, {"echoer": "/usr/bin/echo"},
                    {"echoer": Grammar(positional=target_ip)})
     lines = []
-    for env_extra in (None, {"FOO": "bar"}):
+    for env_extra in (None, {"SCAN_FOO": "bar"}):
         with pytest.raises(Refused):
             g.call("echoer", ["192.0.2.999"], "echo.log", env_extra=env_extra)
         line = audit_lines(tmp_path)[-1]
@@ -361,6 +361,57 @@ def test_an_empty_env_extra_value_refuses_nothing(ctx, tmp_path):
     assert g.call("echoer", ["192.0.2.5", "--password-env", PW_ENV], "echo.log",
                   env_extra={PW_ENV: ""}) == 0
     assert audit_lines(tmp_path)[-1]["result"] == "ALLOWED"
+
+
+def test_env_extra_refuses_a_name_outside_the_product_namespace(ctx, tmp_path):
+    """A key like LD_PRELOAD, HTTPS_PROXY or MAX_PARALLEL could undo the scrub, the cloud block or the
+    guard's own cap; only `SCAN_[A-Z0-9_]+` is the product's namespace. Refused before exec, and the
+    audit line carries the key's name and never its value."""
+    seen, script = pgid_tool(tmp_path)
+    g = make_guard(ctx, tmp_path, {"pgidder": str(script)},
+                   {"pgidder": Grammar(positional=target_ip)})
+    with pytest.raises(Refused, match="environment variable the guard did not allow"):
+        g.call("pgidder", ["192.0.2.5"], "p.log", env_extra={"LD_PRELOAD": "/tmp/planted.so"})
+    assert not seen.exists() and not (ctx.run_dir / "p.log").exists()
+    rec = audit_lines(tmp_path)[-1]
+    assert rec["result"] == "REFUSED" and rec["keys"] == ["LD_PRELOAD"]
+    assert "/tmp/planted.so" not in (tmp_path / "audit.jsonl").read_text()
+
+
+def test_env_extra_can_never_override_a_guard_setting_or_a_cap(ctx, tmp_path):
+    g = make_guard(ctx, tmp_path, {"echoer": "/usr/bin/echo"},
+                   {"echoer": Grammar(positional=target_ip)})
+    for key in ("MAX_PARALLEL", "HTTPS_PROXY", "XDG_CONFIG_HOME", "NXC_PATH", "ENABLE_CLOUD_UPLOAD"):
+        # a value no argument holds, so only the key's name can be what refuses it
+        with pytest.raises(Refused):
+            g.call("echoer", ["192.0.2.5"], "echo.log", env_extra={key: "planted-value"})
+
+
+def test_a_secret_in_the_log_name_is_refused_too(ctx, tmp_path):
+    """The log name becomes a file name in the run folder, so the backstop reads it like an argument
+    (NEXT 623a nit 2)."""
+    g = secret_guard(ctx, tmp_path)
+    with pytest.raises(Refused, match="appears in the arguments"):
+        g.call("echoer", ["192.0.2.5", "--password-env", PW_ENV], f"{SECRET}.log",
+               env_extra={PW_ENV: SECRET})
+    assert SECRET not in (tmp_path / "audit.jsonl").read_text()
+    assert not (ctx.run_dir / f"{SECRET}.log").exists()
+
+
+def test_fake_guard_refuses_a_secret_in_the_arguments_like_the_real_one(tmp_path):
+    """NEXT 623a minor 4: a stage test on FakeGuard must not pass a call the real guard refuses on
+    every host."""
+    g = FakeGuard(tmp_path)
+    with pytest.raises(Refused, match="appears in the arguments"):
+        g.call("nmap", [SECRET], "a.log", env_extra={PW_ENV: SECRET})
+    assert g.calls == [] and g.logs == []
+
+
+def test_fake_guard_refuses_an_env_name_outside_the_product_namespace(tmp_path):
+    g = FakeGuard(tmp_path)
+    with pytest.raises(Refused, match="environment variable the guard did not allow"):
+        g.call("nmap", ["192.0.2.5"], "a.log", env_extra={"FOO": "bar"})
+    assert g.calls == []
 
 
 def test_a_secret_in_the_arguments_is_refused_before_exec(ctx, tmp_path):
@@ -416,7 +467,7 @@ def test_fake_guard_records_the_env_extra_of_each_call_in_order(tmp_path):
     g = FakeGuard(tmp_path)
     planted = {PW_ENV: SECRET}
     g.call("nmap", ["192.0.2.5"], "a.log", env_extra=planted)
-    planted["FOO"] = "bar"                             # what went in was a copy, not this dict
+    planted["SCAN_FOO"] = "bar"                        # what went in was a copy, not this dict
     g.call("httpx", ["-u", "http://192.0.2.6"], "b.log")
     g.call("nmap", ["192.0.2.7"], "c.log", 5, env_extra={PW_ENV: SECRET})
     assert [tool for tool, _ in g.calls] == ["nmap", "httpx", "nmap"]

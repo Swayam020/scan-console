@@ -116,6 +116,38 @@ def test_a_refusal_never_quotes_a_secret(tmp_path):
     assert SECRET not in str(got.value)
 
 
+def test_a_relative_secret_file_is_refused(tmp_path):
+    """A relative path is read against whatever the cwd is at read time, so it can leave every
+    forbidden root between the load and the read (NEXT 464a m4; NEXT 623a minor 1)."""
+    with pytest.raises(CredError, match="cred.secret_file must be an absolute path"):
+        parse_cred(cred_block("win-cred"), WHERE)
+
+
+def test_a_value_pasted_where_a_key_belongs_is_never_echoed(tmp_path):
+    """The key would be the value in `an unknown key(s) …`; only a plain setting name is quoted
+    (NEXT 464a m8, NEXT 623a minor 2)."""
+    block = cred_block(plant_secret(tmp_path / "secrets"), **{"Pw-planted-1": SECRET})
+    with pytest.raises(CredError) as got:
+        parse_cred(block, WHERE)
+    says = str(got.value)
+    assert "an unknown key" in says                       # the fixed phrase, ...
+    assert "Pw-planted-1" not in says and SECRET not in says   # ... and neither text nor value
+
+
+@pytest.mark.parametrize("over, field", [
+    ({"user": "--version"}, "cred.user"),                 # an argument, not an account
+    ({"user": "-scan"}, "cred.user"),
+    ({"domain": "-CORPX"}, "cred.domain"),
+    ({"domain": "--version"}, "cred.domain"),
+])
+def test_a_name_starting_with_a_dash_is_refused(tmp_path, over, field):
+    """`--version` as a user must never reach a command line that would read it as a flag
+    (NEXT 623a nit 1)."""
+    with pytest.raises(CredError) as got:
+        parse_cred(cred_block(plant_secret(tmp_path / "secrets"), **over), WHERE)
+    assert field in str(got.value)
+
+
 def test_creds_error_is_a_value_error():
     assert issubclass(CredError, ValueError)
 
@@ -247,6 +279,14 @@ def test_read_one_line_refuses_anything_that_is_not_one_line(tmp_path, body):
         read_one_line(plant_secret(tmp_path / "secrets", body=body))
     words = str(got.value).split()               # the file's bytes are not in the message
     assert "a" not in words and "b" not in words
+
+
+def test_read_one_line_refuses_a_nul_byte(tmp_path):
+    """Popen refuses an argv with an embedded NUL, but only after the guard wrote the ALLOWED line
+    (NEXT 623a nit 4)."""
+    with pytest.raises(CredError, match="without a NUL byte") as got:
+        read_one_line(plant_secret(tmp_path / "secrets", body=b"pw\x00x\n"))
+    assert "pw" not in str(got.value)
 
 
 # --- a site with and without the block -------------------------------------------

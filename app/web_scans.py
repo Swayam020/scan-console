@@ -430,7 +430,7 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
     if not range and not names:                             # a run has to have a target
         errors.append("give a range or at least one hostname")
     if eng is not None:
-        # no needs_credentialed: a profile never names `winreg`, the stage skips itself
+        # no needs_credentialed: a profile never names `winreg` explicitly, the stage skips itself
         errors.extend(_target_problems(eng, chosen, range, profile, now, names))
         profiles = list(eng.profiles)
     else:

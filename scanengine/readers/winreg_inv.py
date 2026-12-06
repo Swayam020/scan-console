@@ -53,9 +53,14 @@ WIN11_BUILD = 22000
 # A 64-bit host runs its own code natively and 32-bit code under WOW64, so its two views carry the
 # two architectures; a 32-bit host has only the one it booted with.
 X64_ARCHES = ("AMD64", "ARM64")
-# A key the host does not have at all reaches us as "other" (`ImpacketRemote`'s mapping). The 32-bit
-# view is commonly absent and an entry can be enumerated and then gone: neither is a failed read.
-ABSENT = "other"
+# A key the host does not have at all is the one internal kind, and it is raised ONLY by `open_key`
+# on impacket's own not-found status. The 32-bit view is commonly absent and an entry can be
+# enumerated and then gone: neither is a failed read. It is never reported: every other failure,
+# a stalled socket included, is one of ERRORS and fails the read.
+ABSENT = "absent"
+# The signal state is sticky: impacket has bare `except:` blocks, so a handler that raises `Abort`
+# can be swallowed. `_mapped` re-raises while this is set, and every loop checks it.
+_ABORTED = {"set": False}
 
 
 class RemoteError(Exception):
@@ -66,13 +71,30 @@ class RemoteError(Exception):
         self.kind = kind
 
 
-class Abort(Exception):
+class Abort(BaseException):
     """Raised by this module's own signal handlers (`_deadline`): the read is over, restore what it
-    started."""
+    started. A `BaseException` so no `except Exception` — ours or impacket's — can swallow it."""
 
     def __init__(self, kind: str):
         super().__init__(kind)
         self.kind = kind
+
+
+def _mark_aborted() -> None:
+    _ABORTED["set"] = True
+
+
+def _clear_abort() -> bool:
+    """Acknowledge an abort (the unwind has begun) and say whether one was set, so restore can
+    lower the transport's timeouts before its own calls."""
+    was = _ABORTED["set"]
+    _ABORTED["set"] = False
+    return was
+
+
+def _raise_if_aborted() -> None:
+    if _ABORTED["set"]:
+        raise Abort("timeout")
 
 
 class Remote(Protocol):
@@ -90,40 +112,48 @@ class Remote(Protocol):
 
 
 def read_host(remote: Remote, ip: str, now: str) -> dict:
-    """One host, one login, one read, in the shape `<run>/winreg.json` holds under `hosts`."""
+    """One host, one login, one read, in the shape `<run>/winreg.json` holds under `hosts`.
+
+    A read that fails keeps whatever it had read: `ok` is false and `error` names the failure, while
+    `os` and `programs` hold the partial facts, so a stage can count the host as failed and still
+    say what it saw. Every start or type change that was done — or merely tried, the reply cut
+    before it arrived — is undone in `finally`, and `restored` is false only when an undo failed."""
     before: dict | None = None
-    os_block: dict | None = None
-    programs: list[dict] = []
+    read: dict = {"os": None, "programs": []}
     error = "other"                     # only a read that reaches the end of the try clears it
-    started, was_type = False, None
+    started, start_tried, was_type = False, False, None
     try:
         state, start_type = remote.service_status(SERVICE)
         before = {"state": state, "start_type": start_type}
         if state != "running":
             if start_type == "disabled":
                 # `demand` is what lets the one start through; put back below, never left changed.
+                was_type = start_type          # recorded BEFORE the change it describes
                 remote.set_start_type(SERVICE, "demand")
-                was_type = start_type
+            start_tried = True                 # BEFORE the start: a cut reply may still have started it
             remote.start_service(SERVICE)
             started = True
-        os_block, programs = _read_registry(remote)
+        _read_registry(remote, read)
         error = None
     except (RemoteError, Abort) as exc:
-        error = exc.kind                # a host that will not answer is data, not a traceback
+        error = exc.kind if exc.kind in ERRORS else "other"   # a host that will not answer is data
     finally:
-        # every read that started the service stops it again, a read cut short included
-        restored = not started or _restore(remote, was_type)
-    return {"ip": ip, "ok": error is None, "error": error, "read_at": now, "os": os_block,
-            "programs": programs,
+        restored = True
+        if was_type is not None or start_tried:
+            restored = _restore(remote, was_type, start_tried, started)
+        _clear_abort()                     # the read is over: the next host starts un-aborted
+    return {"ip": ip, "ok": error is None, "error": error, "read_at": now, "os": read["os"],
+            "programs": read["programs"],
             "remote_registry": {"before": before, "started": started, "restored": restored}}
 
 
-def _read_registry(remote: Remote) -> tuple[dict, list[dict]]:
-    """The two reads that need a registry handle: the OS block, then the programs of its arch."""
+def _read_registry(remote: Remote, read: dict) -> None:
+    """The two reads that need a registry handle: the OS block, then the programs of its arch, into
+    `read` as they are found, so a failure late in the walk keeps the facts read before it."""
     hklm = remote.open_hklm()
     try:
-        os_block = _read_os(remote, hklm)
-        return os_block, _read_programs(remote, hklm, os_block["arch"])
+        read["os"] = _read_os(remote, hklm)
+        _read_programs(remote, hklm, read["os"]["arch"], read["programs"])
     finally:
         remote.close_key(hklm)
 
@@ -155,32 +185,42 @@ def _win11_name(product: str, build: int) -> str:
     return product
 
 
-def _read_programs(remote: Remote, hklm, host_arch: str) -> list[dict]:
-    """Both uninstall views as one list: nameless entries and Windows components gone, exact repeats
-    collapsed to one line each, the whole thing ordered by name and then version."""
-    found = _view(remote, hklm, UNINSTALL_KEY, "x64" if host_arch in X64_ARCHES else "x86")
-    found += _view(remote, hklm, WOW_KEY, "x86")     # a 32-bit host has no such key at all
+def _read_programs(remote: Remote, hklm, host_arch: str, found: list[dict]) -> None:
+    """Both uninstall views into `found`, the native one first: nameless entries and Windows
+    components gone, exact repeats collapsed to one line each, ordered by name and then version.
+    Appended as each entry is read, so a failure part way keeps the entries before it."""
+    before = len(found)
+    try:
+        _view(remote, hklm, UNINSTALL_KEY, "x64" if host_arch in X64_ARCHES else "x86", found)
+        _view(remote, hklm, WOW_KEY, "x86", found)     # a 32-bit host has no such key at all
+    finally:
+        if len(found) > before:               # a partial walk is still what was read, kept as read
+            _dedupe_and_sort(found, before)
+
+
+def _dedupe_and_sort(found: list[dict], start: int) -> None:
     seen, kept = set(), []
-    for entry in found:
+    for entry in found[start:]:
         mark = (entry["name"], entry["version"], entry["publisher"], entry["arch"])
         if mark not in seen:
             seen.add(mark)
             kept.append(entry)
-    return sorted(kept, key=lambda e: (e["name"].lower(), e["version"]))
+    found[start:] = sorted(kept, key=lambda e: (e["name"].lower(), e["version"]))
 
 
-def _view(remote: Remote, hklm, path: str, arch: str) -> list[dict]:
-    """One uninstall view's entries; a view the host does not have is one with nothing in it."""
+def _view(remote: Remote, hklm, path: str, arch: str, found: list[dict]) -> None:
+    """One uninstall view's entries into `found`; a view the host does not have is nothing in it."""
     try:
         with _key(remote, hklm, path) as view:
             names = list(remote.enum_subkeys(view))
-            found = [entry for name in names
-                     if (entry := _entry(remote, view, name, arch)) is not None]
+            for name in names:
+                _raise_if_aborted()
+                entry = _entry(remote, view, name, arch)
+                if entry is not None:
+                    found.append(entry)
     except RemoteError as exc:
         if exc.kind != ABSENT:
             raise
-        return []
-    return found
 
 
 def _entry(remote, view, name: str, arch: str) -> dict | None:
@@ -215,25 +255,44 @@ def _key(remote, parent, path: str):
         remote.close_key(opened)
 
 
-def _restore(remote: Remote, start_type: str | None) -> bool:
-    """Stop the service and undo the start-type change. A call that fails is one honest
-    `restored: false` and no exception: the read worked, and the service can be fixed by hand."""
+def _restore(remote: Remote, was_type: str | None, start_tried: bool, started: bool) -> bool:
+    """Put the service back: stop it when this read (or a start whose reply was cut) may have
+    started it, then undo a start-type change. A call that fails is one honest `restored: false`
+    and no exception: the read worked, and the service can be fixed by hand. It runs with the
+    abort acknowledged, so the restore itself is not refused by the sticky signal flag."""
+    was_aborted = _clear_abort()
+    if was_aborted and hasattr(remote, "tighten_timeout"):
+        remote.tighten_timeout()             # the guard kills at N+15 s: restore must fit inside it
     done = True
-    try:
-        remote.stop_service(SERVICE)
-    except (RemoteError, Abort):
-        done = False
-    if start_type is not None:              # it was disabled before this read; put it back that way
+    stop = started
+    if not started and start_tried:          # a cut reply: the host may be running regardless
         try:
-            remote.set_start_type(SERVICE, start_type)
+            state, _ = remote.service_status(SERVICE)
+            stop = state != "stopped"
+        except (RemoteError, Abort):
+            done = False
+            stop = True                      # a state we could not read is not proof it is stopped
+    if stop:
+        try:
+            remote.stop_service(SERVICE)
+        except (RemoteError, Abort):
+            done = False
+    if was_type is not None:                 # it was disabled before this read; put it back that way
+        try:
+            remote.set_start_type(SERVICE, was_type)
         except (RemoteError, Abort):
             done = False
     return done
 
 
+def _strip_nul(value):
+    """A transport string as impacket hands it over: REG_SZ data and key names carry their NUL."""
+    return value.rstrip("\x00") if isinstance(value, str) else value
+
+
 def _text(value) -> str:
     """A registry value as trimmed text: names come out of keys padded; absent is empty."""
-    return "" if value is None else str(value).strip()
+    return "" if value is None else str(_strip_nul(value)).strip()
 
 
 def _number(value) -> int:
@@ -256,6 +315,8 @@ START_TYPES = {0: "boot", 1: "system", 2: "auto", 3: "demand", 4: "disabled"}
 START_CODES = {name: code for code, name in START_TYPES.items()}
 SERVICE_NO_CHANGE = 0xFFFFFFFF          # every field of the config a read has no opinion about
 SERVICE_CONTROL_STOP = 0x1              # the one control a read sends, and the only one it may send
+KEY_READ = 0x20019                      # read a registry key, nothing wider: no write, no delete
+SERVICE_READ_CHANGE_START_STOP = 0x37   # query config/status, change config, start and stop: least privilege
 # The two failures that are an answer rather than a fault: the end of an enumeration, and a value the
 # host does not hold (`read_host` wants a None for that one, not a failed read).
 ENUM_DONE = ("ERROR_NO_MORE_ITEMS", "STATUS_NO_MORE_ITEMS")
@@ -280,7 +341,7 @@ def _kind_of(exc: BaseException, connecting: bool = False, started: bool = False
         return "auth-failed"                        # the credential, not the host: never retried
     if "ACCESS_DENIED" in codes:               # rpc_s_access_denied, STATUS_/ERROR_ACCESS_DENIED
         return "access-denied"
-    if "SERVICE_DOES_NOT_EXIST" in codes or "PIPES_AVAILABLE" in codes:
+    if "SERVICE_DOES_NOT_EXIST" in codes or "STATUS_PIPE_NOT_AVAILABLE" in codes:
         return "no-remote-registry"           # nothing behind the pipe: the service is not listening
     if connecting:                                   # any other status at login or at first connect
         return "smb-unreachable"
@@ -319,7 +380,8 @@ class ImpacketRemote(Remote):
         from impacket.smbconnection import SMBConnection
         with self._mapped(connecting=True):
             self._smb = SMBConnection(self.ip, self.ip, timeout=self.timeout)
-            self._smb.login(self.user, self.password, self.domain)
+            # one attempt: an NTLMv1 fallback is a second try (a second lockout) and a downgrade
+            self._smb.login(self.user, self.password, self.domain, ntlmFallback=False)
 
     def close(self) -> None:
         """Hand the handles back and log out. Nothing here raises: by now the read is over and what it
@@ -340,91 +402,123 @@ class ImpacketRemote(Remote):
             except Exception:                 # ... and a socket that went on its own is less; broad: a best-effort close may fail for any reason
                 pass
 
-    def _dce(self, pipe: str):
+    def _dce(self, pipe: str, uuid):
         """The bound DCE/RPC connection for one pipe, made on first use: `ncacn_np` over this login's
-        own SMB session, which is how one password buys two pipes and no second login."""
+        own SMB session, which is how one password buys two pipes and no second login. Impacket's
+        own order: `get_dce_rpc()`, `connect()` (which returns 1, never a DCE), `bind(uuid)`."""
         if pipe not in self._dces:
             from impacket.dcerpc.v5 import transport
             rpc = transport.DCERPCTransportFactory(f"ncacn_np:{self.ip}[{pipe}]")
-            rpc.set_smb_connection(self._smb)
-            dce = rpc.connect()
-            dce.bind()
+            rpc.set_smb_connection(self._smb)     # no second login: the pipe rides this session
+            dce = rpc.get_dce_rpc()
+            dce.connect()
+            dce.bind(uuid)
             self._dces[pipe] = dce
         return self._dces[pipe]
+
+    def tighten_timeout(self) -> None:
+        """After an abort, shorten the SMB socket's own timeout so the restore and the out-file
+        write fit inside the guard's N+15 s instead of each RPC waiting the full N."""
+        if self._smb is None:
+            return
+        try:
+            self._smb.setTimeout(5)
+        except Exception:                     # broad: a best-effort speed-up may fail for any reason; never fatal
+            pass
 
     @contextmanager
     def _mapped(self, connecting: bool = False):
         """Every call runs inside this, so an impacket failure leaves as a `RemoteError` carrying one
-        of ERRORS: `read_host` knows this module's two exception types and no others."""
+        of ERRORS: `read_host` knows this module's two exception types and no others. The abort flag
+        is checked on entry and again after the call, so a raised `Abort` that impacket's bare
+        `except:` swallowed is raised again rather than letting the read run on."""
         try:
+            _raise_if_aborted()
             yield
-        except (RemoteError, Abort):
-            raise                             # already one of ours, mapped or signalled
+            _raise_if_aborted()
+        except Abort:
+            self.tighten_timeout()
+            raise                             # a signal: the unwind must reach restore
+        except RemoteError:
+            raise                             # already mapped
         except Exception as exc:                # everything unexpected is "other", never a traceback; broad: every impacket failure becomes one RemoteError
             raise _failed(exc, connecting, self._started) from None
 
     # --- the registry side: five calls, four of them the read itself
 
     def open_hklm(self):
-        """HKLM itself: the one handle every key path below is relative to."""
+        """HKLM itself: the one handle every key path below is relative to, opened to read only."""
         from impacket.dcerpc.v5 import rrp
         with self._mapped():
-            base = rrp.hOpenLocalMachine(self._dce(WINREG))["BaseHandle"]
+            base = rrp.hOpenLocalMachine(self._dce(WINREG, rrp.MSRPC_UUID_RRP),
+                                         samDesired=KEY_READ)["phKey"]
         return base
 
     def open_key(self, parent, path: str):
-        """One key under another, in the read access `hBaseRegOpenKey` asks for by default."""
+        """One key under another, in KEY_READ. A key the host does not have is the ONE internal
+        `ABSENT`; any other open failure fails the read."""
         from impacket.dcerpc.v5 import rrp
         with self._mapped():
-            opened = rrp.hBaseRegOpenKey(self._dce(WINREG), parent, path)["OutHandle"]
+            try:
+                opened = rrp.hBaseRegOpenKey(self._dce(WINREG, rrp.MSRPC_UUID_RRP), parent, path,
+                                             samDesired=KEY_READ)["phkResult"]
+            except Exception as exc:        # broad: the not-found status is read from whatever impacket raised
+                if any(marker in _codes(exc) for marker in NO_SUCH_VALUE):
+                    raise RemoteError(ABSENT) from None
+                raise _failed(exc, started=self._started) from None
         return opened
 
     def enum_subkeys(self, key) -> list[str]:
         """One name at a time until the host runs out: `NO_MORE_ITEMS` is how an enumeration says it is
-        finished, so it ends this loop instead of failing the read."""
+        finished, so it ends this loop instead of failing the read. Every other failure fails the
+        read, and the sticky abort flag is checked each time round."""
         from impacket.dcerpc.v5 import rrp
         found, index = [], 0
         with self._mapped():
-            dce = self._dce(WINREG)
+            dce = self._dce(WINREG, rrp.MSRPC_UUID_RRP)
             while True:
+                _raise_if_aborted()
                 try:
                     answer = rrp.hBaseRegEnumKey(dce, key, index)
                 except Exception as exc:        # broad: the done code is read from whatever impacket raised
                     if any(marker in _codes(exc) for marker in ENUM_DONE):
                         return found
                     raise _failed(exc, started=self._started) from None
-                found.append(_text(answer["EnumKey"]["Name"]))
+                found.append(_strip_nul(answer["lpNameOut"]))
                 index += 1
 
     def query_value(self, key, name: str):
         """One value, decoded by impacket into text or an int. A name the host does not hold is the
-        protocol's None: a fact about the host, and not a failed read."""
+        protocol's None: a fact about the host, and not a failed read. `hBaseRegQueryValue` returns
+        `(type, data)`; only the data is wanted here."""
         from impacket.dcerpc.v5 import rrp
         with self._mapped():
             try:
-                answer = rrp.hBaseRegQueryValue(self._dce(WINREG), key, name)
+                answer = rrp.hBaseRegQueryValue(self._dce(WINREG, rrp.MSRPC_UUID_RRP), key, name)
             except Exception as exc:        # broad: the absent-value code is read from whatever impacket raised
                 if any(marker in _codes(exc) for marker in NO_SUCH_VALUE):
                     return None
                 raise _failed(exc, started=self._started) from None
-        return answer["Data"]
+        return _strip_nul(answer[1])
 
     def close_key(self, key) -> None:
         """A handle this transport opened, handed back: five opens, five closes, none left over."""
         from impacket.dcerpc.v5 import rrp
         with self._mapped():
-            rrp.hBaseRegCloseKey(self._dce(WINREG), key)
+            rrp.hBaseRegCloseKey(self._dce(WINREG, rrp.MSRPC_UUID_RRP), key)
 
     # --- the service-control side: one service, read, and the two changes a read may make
 
     def _service(self, name: str):
-        """The service's handle, under the scmanager handle, both opened once and held until `close`."""
+        """The service's handle, under the scmanager handle, both opened once and held until `close`.
+        The service is opened with query/change/start/stop only, never SERVICE_ALL_ACCESS."""
         from impacket.dcerpc.v5 import scmr
-        dce = self._dce(SVCCTL)
+        dce = self._dce(SVCCTL, scmr.MSRPC_UUID_SCMR)
         if self._manager is None:
-            self._manager = scmr.hROpenSCManagerW(dce)["ScManagerHandle"]
+            self._manager = scmr.hROpenSCManagerW(dce)["lpScHandle"]
         if name not in self._services:
-            self._services[name] = scmr.hROpenServiceW(dce, self._manager, name)["ServiceHandle"]
+            self._services[name] = scmr.hROpenServiceW(
+                dce, self._manager, name, dwDesiredAccess=SERVICE_READ_CHANGE_START_STOP)["lpServiceHandle"]
         return self._services[name]
 
     def service_status(self, name: str) -> tuple[str, str]:
@@ -433,9 +527,10 @@ class ImpacketRemote(Remote):
         `disabled` one may be touched, and only for the length of the read."""
         from impacket.dcerpc.v5 import scmr
         with self._mapped():
+            dce = self._dce(SVCCTL, scmr.MSRPC_UUID_SCMR)
             handle = self._service(name)
-            status = scmr.hRQueryServiceStatus(self._dce(SVCCTL), handle)["lpServiceStatus"]
-            config = scmr.hRQueryServiceConfigW(self._dce(SVCCTL), handle)["lpServiceConfig"]
+            status = scmr.hRQueryServiceStatus(dce, handle)["lpServiceStatus"]
+            config = scmr.hRQueryServiceConfigW(dce, handle)["lpServiceConfig"]
         return (STATES.get(status["dwCurrentState"], "unknown"),
                 START_TYPES.get(config["dwStartType"], "unknown"))
 
@@ -445,27 +540,42 @@ class ImpacketRemote(Remote):
         else about the service can come out of this call different."""
         from impacket.dcerpc.v5 import scmr
         with self._mapped():
-            scmr.hRChangeServiceConfigW(self._dce(SVCCTL), self._service(name), SERVICE_NO_CHANGE,
-                                        START_CODES[start_type], SERVICE_NO_CHANGE)
+            scmr.hRChangeServiceConfigW(self._dce(SVCCTL, scmr.MSRPC_UUID_SCMR), self._service(name),
+                                        SERVICE_NO_CHANGE, START_CODES[start_type], SERVICE_NO_CHANGE)
 
     def start_service(self, name: str) -> None:
         """The one start; `read_host` decides where it is needed and stops it again in its `finally`."""
         from impacket.dcerpc.v5 import scmr
         with self._mapped():
-            scmr.hRStartServiceW(self._dce(SVCCTL), self._service(name))
+            scmr.hRStartServiceW(self._dce(SVCCTL, scmr.MSRPC_UUID_SCMR), self._service(name))
         self._started = True          # from here, a registry that will not open is this service's doings
 
     def stop_service(self, name: str) -> None:
         """The one control a read sends: stop, which is the undo of the start above."""
         from impacket.dcerpc.v5 import scmr
         with self._mapped():
-            scmr.hRControlService(self._dce(SVCCTL), self._service(name), SERVICE_CONTROL_STOP)
+            scmr.hRControlService(self._dce(SVCCTL, scmr.MSRPC_UUID_SCMR), self._service(name),
+                                  SERVICE_CONTROL_STOP)
 
 
 # --- the command line: one host, one read, one file, and an exit code that says which it was
 
 PROG = "winreg-inv"                   # the tool's name: the first word of `--version`, too
 EXIT_OK, EXIT_HOST_ERROR, EXIT_USAGE = 0, 3, 2
+TIMEOUT_MIN, TIMEOUT_MAX = 10, 300    # the clause's own bounds: 0 would switch the alarm off
+
+
+def TimeoutSeconds(text: str) -> int:
+    """`--timeout` as an int the alarm can use and the clause allows: argparse answers anything else
+    with the usage exit code 2, before a host, a secret or a file is touched."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a whole number of seconds: {text!r}") from None
+    if not TIMEOUT_MIN <= value <= TIMEOUT_MAX:
+        raise argparse.ArgumentTypeError(
+            f"{value} is outside {TIMEOUT_MIN}..{TIMEOUT_MAX} seconds")
+    return value
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -480,8 +590,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--domain", default="", help="its domain; absent is a local account")
     parser.add_argument("--password-env", required=True, metavar="NAME",
                         help="the environment variable that holds the password")
-    parser.add_argument("--timeout", required=True, type=int,
-                        help="seconds for the whole read, alarm included")
+    parser.add_argument("--timeout", required=True, type=TimeoutSeconds,
+                        help="seconds for the whole read, alarm included: 10 to 300")
     parser.add_argument("--out", required=True, type=Path, help="the JSON file to write")
     parser.add_argument("--version", action="store_true",
                         help="print this reader's identity and stop: no host, no login, no file")
@@ -498,6 +608,7 @@ def _deadline(seconds: int):
     has had its turn."""
 
     def aborted(signum, frame):       # the two arguments the signal module hands a handler
+        _mark_aborted()               # sticky: a bare `except:` may swallow the raise below
         raise Abort("timeout")
 
     held = {sig: signal.signal(sig, aborted)
@@ -509,6 +620,7 @@ def _deadline(seconds: int):
         signal.alarm(0)               # nothing that happens next is the read's business
         for sig, handler in held.items():
             signal.signal(sig, handler)
+        _clear_abort()                # a signal handled inside this block is spent with it
 
 
 def _impacket_version() -> str:
@@ -516,10 +628,12 @@ def _impacket_version() -> str:
     here, in a function, because a version line must not be the reason the logic half cannot import;
     two spellings, because the package has kept the string in both places across its versions."""
     import impacket
-    for name in ("VERSION", "IMPACKET_VERSION", "__version__"):
-        value = getattr(impacket, name, None)
-        if value is not None:
-            return str(value)
+    for probe in (lambda: impacket.VERSION, lambda: impacket.IMPACKET_VERSION,
+                  lambda: impacket.__version__):
+        try:
+            return str(probe())
+        except AttributeError:
+            pass
     try:
         from impacket.version import VERSION       # ... or in a module of its own
         return str(VERSION)
@@ -532,8 +646,8 @@ def main(argv, remote_factory=ImpacketRemote) -> int:
     `--out`, and say what happened by exit code — 0 read, 3 the host answered with an error kind, 2 a
     usage error. `remote_factory` is the seam the tests drive; the default is the transport, so the
     program needs no argument for it and no test needs impacket, a network or a host."""
-    if "--version" in argv:                       # the identity probe: no target, so nothing to read
-        print(f"{PROG} {_impacket_version()}")
+    if argv == ["--version"]:                     # the identity probe, and exactly that: no target,
+        print(f"{PROG} {_impacket_version()}")    # no login, nothing a user or domain could smuggle in
         return EXIT_OK
     args = _parser().parse_args(argv)             # a command line that is not this one is argparse's 2
     password = os.environ.get(args.password_env)
@@ -550,9 +664,10 @@ def main(argv, remote_factory=ImpacketRemote) -> int:
             record = read_host(remote, args.target, _now())
     except (RemoteError, Abort) as exc:    # it never got as far as a call: the same object, less said
         record = _refused(args.target, exc.kind)
+    try:
+        _write(args.out, record)              # the answer lands BEFORE a close can stall
     finally:
-        remote.close()
-    _write(args.out, record)
+        remote.close()                        # best-effort: what it learned is already written
     return EXIT_OK if record["ok"] else EXIT_HOST_ERROR
 
 

@@ -35,6 +35,8 @@ CRED_METHODS = ("smb-registry",)
 CRED_TIMEOUT_MIN, CRED_TIMEOUT_MAX = 10, 300      # per host, seconds
 CRED_MAX_HOSTS_MIN, CRED_MAX_HOSTS_MAX = 1, 200
 CRED_TIMEOUT_DEFAULT, CRED_MAX_HOSTS_DEFAULT = 60, 20
+CRED_HOST_CAP = 1024                # a clause's total addresses, before any per-host expansion:
+                                    # four /24s, and the largest thing `cred_hosts` may walk
 
 
 class EngagementError(ValueError):
@@ -224,13 +226,17 @@ def _cred_hosts_value(value, where: str) -> tuple[str, ...]:
     if not isinstance(value, (list, tuple)) or not value:
         raise EngagementError(f"{where}: credentialed.hosts: must be a non-empty list of IPv4 "
                               "addresses or CIDRs")
-    hosts = []
+    hosts, total = [], 0
     for item in value:
         net = _net(item) if isinstance(item, str) else None
         if net is None:
             raise EngagementError(f"{where}: credentialed.hosts: {item!r} is not an IPv4 address "
                                   "or a strict IPv4 CIDR")
+        total += net.num_addresses
         hosts.append(str(net))
+    if total > CRED_HOST_CAP:
+        raise EngagementError(f"{where}: credentialed.hosts: names {total} addresses, over the "
+                              f"cap of {CRED_HOST_CAP} (NEXT 623a minor 5)")
     return tuple(hosts)
 
 
@@ -303,6 +309,22 @@ def _hosts_in_ranges(hosts, ranges, where: str) -> None:
         if net is None or not any(net.subnet_of(a) for a in allowed):
             raise EngagementError(f"{where}: credentialed.hosts: {text} is not inside this "
                                   "engagement's ranges")
+
+
+def _cred_hosts_clean(hosts, scope: Scope, where: str) -> None:
+    """Spec §3.3: a host the site denies or calls fragile may not be signed into, even though it is
+    inside the approved ranges. Checked at write time on the clause's networks; `cred_hosts` checks
+    again at run time, because both sets can change after approval."""
+    for text in hosts:
+        net = _net(text)
+        if net is None:
+            continue                      # already refused by _cred_hosts_value
+        if any(net.overlaps(d) for d in scope.deny):
+            raise EngagementError(f"{where}: credentialed.hosts: {text} overlaps a scope.deny "
+                                  "network")
+        if any(net.overlaps(f) for f in scope.fragile_nets()):
+            raise EngagementError(f"{where}: credentialed.hosts: {text} overlaps a scope.fragile "
+                                  "network")
 
 
 def cred_hosts(eng: Engagement, scope: Scope, method: str) -> list[str] | None:
@@ -531,11 +553,13 @@ def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
                           if intensity is not None else {}),
                        **({"credentialed": _credentialed_doc(credentialed)}
                           if credentialed is not None else {})})
-    _in_scope(site.scope(), eng.ranges, site, where)
+    scope = site.scope()
+    _in_scope(scope, eng.ranges, site, where)
     if eng.hosts:
         _hosts_approved(eng.hosts, site, where)
     if eng.credentialed is not None:
         _hosts_in_ranges(eng.credentialed.hosts, eng.ranges, where)
+        _cred_hosts_clean(eng.credentialed.hosts, scope, where)
     if f.exists():
         raise EngagementError(f"{f}: engagement already exists; write a new id rather than "
                               "overwrite an approval")

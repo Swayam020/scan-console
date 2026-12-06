@@ -24,12 +24,26 @@ from pathlib import Path
 
 SECRET_MAX_BYTES = 4096             # one password or key file, with room for a line ending
 CRED_KEYS = ("user", "domain", "secret_file")
-USER_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-DOMAIN_RE = re.compile(r"^[A-Za-z0-9.-]{1,64}$")
+# The first character is alphanumeric: a name that starts with "-" is an argument in a future
+# command line, not an account (NEXT 623a nit 1).
+USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+DOMAIN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$")
+# A key's text is quoted only when it looks like a plain lower-case setting name; anything else
+# (an access key id used as a key, a pasted value) is "an unknown key" (NEXT 464a m8). Shared with
+# cloudgate.py, which imports them from here so there is one copy.
+KEY_NAME_RE = re.compile(r"[a-z_][a-z0-9_]{0,39}")
+UNKNOWN_KEY = "an unknown key"
 
 
 class CredError(ValueError):
     pass
+
+
+def key_name(key) -> str:
+    """A key's own text when it is a plain lower-case setting name, else a fixed phrase: a value
+    pasted where a key belongs is never echoed (NEXT 464a m8)."""
+    text = str(key)
+    return text if KEY_NAME_RE.fullmatch(text) else UNKNOWN_KEY
 
 
 @dataclass(frozen=True)
@@ -47,7 +61,7 @@ def parse_cred(block, where: str) -> SiteCreds:
     well BE the secret. The path is kept as written; whether it may live there is the loader's rule."""
     if not isinstance(block, dict):
         raise CredError(f"{where}: cred must be a mapping of user, domain and secret_file")
-    unknown = sorted(str(k) for k in block if k not in CRED_KEYS)
+    unknown = sorted({key_name(k) for k in block if k not in CRED_KEYS})
     if unknown:
         raise CredError(f"{where}: cred: unknown key(s) {', '.join(unknown)} "
                         f"(known: {', '.join(CRED_KEYS)}); the secret is never in site.yml")
@@ -55,16 +69,23 @@ def parse_cred(block, where: str) -> SiteCreds:
     if user is None:
         raise CredError(f"{where}: cred.user is required")
     if not isinstance(user, str) or not USER_RE.fullmatch(user):
-        raise CredError(f"{where}: cred.user must be 1-64 characters of [A-Za-z0-9._-]")
+        raise CredError(f"{where}: cred.user must be 1-64 characters of [A-Za-z0-9._-], "
+                        f"starting with a letter or a digit")
     domain = block.get("domain")
     if domain is not None and (not isinstance(domain, str) or not DOMAIN_RE.fullmatch(domain)):
-        raise CredError(f"{where}: cred.domain must be 1-64 characters of [A-Za-z0-9.-], or absent")
+        raise CredError(f"{where}: cred.domain must be 1-64 characters of [A-Za-z0-9.-], "
+                        f"starting with a letter or a digit, or absent")
     secret = block.get("secret_file")
     if secret is None:
         raise CredError(f"{where}: cred.secret_file is required")
     if not isinstance(secret, str) or not secret.strip():
         raise CredError(f"{where}: cred.secret_file must be the path of a one-line secret file")
-    return SiteCreds(user=user, domain=domain, secret_file=Path(secret.strip()))
+    path = Path(os.path.expanduser(secret.strip()))
+    # A relative path is read against whatever the cwd is at read time, so it can leave every
+    # forbidden root between the load and the read (NEXT 464a m4; NEXT 623a minor 1).
+    if not path.is_absolute():
+        raise CredError(f"{where}: cred.secret_file must be an absolute path")
+    return SiteCreds(user=user, domain=domain, secret_file=path)
 
 
 def _opened(path: Path, where: str) -> tuple[int, os.stat_result]:
@@ -148,4 +169,6 @@ def read_one_line(path: Path) -> str:
         raise CredError(f"{path}: must hold exactly one line of text") from None
     if not line or "\n" in line or "\r" in line:      # empty, a blank line, or more than one line
         raise CredError(f"{path}: must hold exactly one line")
+    if "\x00" in line:                                # Popen refuses it, after the ALLOWED line
+        raise CredError(f"{path}: must hold text without a NUL byte")
     return line

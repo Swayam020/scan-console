@@ -239,6 +239,26 @@ from scanengine.stages import confirmed_only
 WINDOW_ENDED = "authorised window ended"   # engagement end or the free run's 8 h (D-24a)
 SECRET_IN_ARGV = "a value passed by environment appears in the arguments"
 REDACTED = "<redacted>"          # what an argument holding such a value is audited as
+# `env_extra` may add, or unset, only names in the product's own namespace: anything else could
+# override the guard's scrubbing, its caps or its pinned config (NEXT 623a minor 3). The one
+# planned key is SCAN_WINREG_PASSWORD.
+ENV_EXTRA_REFUSAL = "an environment variable the guard did not allow"
+ENV_EXTRA_RE = re.compile(r"SCAN_[A-Z0-9_]+")
+
+
+def secret_leaks(args, env_extra, log_name=None) -> list[bool]:
+    """One flag per checked string: True when that argument, or the log name, carries a value this
+    call would pass by environment. Guard.call and the test fake share this one check, so a stage
+    that would pass on the fake cannot be refused on every real host."""
+    secrets = [v for v in (env_extra or {}).values() if v]    # an empty value matches anything
+    checked = list(args) if log_name is None else [*args, log_name]
+    return [any(s in str(item) for s in secrets) for item in checked]
+
+
+def env_extra_bad_names(env_extra) -> list[str]:
+    """The keys outside `SCAN_[A-Z0-9_]+`, sorted. Key names only: they are product code, never a
+    value, so naming a refused one is safe in an audit line."""
+    return sorted(str(k) for k in (env_extra or {}) if not ENV_EXTRA_RE.fullmatch(str(k)))
 SIEM_SSH = "siem-ssh"            # the SIEM ssh call's name on its audit line (it is no scan tool)
 SSH = "ssh"                      # looked up on PATH, as scanengine/wazuh.py always has
 PINNED_CONFIG_TOOLS = ("nuclei", "httpx", "naabu")      # the tools that read a config.yaml under XDG_CONFIG_HOME/HOME
@@ -2393,7 +2413,11 @@ class Guard:
         """The environment a tool starts with: the engine's own, minus every variable that would let a
         tool upload results or fetch from outside, or route through a shell proxy (`scrubbed_environ`), plus the tool's own settings.
         `env_extra` is what this one call adds, or unsets when its value is None — the route a secret
-        takes, since an extra is never audited. No extra rebuilds exactly the environment main built."""
+        takes. Only product-namespace names (`SCAN_[A-Z0-9_]+`) may be added, so an extra can never
+        undo the guard's own environment. No extra rebuilds exactly the environment main built."""
+        bad = env_extra_bad_names(env_extra)
+        if bad:
+            raise Refused(f"{ENV_EXTRA_REFUSAL}: {', '.join(bad)}")
         base = scrubbed_environ()
         if tool in PINNED_CONFIG_TOOLS:
             base = {**base, "XDG_CONFIG_HOME": str(self._pinned_config_home(tool))}
@@ -2500,12 +2524,17 @@ class Guard:
         `env_extra`: variables this one call adds (or unsets when None) on top of the scrubbed
         environment — the route a secret takes. FIRST, before any REFUSED line can record the raw
         args: a call whose arguments carry any such value is refused and the line keeps a
-        placeholder, so a stage bug cannot put the secret in the audit log or on the command line."""
-        secrets = [v for v in (env_extra or {}).values() if v]      # an empty value matches anything
-        leaks = [any(s in a for s in secrets) for a in args]
+        placeholder, so a stage bug cannot put the secret in the audit log or on the command line.
+        An `env_extra` key outside `SCAN_[A-Z0-9_]+` is refused first, by name only."""
+        leaks = secret_leaks(args, env_extra, log_name)
+        redacted = [REDACTED if leak else a for a, leak in zip(args, leaks[:len(args)], strict=True)]
+        bad = env_extra_bad_names(env_extra)
+        if bad:
+            self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
+                         "reason": ENV_EXTRA_REFUSAL, "keys": bad})
+            raise Refused(ENV_EXTRA_REFUSAL)
         if any(leaks):
-            self._audit({"result": "REFUSED", "tool": tool,
-                         "args": [REDACTED if leak else a for a, leak in zip(args, leaks, strict=True)],
+            self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
                          "reason": SECRET_IN_ARGV})
             raise Refused(SECRET_IN_ARGV)
         return self._call(tool, args, log_name, timeout, exclusive=exclusive, env_extra=env_extra)

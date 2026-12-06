@@ -208,6 +208,15 @@ class FakeGuard:
         return tls_parallel_of(self.intensity or DEFAULT_INTENSITY)
 
     def call(self, tool, args, log_name, timeout=None, *, exclusive=False, env_extra=None):
+        # The real guard's two env_extra gates, mirrored so a stage test cannot pass a call the
+        # real guard refuses on every host (NEXT 623a minor 3, minor 4).
+        from scanengine.guard import (ENV_EXTRA_REFUSAL, SECRET_IN_ARGV, env_extra_bad_names,
+                                      secret_leaks)
+        from scanengine.grammar import Refused
+        if env_extra_bad_names(env_extra):
+            raise Refused(ENV_EXTRA_REFUSAL)
+        if any(secret_leaks(args, env_extra, log_name)):
+            raise Refused(SECRET_IN_ARGV)
         self.calls.append((tool, list(args)))
         self.exclusive.append(exclusive)
         if self.vet:

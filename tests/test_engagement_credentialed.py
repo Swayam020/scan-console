@@ -14,9 +14,11 @@ import yaml
 from scanengine import cli
 from scanengine.engagement import (CRED_METHODS, Credentialed, EngagementError, check,
                                    cred_hosts, engagement_checksum, load_engagement)
+from scanengine.site import load_site
 from test_cli import (APPROVER, COVERS, EID, NOW, RANGE, SITE, approve, stub_pipeline, use_site)
 from test_engagement import (APPROVED, END, START, base_doc, edited, load_doc, new,  # noqa: F401
                              site, write_doc)
+from test_site import make_site
 
 
 def _cred(hosts=("192.0.2.4/32",), methods=("smb-registry",), **kw):
@@ -119,15 +121,64 @@ def test_a_host_outside_the_ranges_is_refused_at_write_time(site):
         new(site, credentialed=_cred(hosts=("198.51.100.5/32",)))
 
 
+def _scoped_site(tmp_path, deny="192.0.2.250/32\n", fragile="192.0.2.50/32\n"):
+    """The lab site with scope.deny / scope.fragile chosen by the test, so an address can be inside
+    the engagement's ranges and still denied or fragile."""
+    make_site(tmp_path, name="scoped",
+              scopes={"scope.allow": "192.0.2.0/24\n", "scope.deny": deny,
+                      "scope.fragile": fragile})
+    return load_site("scoped", root=tmp_path)
+
+
+def test_a_denied_address_inside_the_clause_cannot_be_approved(tmp_path):
+    """NEXT 623a minor 6: spec §3.3 refuses a clause host inside scope.deny at write time, not only
+    the run-time drop."""
+    site = _scoped_site(tmp_path, deny="192.0.2.5/32\n")
+    with pytest.raises(EngagementError, match="scope.deny"):
+        new(site, credentialed=_cred(hosts=("192.0.2.4/30",)))
+
+
+def test_a_fragile_address_inside_the_clause_cannot_be_approved(tmp_path):
+    site = _scoped_site(tmp_path, fragile="192.0.2.5/32\n")
+    with pytest.raises(EngagementError, match="scope.fragile"):
+        new(site, credentialed=_cred(hosts=("192.0.2.4/30",)))
+
+
+def test_a_clause_over_the_address_cap_is_refused(site):
+    """NEXT 623a minor 5: `cred_hosts` expands address by address, so the clause's total address
+    count is capped before it can cost minutes and gigabytes (a /21 is 2048). The clause is parsed
+    before any range check, so a network outside the ranges still reaches the cap."""
+    write_doc(site, _clause_doc(site, hosts=("198.51.96.0/21",)))
+    with pytest.raises(EngagementError, match="cap of 1024"):
+        load_engagement(site, EID)
+
+
 # --- cred_hosts: the run-time brake ------------------------------------------------
 
-def test_cred_hosts_expands_a_cidr_and_drops_denied_fragile_and_out_of_range(site):
+def test_cred_hosts_expands_a_cidr_and_drops_what_is_outside_the_ranges(site):
     write_doc(site, _clause_doc(site, hosts=("192.0.2.4/30", "192.0.2.250/32",
                                              "192.0.2.50/32", "198.51.100.5/32")))
     eng = load_engagement(site, EID)
-    # the /30 expands to its two usable hosts .5 and .6; .250 is denied, .50 fragile, the last is
-    # outside eng.ranges (192.0.2.0/25)
+    # the /30 expands to its two usable hosts .5 and .6; .250, .50 and the last are all outside
+    # eng.ranges (192.0.2.0/25). The default site's deny/fragile hosts sit outside every range, so
+    # the deny and fragile drops are tested below, inside one.
     assert cred_hosts(eng, site.scope(), "smb-registry") == ["192.0.2.5", "192.0.2.6"]
+
+
+def test_cred_hosts_deny_wins_for_an_address_inside_the_range_and_the_clause(tmp_path):
+    """NEXT 623a must-fix 5: with the denied address inside both the ranges and the clause, only the
+    deny check can drop it. A cred_hosts that ignored `scope.allows` would return .5 as well."""
+    site = _scoped_site(tmp_path, deny="192.0.2.5/32\n")
+    write_doc(site, _clause_doc(site, hosts=("192.0.2.4/30",)))
+    eng = load_engagement(site, EID)
+    assert cred_hosts(eng, site.scope(), "smb-registry") == ["192.0.2.6"]
+
+
+def test_cred_hosts_fragile_wins_for_an_address_inside_the_range_and_the_clause(tmp_path):
+    site = _scoped_site(tmp_path, fragile="192.0.2.5/32\n")
+    write_doc(site, _clause_doc(site, hosts=("192.0.2.4/30",)))
+    eng = load_engagement(site, EID)
+    assert cred_hosts(eng, site.scope(), "smb-registry") == ["192.0.2.6"]
 
 
 def test_cred_hosts_all_dropped_is_an_empty_list_not_none(site):
