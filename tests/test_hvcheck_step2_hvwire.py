@@ -147,23 +147,104 @@ def test_tls_then_a_close_is_no_http(serve):
     assert go(srv).error == "no_http"
 
 
-def test_tls_then_silence_is_a_timeout_within_the_wall(serve):
-    srv = serve(lambda s, conn: (s.read_request(conn), time.sleep(3)))
-    t = time.monotonic()
-    a = go(srv, wall_s=1.0)
-    assert a.error == "timeout" and time.monotonic() - t < 2.5
+class _Ticks:
+    """hvwire's own clock, injected (NEXT 573): `monotonic` takes one fixed step per call, so the read's wall is
+    reached after a fixed number of reads and a loaded machine cannot stretch it. The old `time.monotonic() - t <
+    2.5` bounds failed at 2.6 s under load: the 1.0 s wall had passed on the real clock but the process was not
+    scheduled to notice it, and how long that takes is load's business, not the product's."""
+
+    def __init__(self, step: float = 0.1):
+        self.now, self.step = 1000.0, step
+
+    def monotonic(self) -> float:
+        now, self.now = self.now, self.now + self.step
+        return now
 
 
-def test_a_slow_drip_is_cut_at_the_wall(serve):
+class _RecordTimeouts:
+    """Every timeout the read gives its own sockets, recorded at settimeout and filtered to the sockets its register
+    hook is shown (NEXT 573 r1): a blocking recv's real bound is its socket's timeout, so the pin holds on a loaded
+    machine, where `seconds` (a count of injected clock reads) says nothing about the real wait. `values()` is the
+    last registered socket's list: the socket the final wait blocks on."""
+
+    def __init__(self, monkeypatch):
+        self._by_sock = []                                   # [(sock, [values])], in registration order
+        real = socket.socket.settimeout
+
+        def settimeout(sock, value):
+            for watched, values in self._by_sock:
+                if watched is sock:
+                    values.append(value)
+                    break
+            real(sock, value)
+        monkeypatch.setattr(socket.socket, "settimeout", settimeout)
+
+    def register(self, sock):
+        if not any(watched is sock for watched, _ in self._by_sock):
+            self._by_sock.append((sock, []))
+        return True
+
+    def values(self):
+        return self._by_sock[-1][1] if self._by_sock else []
+
+
+def test_tls_then_silence_is_a_timeout_within_the_wall(serve, monkeypatch):
+    """The server sends nothing after the handshake: the read is cut at the wall (its own clock, injected), never
+    waits for the server's silence to end. NEXT 573 r1: the timeouts the read gives its own sockets are recorded
+    too, and the largest is within the wall, so no real recv can outlast it however loaded the machine is. NEXT 573k:
+    the server is held silent until this test releases it, so a server close can never end the read first."""
+    monkeypatch.setattr(hvwire, "time", _Ticks())
+    release = threading.Event()
+
+    def silent(srv, conn):
+        release.wait(60)                                 # no server read: its 5 s conn timeout could close first
+
+    srv = serve(silent)
+    watch = _RecordTimeouts(monkeypatch)
+    try:
+        a = go(srv, wall_s=1.0, register=watch.register)
+    finally:
+        release.set()
+    assert a.error == "timeout", a
+    assert a.seconds <= 1.2, a.seconds                  # its own clock: the wall passed, no more than a step beyond
+    assert watch.values() and max(watch.values()) <= 1.0, watch.values()
+
+
+def test_a_slow_drip_is_cut_at_the_wall(serve, monkeypatch):
+    """A server that drips its body is cut at the read's wall (its own clock, injected), not when its drip ends: the
+    status line and the first bytes are taken, the rest of the body is not. NEXT 573k (r1 M3): the drip runs until
+    this test releases it, and a 60 s hang ceiling (the holds' class) records that it fired, so a starved read fails
+    by that named ceiling, never with a count of a real-time drip."""
+    monkeypatch.setattr(hvwire, "time", _Ticks())
+    release = threading.Event()
+
     def drip(s, conn):
-        s.read_request(conn)
         conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
-        for _ in range(50):
-            conn.sendall(b"x")
-            time.sleep(0.1)
+        while not release.is_set():
+            try:
+                conn.sendall(b"x")
+            except OSError:
+                pass                       # the read is gone at its wall: keep dripping until the test releases
+            time.sleep(0.02)
+
     srv = serve(drip)
-    t = time.monotonic()
-    assert go(srv, wall_s=1.0).error == "timeout" and time.monotonic() - t < 2.5
+    fired = threading.Event()
+
+    def hang_ceiling():
+        fired.set()
+        release.set()
+
+    watchdog = threading.Timer(60.0, hang_ceiling)     # the holds' class: a named hang ceiling, never a pass bound
+    watchdog.start()
+    try:
+        a = go(srv, wall_s=1.0)
+    finally:
+        release.set()
+        watchdog.cancel()
+    assert not fired.is_set(), ("hang ceiling 60 s fired before exchange() returned: the read did not reach its 1 s "
+                                "wall (the drip was still running)")
+    assert a.error == "timeout", a
+    assert a.seconds <= 1.2, a.seconds                  # its own clock: the wall passed, no more than a step beyond
 
 
 def test_a_partial_body_is_incomplete(serve):
@@ -199,16 +280,24 @@ def test_the_tls_context_is_tls12_plus_unverified_and_ticketless():
 
 
 def test_register_sees_every_socket_and_a_shutdown_stops_the_read(serve):
-    """The guard registers each socket so Stop can shut it down mid-read."""
-    srv = serve(lambda s, conn: (s.read_request(conn), time.sleep(4)))
+    """The guard registers each socket so Stop can shut it down mid-read. NEXT 573 r1: the server is held silent
+    until this test releases it, so a read that missed the shutdown has no server close to end it and can only reach
+    the wall ("timeout", refused below); the old server slept 4 s and closed, and that close made a missed shutdown
+    look like a clean "no_http"."""
+    release = threading.Event()
+    srv = serve(lambda s, conn: (s.read_request(conn), release.wait(60)))
     seen = []
 
     def register(sock):
         seen.append(sock)
         threading.Timer(0.3, lambda: _shut(sock)).start()
-    t = time.monotonic()
-    a = go(srv, register=register, unregister=lambda sock: None)
-    assert seen and a.error in ("no_http", "incomplete", "tls", "reset") and time.monotonic() - t < 3
+    try:
+        a = go(srv, register=register, unregister=lambda sock: None)
+    finally:
+        release.set()
+    # the shutdown ends the read with one of its named errors: "timeout" is the wall, i.e. the shutdown missed the
+    # socket the read actually blocks on (mutant HV3), so it is refused by name.
+    assert seen and a.error in ("no_http", "incomplete", "tls", "reset") and a.error != "timeout", a
 
 
 def _shut(sock):

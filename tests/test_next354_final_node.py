@@ -8,6 +8,7 @@ import subprocess
 
 import pytest
 import ui_fixture
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 from test_safety_next201_history_rereads_on_stop_node import SLOT_IMPORT, UI
 
@@ -105,7 +106,7 @@ def test_a_knowledge_base_that_arrives_after_boot_is_read_by_load(tmp_path, shap
     (tmp_path / "b.json").write_text(json.dumps(end))
     path, env = _node()
     r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), str(tmp_path / "a.json"), str(tmp_path / "b.json")],
-                       capture_output=True, text=True, env=env, timeout=60)
+                       capture_output=True, text=True, env=env, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr[-2000:]
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["missing"] is missing and out["kb"] == end["knowledge_base"], out
@@ -116,7 +117,7 @@ def _page(tmp_path, page, snap, shape):
     (tmp_path / "h.mjs").write_text(HARNESS)
     path, env = _node()
     r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps({"page": page, "snap": snap, "shape": shape})],
-                       capture_output=True, text=True, env=env, timeout=60)
+                       capture_output=True, text=True, env=env, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr[-2000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -190,7 +191,7 @@ def test_the_vulnerabilities_known_exploited_card_says_not_checked_when_the_list
         (tmp_path / sub / "h.mjs").write_text(SUMMARY)
         path, env = _node()
         r = subprocess.run([path, str(tmp_path / sub / "h.mjs"), root.as_uri(), json.dumps({"snap": _live(snap) if live else snap})],
-                           capture_output=True, text=True, env=env, timeout=60)
+                           capture_output=True, text=True, env=env, timeout=NODE_TIMEOUT)
         assert r.returncode == 0, r.stderr[-2000:]
         html = json.loads(r.stdout.strip().splitlines()[-1])["html"]
         return html.split('class="panel vn-kevcard"')[1].split("</section>")[0]

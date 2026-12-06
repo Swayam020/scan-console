@@ -1,0 +1,10 @@
+{
+ "service": {"state": "running", "start_type": "auto"},
+ "keys": {
+  "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion": {"values": {"ProductName": "Windows 10 Pro", "DisplayVersion": "22H2", "CurrentBuild": "19045", "UBR": 6466, "EditionID": "Professional"}},
+  "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment": {"values": {"PROCESSOR_ARCHITECTURE": "AMD64"}},
+  "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall": {"subkeys": []},
+  "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall": {"subkeys": []}
+ },
+ "fail_error": {"open_key": "access-denied"}
+}

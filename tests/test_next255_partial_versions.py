@@ -21,6 +21,7 @@ from app import feedview
 from app.feedview import FileMemo, lan_view, snapshot
 from app.manager import STOP_MARKER
 from helpers import FakeGuard, make_ctx, nmap_xml, xhost, xport
+from node_timeout import NODE_TIMEOUT
 from scanengine.guard import Stopped
 from scanengine.intensity import SCALE, TODAY
 from scanengine.pipeline import run_pipeline
@@ -302,8 +303,8 @@ def test_red12_pin_nothing_new_reaches_lan(tmp_path):
     assert feedview.LAN_TOP == ("id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external",
                                 "duration", "events", "totals", "coverage", "shape", "progress", "stop_unconfirmed",
                                 "not_exact_recorded")   # NEXT 278's one bool (a4a0ccc5), on feat/ui-tonight before 255 landed
-    assert feedview.LAN_PATCH == ("role", "role_provisional", "ports", "names", "smb", "smb_signing", "http", "web", "tls_issues",
-                                  "ssh", "wazuh", "wazuh_checked")
+    assert feedview.LAN_PATCH == ("role", "role_provisional", "unknown_why", "ports", "names", "smb", "smb_signing", "http", "web",
+                                  "tls_issues", "ssh", "wazuh", "wazuh_checked")
     assert feedview.LAN_PORT == ("port", "proto", "service", "product", "version")
 
 
@@ -360,7 +361,7 @@ def _pages(tmp_path, snap):
     path, env = NODE
     ui = (Path(__file__).resolve().parents[1] / "app" / "static" / "ui").as_uri()
     r = subprocess.run([path, str(tmp_path / "h.mjs"), ui, str(tmp_path / "snap.json")], env=env, capture_output=True, text=True,
-                       timeout=60)
+                       timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -499,9 +500,9 @@ def test_s3_finished_lists_are_never_printed():
     src = (Path(__file__).resolve().parents[1] / "scanengine" / "templates" / "report-main.html").read_text()   # 168 R1: v2 p8
     start = src.index("{% macro counts_cell")
     end = src.index("{%- endmacro %}", start) + len("{%- endmacro %}")
-    from scanengine.report import count_word
+    from scanengine.report import count_cell
     env = Environment()
-    env.filters["count_word"] = lambda kv: count_word(*kv)          # r7d: the cell prints each count through report.count_word
+    env.filters["count_cell"] = lambda kv: count_cell(*kv)          # NEXT 507: the cell prints client words through report.count_cell
     cell = env.from_string(src[start:end] + "{{ counts_cell(c) }}").render(c=counts, counts_not_shown=COUNTS_NOT_SHOWN)
     shown = json.dumps({k: v for k, v in counts.items() if k not in COUNTS_NOT_SHOWN})       # analyst.py's S: fact filter
     for text in (cell, shown):
@@ -866,8 +867,9 @@ def test_r4_the_hold_is_an_allow_list_and_every_condition_is_in_exactly_one_set(
     from app import feedview
     from scanengine import rules
     assert feedview.SAFE_CONDITIONS == {"ports_all", "ports_any", "ports_none", "ports_only", "mac_private", "vendor_regex",
-                                        "wazuh", "wazuh_status", "smbv1", "smb_dc", "tls_ids_any", "tls_severity_at_least",
-                                        "ssh_fail"}   # ports_none: NEXT 315; ports_only, mac_private: NEXT 332
+                                        "vendor_not_regex", "wazuh", "wazuh_status", "smbv1", "smb_dc", "tls_ids_any",
+                                        "tls_severity_at_least", "ssh_fail"}
+    # ports_none: NEXT 315; ports_only, mac_private: NEXT 332; vendor_not_regex: NEXT 494 r1 (same OUI data as vendor_regex)
     assert "smb_signing" in feedview.HELD_CONDITIONS and "name_regex" in feedview.HELD_CONDITIONS
     for key in rules.ROLE_CONDITIONS - {"role_in"}:            # every condition a role or finding rule may carry
         assert (key in feedview.SAFE_CONDITIONS) != (key in feedview.HELD_CONDITIONS), key

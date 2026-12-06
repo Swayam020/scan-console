@@ -6,7 +6,8 @@ runs tree it reads, so engine and console cannot drift apart — watches the chi
 folder the engine writes, and can stop a run — politely with SIGINT first, then by killing the
 whole process group, the engine's and every tool group the guard recorded, re-reading that list
 until a pass finds no new group. A run whose engine is already gone is stopped rather than refused:
-`kill_tool_groups` reaches the groups the guard left behind, but kills a group only once its leader
+`kill_tool_groups` reaches the groups the guard left behind, but kills a group only once a process
+in it — its leader, or a member when the leader is gone (NEXT 190 a: a tool that forks workers) —
 is checked to be one of this run's tools still, because a pid written down minutes ago may be some
 unrelated program's by now. A line of that list that is not 1 to 10 ASCII digits worth 1 .. 2**31-1
 — a torn append, two pids run together, a hand-edit, bytes that are not text — names no group this
@@ -44,7 +45,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal, Protocol, cast
 
 from app import quickstart_launch
 from app.quickstart_launch import QUICKSTART_DIR, QuickstartLauncher, build_argv, call_paths, launch
@@ -82,18 +83,18 @@ def sweep_run_raw(runs_root: Path, run_dir: Path) -> int:
                   "args": [target[:200]], "reason": reason, "by": "console"}
         try:
             audit_append(runs_root / run_dir.parent.name / "audit.jsonl", record)
-        except Exception:                                  # noqa: BLE001 — an audit that cannot be written never raises
+        except Exception:  # noqa: BLE001  # broad: an audit line that cannot be written only warns; it never aborts the sweep or a stop
             LOG.warning("run %s: a SCRUB-FAILED line could not be written", run_dir.name)
 
     def scrub(path: Path) -> None:
         try:
             _guard.scrub_raw_output(path)
-        except Exception as exc:                           # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001  # broad: a scrub failure of one file becomes its SCRUB-FAILED audit line; the sweep goes on
             audit(str(path), f"the raw exchange could not be dropped from the output: {exc}")
     try:
         _guard.sweep_listed(run_dir, scrub,
                             failed=lambda rel, exc: audit(rel, f"a listed output path could not be read: {exc}"))
-    except Exception:                                      # noqa: BLE001 — a sweep never aborts a stop or a reap
+    except Exception:  # noqa: BLE001  # broad: a failed sweep never aborts a stop or a reap; the failure is logged
         LOG.exception("run %s: the raw-output sweep failed", run_dir.name)
     return len(failed)
 
@@ -115,7 +116,7 @@ def record_run_raw(runs_root: Path, run_dir: Path, lock=None) -> None:
             if new != counts:
                 web.counts = new
                 state.save(run_dir)
-    except Exception:                                      # noqa: BLE001 — an unreadable run.json: the audit lines stand
+    except Exception:  # noqa: BLE001  # broad: an unreadable run.json never aborts cleanup; the audit lines already written stand
         LOG.warning("run %s: the raw-output count could not be written to run.json", run_dir.name)
 
 # SAFETY NEXT 162 (pen 22:01): the client's LAN console is its own process with its own manager, so it never sees this
@@ -215,6 +216,12 @@ STAGE_LOGS = {"discover": ("discover.log", "arp.txt"), "ports": ("naabu.log", "p
               "versions": ("versions.log", "versions/*.log"), "smb": ("smb.log",),
               "web": ("httpx.log", "web-pass-a.log", "web-pass-b.log"), "tls": ("tls/*.log",), "ssh": ("ssh/*.log",)}
 TOOL_KILL_PASSES = 5        # re-reads of tool-pgids in a forced kill: a tool may still be starting
+# NEXT 246b: the busy rule's look-again at a live pid whose cmdline reads empty (NEXT 324's execve window: a
+# second console can read this console's just-written `.quickstart/<id>.pid` while the child is still inside
+# execve, before the kernel lays out argv). 4 reads, at most 3 x 10 ms = ~30 ms of wait, then the pid counts
+# as an engine: a start in doubt is refused, never allowed.
+ENGINE_ARGV_LOOKS = 4
+ENGINE_ARGV_LOOK_WAIT = 0.01
 KILLED_BY_CONSOLE = "killed by console"        # what a forced kill leaves on the stage under way
 GONE_STOPPED_BY_CONSOLE = "engine gone, stopped by console"   # a run its engine left `running`
 # the stages an engine still runs after its stop (scanengine/pipeline.py: the local KB lookup and the
@@ -426,6 +433,14 @@ def _engine_gone(run_dir: Path) -> bool | None:
 
 
 def _kill_group(pgid: int) -> None:
+    """SIGKILL every process in that group. pgid 1 would be os.kill(-1, ...): every process this user may
+    signal; 0 or a negative number names the caller's own group, and this console's own group
+    (os.getpgrp()) would be itself. Each is refused here, with a logged line, before the kernel is
+    asked: defence in depth, because every target this module signals is a tool-pgids line that already
+    passed _pgid and the scans (NEXT 190 a r1 n4)."""
+    if pgid <= 1 or pgid == os.getpgrp():
+        LOG.warning("refusing to kill process group %d: it is this console's own group or every process", pgid)
+        return
     try:
         os.killpg(pgid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
@@ -498,6 +513,119 @@ def _proc_argv(pid: int) -> list[str] | None:
     return _argv_parts(raw) or None
 
 
+try:
+    _CLK_TCK = os.sysconf("SC_CLK_TCK")        # /proc/<pid>/stat starttime is in these ticks per second
+except (AttributeError, OSError, ValueError):
+    _CLK_TCK = 100
+
+
+def _proc_pids() -> list[int]:
+    """Every pid /proc lists, or [] when it cannot be listed (no procfs, or not ours to read): the
+    member scan of NEXT 190 a proves nothing on a host that cannot be asked."""
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return []
+    pids = []
+    for name in names:
+        if not (name.isascii() and name.isdigit()):
+            continue
+        try:
+            pids.append(int(name))
+        except ValueError:                     # a name past int()'s 4300-digit limit: no pid
+            continue
+    return pids
+
+
+def _stat_group(pid: int) -> tuple[bytes, int, int, int] | None:
+    """(state letter, process group, session id, starttime) from ONE /proc/<pid>/stat read, parsed
+    after the last ')' (comm may hold ')' and any byte, as `_stat_state` reads it); None when the
+    file cannot be read or parsed. starttime is field 22: clock ticks since boot (`_CLK_TCK` a
+    second). NEXT 190 a reads the group, the session and the start together, in one read."""
+    try:
+        stat_line = Path(f"/proc/{pid}/stat").read_bytes()
+    except OSError:
+        return None
+    parts = stat_line.rsplit(b")", 1)
+    fields = parts[1].split() if len(parts) == 2 else []
+    if len(fields) < 20:                       # state .. starttime (field 22 overall) must all be there
+        return None
+    try:
+        return fields[0], int(fields[2]), int(fields[3]), int(fields[19])
+    except ValueError:
+        return None
+
+
+def _proc_uptime() -> float | None:
+    """Seconds since boot, from /proc/uptime's first field; None when it cannot be read."""
+    try:
+        return float(Path("/proc/uptime").read_text(encoding="ascii").split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _group_maybe_alive(pgid: int) -> bool:
+    """Whether any process is still in that process group, asked with signal 0 (which delivers
+    nothing): False when the kernel says no process is in it (ESRCH) or none of it is ours to signal
+    (EPERM: this console starts its tools as itself, so a group with no process of ours cannot be one
+    of its tools' groups); True otherwise, including when the question itself fails (the /proc scan
+    that follows signals nothing, and only a proved group is ever killed). pgid 1 is never asked:
+    os.kill(-1, 0) means EVERY process, and no guard-started tool can be pid 1 (the scan skips it too)."""
+    if pgid <= 1:
+        return False
+    try:
+        os.kill(-pgid, 0)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+    except (OverflowError, ValueError):
+        return False                           # a number the kernel refuses names no group
+    except OSError:
+        return True
+
+
+def _groups_with_run_tools(pgids: set[int], exes: set[str],
+                           started: str | None) -> tuple[set[int], set[int]]:
+    """One /proc pass over the recorded groups; (proved, may-be). A member proves its group when it
+    is live (state not Z/X), its process group AND its session are the recorded pgid (the guard puts
+    every tool in its own session, so pgrp == sid == the recorded pid) and its exe or argv[1] resolves
+    to a path run.json recorded (`_is_run_tool`, the leader's own check). A group whose own leader
+    (pid == pgrp) read live in this pass is never proved by a member (MF1): a live leader that failed
+    the kill's own check is positive evidence that the group is not, or is no longer, the run's tool (a
+    reused pgid, or the leader exec'd into another binary), so its proof is moved to may-be and it is
+    never signalled. A member that cannot be proved but started at or after the run's start
+    (`_started_after_run`, fail closed) puts its group in may-be: such a group reads live (a stop never
+    says stopped while it can still scan) but is never signalled, because it cannot be proved this
+    run's tool. A member failing pgrp, session or starttime proves nothing. pgid 1 is skipped (init's
+    group; no tool is pid 1). Never raises; a host without procfs proves nothing."""
+    proved: set[int] = set()
+    maybe: set[int] = set()
+    led: set[int] = set()                      # groups whose own leader row read live in this pass
+    wanted = {pgid for pgid in pgids if pgid > 1}
+    if not wanted:
+        return proved, maybe
+    for pid in _proc_pids():
+        got = _stat_group(pid)
+        if got is None:
+            continue
+        state, pgrp, sid, start_ticks = got
+        if pgrp == pid and pgrp in wanted and state not in (b"Z", b"X"):
+            led.add(pgrp)                      # noted before the proved skip: a live leader blocks a member's proof
+        if pgrp not in wanted or pgrp in proved or sid != pgrp or state in (b"Z", b"X"):
+            continue
+        try:
+            run_tool = _is_run_tool(pid, exes)
+        except (OSError, OverflowError, ValueError):
+            run_tool = False
+        if run_tool:
+            proved.add(pgrp)
+        elif pgrp not in maybe and _started_after_run(start_ticks, started):
+            maybe.add(pgrp)
+    maybe |= proved & led
+    proved -= led
+    return proved, maybe
+
+
 PGID_MAX = 2 ** 31 - 1                                     # the largest pid_t
 
 
@@ -540,7 +668,7 @@ def _tools_launched(run_dir: Path) -> bool:
     a line, or cannot be read, or the check itself fails (fail closed). Never raises."""
     try:
         lines = _tool_pgid_read(run_dir)
-    except Exception:                                      # noqa: BLE001 — cannot tell: launched
+    except Exception:  # noqa: BLE001  # broad: cannot tell means launched=True: the left-tool check keeps its refusal (fail closed)
         return True
     return lines is None or bool(lines)
 
@@ -557,7 +685,7 @@ def _tool_pgid_junk(run_dir: Path) -> list[str]:
     return list(dict.fromkeys(line for line in _tool_pgid_lines(run_dir) if _pgid(line) is None))
 
 
-def _tool_exes(tools: dict) -> set[str]:
+def _tool_exes(tools: dict | None) -> set[str]:
     """Every binary path the run recorded in run.json, resolved the way /proc resolves an exe. A
     `tools` that is not a mapping (a hand-edited or torn run.json: null, a list) records none."""
     exes = set()
@@ -578,7 +706,7 @@ def _is_run_tool(pgid: int, exes: set[str]) -> bool:
     if _proc_exe(pgid) in exes:
         return True
     argv = _proc_argv(pgid)
-    return bool(argv) and len(argv) > 1 and os.path.realpath(argv[1]) in exes
+    return argv is not None and len(argv) > 1 and os.path.realpath(argv[1]) in exes
 
 
 def _leads_as_run_tool(pgid: int, exes: set[str]) -> bool:
@@ -619,62 +747,133 @@ def _starting_as_run_tool(pgid: int, exes: set[str]) -> bool:
         return False
 
 
-def _live_tool_groups(run_dir: Path, tools: dict | None, pgids: list[int] | None = None) -> list[int]:
-    """The groups of this run's tool-pgids (or of `pgids`, already read) that are still one of its
-    tools (`_leads_as_run_tool`): asked, never signalled. A zombie leader resolves to no exe and no
-    argv, so a killed group whose leader is not reaped yet is not counted."""
+def _live_tool_groups(run_dir: Path, tools: dict | None, pgids: list[int] | None = None,
+                      *, started: str | None) -> list[int]:
+    """The groups of this run's tool-pgids (or of `pgids`, already read) that are still this run's,
+    asked, never signalled. A group is live while a leader proves (`_leads_as_run_tool`), a member
+    proves (`_groups_with_run_tools`), or — fail closed, NEXT 190 a, the pen's ruling — a live member
+    in the recorded session started at or after the run's start even though it cannot be proved: that
+    group is reported live (the hold says TOOL_LEFT_RUNNING, `_tools_gone` stays False, a stop never
+    says stopped) but `kill_tool_groups` never signals it. A group whose own live leader failed the
+    kill's own check is only ever may-be, never proved by a member (MF1). A zombie leader resolves to
+    no exe and no argv, so a killed group whose leader is not reaped yet is not counted; a zombie member
+    is not counted either (it cannot scan). One /proc pass answers every unproved group; a group the
+    kernel no longer has is skipped without one (`_group_maybe_alive`). `started` (run.json's stamp) is
+    keyword-only and has no default: a caller cannot silently lose the fail-closed liveness rule."""
     exes = _tool_exes(tools)
-    return [pgid for pgid in (_tool_pgids(run_dir) if pgids is None else pgids)
-            if _leads_as_run_tool(pgid, exes)]
+    groups = _tool_pgids(run_dir) if pgids is None else pgids
+    live = {pgid for pgid in groups if _leads_as_run_tool(pgid, exes)}
+    rest = [pgid for pgid in groups if pgid not in live and _group_maybe_alive(pgid)]
+    if rest:
+        proved, maybe = _groups_with_run_tools(set(rest), exes, started)
+        live |= proved | maybe
+    return [pgid for pgid in groups if pgid in live]
 
 
 def kill_tool_groups(run_dir: Path, tools: dict | None,
-                     skip: frozenset[int] | set[int] = frozenset(), pending: list[int] | None = None) -> list[int]:
-    """Kill the tool groups this run's guard recorded whose leader is still one of its tools, and
-    return the pgids killed (audit 1, 14 Nov).
+                     skip: frozenset[int] | set[int] = frozenset(), pending: list[int] | None = None,
+                     *, started: str | None) -> list[int]:
+    """Kill the tool groups this run's guard recorded, one of whose processes is still proved to be
+    one of its tools, and return the pgids killed (audit 1, 14 Nov).
 
     A guard starts every tool in its own session, so killing the engine never reaches it, and an
     engine that was SIGTERM'd, OOM-killed or crashed leaves nmap, naabu and nuclei firing at the
     client network with nothing left to stop them. By then a recorded pid may have been recycled, so
-    a group is killed only when that pid still leads its own session AND its leader resolves — by
-    /proc/<pid>/exe, or by argv[1] for a script — to a path run.json recorded for this run's tools.
-    Anything else is left running and named in the log; a group that has already died, that is not
-    ours to signal, or a machine without procfs is skipped, never an error. `skip`: groups an earlier
-    pass already handled, so a re-read of the list neither re-checks nor re-logs them. `pending` (NEXT 324): a group left
-    alone because its leader is still starting (`_starting_as_run_tool`: mid-exec, the env hop, or matching only on a
-    later read) is appended there too, so the caller looks again; it is never killed on that reading."""
+    a group is killed only when a process in it still belongs to the recorded session (pgrp == sid ==
+    the recorded pgid) AND resolves — by /proc/<pid>/exe, or by argv[1] for a script — to a path
+    run.json recorded for this run's tools: its living leader (the old check), or any member of it
+    (NEXT 190 a: a tool that forks workers; its leader may be gone while they still run). A member
+    never proves a group whose own leader read live and failed the kill's own check (MF1): such a
+    group is only may-be and is never signalled. Anything else is left running and named in the log;
+    a group that has already died, that is not ours to signal, or a machine without procfs is skipped,
+    never an error. A group that reads live only because a member started with the run but cannot be
+    proved (the pen's fail-closed ruling) is never signalled: the callers keep saying TOOL_LEFT_RUNNING
+    for it. `skip`: groups an earlier pass already handled, so a re-read of the list neither re-checks
+    nor re-logs them. `pending` (NEXT 324): a group left alone because its leader is still starting
+    (`_starting_as_run_tool`: mid-exec, the env hop, or matching only on a later read) is appended
+    there too, so the caller looks again; it is never killed on that reading, and it is checked before
+    may-be so a leader still starting inside a may-be group is never marked seen. `started` (run.json's
+    stamp, for the fail-closed rule) is keyword-only and has no default: a caller cannot silently lose
+    fail-closed liveness."""
     killed, exes = [], _tool_exes(tools)
-    for pgid in _tool_pgids(run_dir):
-        if pgid in skip:
-            continue
-        # a group that is gone (ProcessLookupError), not ours (PermissionError) or a machine without
-        # procfs (FileNotFoundError) is an OSError of some kind, and a number the kernel call refuses
-        # outright is an OverflowError or ValueError: all of them a skip
-        if not _leads_as_run_tool(pgid, exes):
-            if pending is not None and _starting_as_run_tool(pgid, exes):
-                pending.append(pgid)
-                LOG.info("pgid %d is starting (not identified yet); looked at again", pgid)
-                continue
+    groups = [pgid for pgid in _tool_pgids(run_dir) if pgid not in skip]
+    rest = []
+    for pgid in groups:                        # the leader's own check first: a proved group needs no scan
+        if _leads_as_run_tool(pgid, exes):
+            _kill_group(pgid)
+            killed.append(pgid)
+        else:
+            rest.append(pgid)
+    proved: set[int] = set()
+    maybe: set[int] = set()
+    if rest:                                   # one /proc pass for every remaining group
+        scan = [pgid for pgid in rest if _group_maybe_alive(pgid)]
+        if scan:
+            proved, maybe = _groups_with_run_tools(set(scan), exes, started)
+    for pgid in rest:
+        if pgid in proved:                     # a member is the run's tool: the group kill reaches it
+            _kill_group(pgid)
+            killed.append(pgid)
+        elif pending is not None and _starting_as_run_tool(pgid, exes):
+            pending.append(pgid)
+            LOG.info("pgid %d is starting (not identified yet); looked at again", pgid)
+        elif pgid in maybe:                    # live, not proved: never signalled (pen ruling, NEXT 190 a)
+            LOG.warning("pgid %d has a live member that may be one of the run's tools; not killed", pgid)
+        else:
             LOG.warning("pgid %d is no longer a scan tool; not killed", pgid)
-            continue
-        _kill_group(pgid)
-        killed.append(pgid)
     return killed
+
+
+def _parse_stamp(stamp: str | None) -> datetime | None:
+    """A run.json stamp as a datetime, or None: not a non-empty string, one that will not parse, or
+    one at the edge of time whose local conversion cannot be done (a naive year 1 or 9999). A naive
+    stamp is this machine's time, as `_elapsed` and `_started_after_run` read one."""
+    if not isinstance(stamp, str) or not stamp:
+        return None
+    try:
+        began = datetime.fromisoformat(stamp)
+        return began.astimezone() if began.tzinfo is None else began
+    except (ValueError, OverflowError):
+        return None
 
 
 def _elapsed(started: str | None, now: datetime) -> int | None:
     """Whole seconds since `started`, or None: no stamp, a stamp that is not a string (run.json is
     whatever was written to it), one that will not parse, or one at the edge of time whose local
     conversion or subtraction cannot be done (a naive year 1 or 9999 stamp)."""
-    if not isinstance(started, str) or not started:
+    began = _parse_stamp(started)
+    if began is None:
         return None
     try:
-        began = datetime.fromisoformat(started)
-        if began.tzinfo is None:
-            began = began.astimezone()                     # a naive stamp is this machine's time
         return int((now - began).total_seconds())
     except (ValueError, OverflowError):
         return None
+
+
+def _started_after_run(start_ticks: int, started: str | None) -> bool:
+    """NEXT 190 a (pen ruling, fail closed): whether a process that started `start_ticks` after boot
+    began at or after the run's own start — its age (from /proc/uptime) is not longer than the run's
+    (now minus run.json's `started`). True when that cannot be told at all: no `started` stamp, one that
+    is not a string or will not parse, /proc/uptime unreadable, or the arithmetic failing (r1 m1: the
+    member is then treated as one that started with the run, so its group reads live and is never
+    signalled). Read only for a member that cannot be proved one of the run's tools: it makes its group
+    read live, never a reason to signal it.
+
+    Two limits stay, deliberately (r1 m1/m2):
+    - a wall-clock step back between `started` and now can make a member that began before the run read
+      as started with it; the stamp is written once, before any tool starts, and now_iso truncates to
+      whole seconds, which errs toward live;
+    - a pgid reused by an unrelated session leader that started after the run reads live, and is never
+      signalled, until it exits (the pen's accepted cost): this rule can reject a member older than the
+      run, never a newer one."""
+    began = _parse_stamp(started)
+    uptime = _proc_uptime()
+    if began is None or uptime is None:
+        return True
+    try:
+        return uptime - start_ticks / _CLK_TCK <= (datetime.now().astimezone() - began).total_seconds()
+    except (OverflowError, ValueError, ZeroDivisionError):
+        return True
 
 
 # -- the quickstart call's files ---------------------------------------------------------------
@@ -987,7 +1186,8 @@ class ScanManager:
         with self._lock:
             held = self.last_answer
             obj = held.get("object") if isinstance(held, dict) else None
-            if not (isinstance(answer, str) and isinstance(obj, dict) and answer == held.get("run_id")
+            if not (isinstance(held, dict) and isinstance(answer, str) and isinstance(obj, dict)
+                    and answer == held.get("run_id")
                     and obj.get("status") in ("ask", "choose") and self._active is None):
                 raise StaleAnswer()
             self.last_answer = None
@@ -1003,7 +1203,7 @@ class ScanManager:
             return {"remove": (), "use_site": None, "new_site": False, "token": None}
         held = self.last_answer
         obj = held.get("object") if isinstance(held, dict) else None
-        if not isinstance(obj, dict):
+        if not isinstance(held, dict) or not isinstance(obj, dict):   # no held answer, or one without an object
             raise StaleAnswer()
         status, cover = obj.get("status"), obj.get("cover")
         remove = tuple(held.get("remove") or ())
@@ -1121,7 +1321,7 @@ class ScanManager:
         exited_site = self._site_before_reap(run_id, proc.pid)
         try:
             proc.wait()
-        except Exception:                                  # noqa: BLE001 — a watcher must not die
+        except Exception:  # noqa: BLE001  # broad: a watcher must not die; an unknown wait error leaves the slot busy (fail closed)
             LOG.exception("quickstart call %s: waiting for the child failed", run_id)
             if proc.poll() is None:
                 return                  # it may still run: the slot stays, never freed on an error
@@ -1135,7 +1335,7 @@ class ScanManager:
                 flocked = self._enter_slot_flock(stack, run_id)
                 with stack:
                     held = self._read_own_call_locked(slot, paths, exited_site, flocked)
-            except Exception:                              # noqa: BLE001 — a watcher must not die
+            except Exception:  # noqa: BLE001  # broad: a watcher must not die; the slot is freed and no answer held, never a raise
                 LOG.exception("quickstart call %s: reading its answer failed", run_id)
             finally:
                 if self._active is slot:
@@ -1160,7 +1360,7 @@ class ScanManager:
             if state is None or state.state != "running" or not self._tools_gone(run_dir):
                 return
             record_run_raw(self.runs_root, run_dir, self._state_write)
-        except Exception:                                  # noqa: BLE001 — a watcher must not die
+        except Exception:  # noqa: BLE001  # broad: a watcher must not die; the died-alone sweep is best effort and only logged
             LOG.exception("run %s: the died-alone sweep failed", run_id)
 
     def _enter_slot_flock(self, stack: ExitStack, run_id: str) -> bool:
@@ -1217,7 +1417,7 @@ class ScanManager:
         is None. None too when the pid is no child of this process, or the check fails at all."""
         try:
             os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
-        except Exception:                                  # noqa: BLE001 — no match, never a raise
+        except Exception:  # noqa: BLE001  # broad: a failed waitid check is no match (None), never a raise out of the watcher
             return None
         return self._site_by_pid(run_id, pid)
 
@@ -1300,11 +1500,12 @@ class ScanManager:
             tools = state.tools if state is not None else None
             lines = _tool_pgid_read(run_dir)
             pgids = [pgid for pgid in map(_pgid, lines or []) if pgid is not None]
-            if (not isinstance(tools, dict) or lines is None or len(pgids) != len(lines)
+            if (state is None or not isinstance(tools, dict) or lines is None or len(pgids) != len(lines)
                     or (launched and not lines) or (pgids and not _tool_exes(tools))):
                 return TOOLS_UNCHECKED
-            return TOOL_LEFT_RUNNING if _live_tool_groups(run_dir, tools, pgids) else None
-        except Exception as exc:                           # noqa: BLE001 — cannot tell: keep it
+            return TOOL_LEFT_RUNNING if _live_tool_groups(run_dir, tools, pgids,
+                                                          started=state.started) else None
+        except Exception as exc:  # noqa: BLE001  # broad: any failure reading the tools returns TOOLS_UNCHECKED: the refusal stays
             # the cause named (N-2), not a trace: every phase read (2 s) meets the same failure
             LOG.warning("run %s: left-tool check failed (%r); the refusal stays", run_id, exc)
             return TOOLS_UNCHECKED
@@ -1345,7 +1546,7 @@ class ScanManager:
         """SAFETY NEXT 187: the newest run (by run id) whose marker still holds (`_marked_note_locked`), shaped as a failed
         stop's record with no kind, `{site, run_id, kind: None, note}`; else None. One lstat per run folder (the phase read
         already walks them all, `_outside_run`); engine.pid, /proc and tool-pgids are read only for a marked one. Under the lock."""
-        found = None
+        found: dict | None = None
         for run_dir in self._run_dirs():
             note = self._marked_note_locked(run_dir)
             if note is not None and (found is None or run_dir.name > found["run_id"]):
@@ -1362,7 +1563,7 @@ class ScanManager:
             return False
         try:
             return slot["proc"].poll() is None
-        except Exception:                                  # noqa: BLE001 — cannot tell: the engine may live
+        except Exception:  # noqa: BLE001  # broad: a poll that cannot be read counts as alive: the failed-stop refusal stays
             return True
 
     def failed_stop(self, site: str, run_id: str) -> str | None:
@@ -1424,7 +1625,7 @@ class ScanManager:
             state = self._load_quiet(run_dir)
             return (state is not None and state.state == "running"
                     and any(getattr(stage, "started", None) for stage in state.stages.values()))
-        except Exception:                                  # noqa: BLE001 — a poll must not raise (M-1)
+        except Exception:  # noqa: BLE001  # broad: a check that fails says not stoppable (False): no signal on an unread run (M-1)
             LOG.exception("run %s: stoppable check failed; not stoppable", slot.get("run_id"))
             return False
 
@@ -1458,7 +1659,7 @@ class ScanManager:
             slot["stopping"] = slot["stopped_by_operator"] = True
             self._stop_running = self._stop_record(slot)
             proc, run_dir = slot["proc"], self.runs_root / slot["site"] / run_id
-        return self._run_stop_sequence(slot, proc, run_dir) or "not_stopped"
+        return cast(StopResult, self._run_stop_sequence(slot, proc, run_dir) or "not_stopped")
 
     def stop(self, site: str, run_id: str) -> bool:
         """Kept for NEXT 468 (the /ui Stop that clears a dead engine's leftovers). The direct stop:
@@ -1535,13 +1736,35 @@ class ScanManager:
         tool groups swept once more and run.json marked if it still says `running`. Returns
         run.json's own `done` or `stopped` only when the engine is gone, no tool group of the run
         still leads its session as one of its tools and run.json no longer reads `running`; else
-        None."""
+        None.
+
+        post_grace <= stop_grace (no production caller: the defaults are 15/120 and no caller
+        passes a smaller post_grace) skips the post-scan loop: a pre-check that records
+        finishing_report is then followed by the force at once.
+        NEXT 548: a phase pre-check read that raises always logs its own WARNING ("no
+        finishing_report phase from this read"), never "forcing the stop"; the loop logs "forcing
+        the stop" only for a read of its own that raises too."""
         proc.send_signal(signal.SIGINT)                    # the engine stops its tools and exits
         signalled = time.monotonic()
         self._set_stop_phase(slot, "signalled")
         while proc.poll() is None and time.monotonic() < signalled + self.stop_grace:
             time.sleep(0.05)
         finishing, between_since = False, None
+        if (time.monotonic() >= signalled + self.stop_grace and self._post_scan_started(run_dir)
+                and self._post_scan_state(run_dir, phase_only=True) == "wait"):
+            # NEXT 538: stop_grace is over and the engine reached its local post-scan work, so the
+            # stop is finishing the report. Record it now, from the engine's own run.json: a stop
+            # thread that is descheduled past the engine's exit never runs the loop below, and the
+            # phase used to be lost with it (test_post_scan_wait[quickstart] under suite load).
+            # Only a stop the post-scan wait actually waits on: a live tool or the analyst stage is
+            # forced, and a save gap is left to the loop below (forced once it lasts BETWEEN_GRACE;
+            # analyse starting sooner still records the phase there); neither claims it here.
+            # This read decides only the phase: one that raises logs its own WARNING and claims no
+            # phase; "forcing the stop" comes only from a loop read that raises as well.
+            # A stalled stop thread can record this for a prompt engine too; the watcher has freed
+            # the slot by then, so the page never shows it.
+            finishing = True
+            self._set_stop_phase(slot, "finishing_report")
         while proc.poll() is None and time.monotonic() < signalled + self.post_grace:
             seen = self._post_scan_state(run_dir)
             if seen == "force":
@@ -1590,11 +1813,11 @@ class ScanManager:
         read then says not_stopped."""
         try:
             return self._mark_stopped(run_dir, reason)
-        except Exception:                                  # noqa: BLE001 — a kill must not abort
+        except Exception:  # noqa: BLE001  # broad: a run.json that cannot be marked stopped must not abort the kill and the sweep
             LOG.warning("run %s: run.json could not be marked stopped", run_dir.name)
             return False
 
-    def _post_scan_state(self, run_dir: Path) -> str:
+    def _post_scan_state(self, run_dir: Path, *, phase_only: bool = False) -> str:
         """What the engine, after its SIGINT, is doing, as the post-scan wait reads it:
         "wait": no checked tool group of the run is alive, and either every running stage is vulns or
         analyse (a stage running), or run.json no longer reads `running` at all (the engine has written
@@ -1602,10 +1825,14 @@ class ScanManager:
         "between": a `running` run with no stage running and no tool alive: the save gap between two
         stages, or an engine idle between them; the caller forces once it has lasted BETWEEN_GRACE (G6).
         "force": a scan stage running, a tool alive, a run.json that cannot be read, or anything this
-        check raises (M-1): the force path runs."""
+        check raises (M-1): the force path runs.
+        `phase_only` (NEXT 548): the caller reads this only to decide the finishing_report phase (the
+        pre-check after stop_grace), so a raise is logged as a WARNING with its trace that says no
+        phase, not "forcing the stop" (that read forces nothing). The answer is "force" either
+        way."""
         try:
             state = self._load_quiet(run_dir)
-            if state is None or _live_tool_groups(run_dir, state.tools):
+            if state is None or _live_tool_groups(run_dir, state.tools, started=state.started):
                 return "force"
             if state.state != "running":
                 return "wait"
@@ -1613,17 +1840,45 @@ class ScanManager:
             if not running:
                 return "between"
             return "wait" if running <= POST_SCAN_STAGES else "force"
-        except Exception:                                  # noqa: BLE001 — never a reason not to kill
-            LOG.exception("run %s: post-scan check failed; forcing the stop", run_dir.name)
+        except Exception:  # noqa: BLE001  # broad: any post-scan check failure forces the stop; never a reason not to kill
+            if phase_only:
+                LOG.warning("run %s: post-scan check failed; no finishing_report phase from this read",
+                            run_dir.name, exc_info=True)
+            else:
+                LOG.exception("run %s: post-scan check failed; forcing the stop", run_dir.name)
             return "force"
 
+    def _post_scan_started(self, run_dir: Path) -> bool:
+        """NEXT 538: the engine reached its local post-scan work, as run.json records it.
+
+        True once a POST_SCAN_STAGES stage (vulns, analyse) carries a truthy `started` stamp (the
+        same truthiness `_stoppable_locked` reads): the pipeline sets state and started together
+        before it saves (`_vulns_stage`, analyse in run_pipeline), and the fake engines record the
+        same shape. So a queue that still holds vulns/analyse (a prompt stop) and a run.json that
+        is missing, torn, junk, or of an older shape with no such stage is False: the phase is
+        never made up. Unlike `_post_scan_state` this does not look at the run's live tools — it
+        is read once the stop_grace wait is over, as one of the two checks behind the
+        "finishing_report" phase (the other: `_post_scan_state` is "wait")."""
+        try:
+            state = self._load_quiet(run_dir)
+            if state is None:
+                return False
+            return any(state.stages[name].started for name in POST_SCAN_STAGES
+                       if name in state.stages)
+        except Exception:  # noqa: BLE001  # broad: a stage check that fails makes no phase and never raises before the kill
+            LOG.exception("run %s: post-scan stage check failed; no finishing_report phase", run_dir.name)
+            return False
+
     def _tools_gone(self, run_dir: Path) -> bool:
-        """No group in this run's tool-pgids still leads its session as one of the run's tools (the
-        kill's own check, kill_tool_groups), allowing a killed group TOOLS_GONE_WAIT s to die."""
+        """No group in this run's tool-pgids still counts as this run's: no leader or member proves it
+        (the kill's own check, kill_tool_groups), and no live unprovable member that started with the
+        run keeps it may-be (the hold's own check, `_live_tool_groups`), allowing a killed group
+        TOOLS_GONE_WAIT s to die."""
         state = self._load_quiet(run_dir)
         tools = state.tools if state is not None else {}
+        started = state.started if state is not None else None
         deadline = time.monotonic() + TOOLS_GONE_WAIT
-        while _live_tool_groups(run_dir, tools):
+        while _live_tool_groups(run_dir, tools, started=started):
             if time.monotonic() >= deadline:
                 return False
             time.sleep(0.05)
@@ -1639,7 +1894,7 @@ class ScanManager:
         state = self._load(run_dir)
         if state is None or state.state != "running" or self._engine_pid_alive(run_dir):
             return False               # no such run, already over, or an engine still working on it
-        kill_tool_groups(run_dir, state.tools)
+        kill_tool_groups(run_dir, state.tools, started=state.started)
         # junk lines are named here too, as on the forced stop: never dropped in silence (audit 18)
         note = self._report_junk_pgids(run_dir, _tool_pgid_junk(run_dir))
         reason = "engine gone, stopped by console"
@@ -1663,6 +1918,7 @@ class ScanManager:
         always said."""
         state = self._load_quiet(run_dir)               # a junk run.json still has its groups killed
         tools = state.tools if state is not None else {}
+        started = state.started if state is not None else None
         seen: set[int] = set()
         junk: dict[str, None] = {}                         # an ordered set: O(1) per line
         pending: list[int] = []
@@ -1673,7 +1929,8 @@ class ScanManager:
             if not fresh:
                 break
             pending = []
-            kill_tool_groups(run_dir, tools, skip=seen, pending=pending)   # checked kill; a skipped group is left alone
+            # checked kill; a skipped group is left alone
+            kill_tool_groups(run_dir, tools, skip=seen, pending=pending, started=started)
             seen.update(set(fresh) - set(pending))         # NEXT 324: one still starting is looked at again next pass
             time.sleep(0.05)                     # let a tool starting now record itself
         note = self._report_junk_pgids(run_dir, list(junk)) if report else ""
@@ -1754,7 +2011,7 @@ class ScanManager:
                 continue
             if state.state != "running" or self._engine_pid_alive(run_dir):
                 continue
-            kill_tool_groups(run_dir, state.tools)          # before rewriting: they may still run
+            kill_tool_groups(run_dir, state.tools, started=state.started)   # before rewriting: they may still run
             note = self._report_junk_pgids(run_dir, _tool_pgid_junk(run_dir))     # audit 18
             state.state, state.finished = "interrupted", now_iso()
             self._stop_running_stages(state, f"console restarted; {note}" if note
@@ -1855,15 +2112,32 @@ class ScanManager:
     @staticmethod
     def _is_engine(pid: int) -> bool:
         """A live pid whose argv is the engine's, by the one identity check there is (M5): a pid
-        recycled after a reboot is not an engine, nor is one whose argv cannot be read."""
+        recycled after a reboot is not an engine, nor is one whose argv cannot be read (a file that is
+        not ours, or a pid that is gone). A live pid whose cmdline reads empty is mid-exec, in NEXT
+        324's window (`Popen` returns before the kernel lays out argv): it is looked at again a bounded
+        number of times (`ENGINE_ARGV_LOOKS`), and then taken as an engine — a start in doubt is
+        refused, never allowed (NEXT 246b). The /proc cmdline reader says None on macOS (no procfs),
+        where the end-of-file block binds `_proc_argv` to the kernel's read: an unreadable cmdline
+        falls back to that argv, so the rule sees the engine there too (MF1)."""
         if not _pid_alive(pid):
             return False
-        argv = _proc_argv(pid)
-        return argv is not None and quickstart_launch.is_engine_argv(argv)
+        for look in range(ENGINE_ARGV_LOOKS):
+            cmdline = _proc_cmdline(pid)              # one read per look: never args and a second read
+            if cmdline is None:
+                argv = _proc_argv(pid)                # macOS: the kernel's argv (darwinproc)
+                return argv is not None and quickstart_launch.is_engine_argv(argv)
+            if cmdline != b"":
+                argv = _argv_parts(cmdline)
+                return bool(argv) and quickstart_launch.is_engine_argv(argv)
+            if not _argv_pending(pid, cmdline):
+                return False               # empty but provably not mid-exec (a zombie, gone, no exe link)
+            if look + 1 < ENGINE_ARGV_LOOKS:
+                time.sleep(ENGINE_ARGV_LOOK_WAIT)
+        return True                        # still mid-exec after the bound: cannot tell, so refuse
 
     def _site_by_pid(self, run_id: str, pid: int | None) -> str | None:
         """The site whose `<run_id>/engine.pid` is that pid (C1: the engine writes its own pid there,
-        cli.py:531), so a same-second run id in another site never makes a second match."""
+        cli.py:611), so a same-second run id in another site never makes a second match."""
         if pid is None:
             return None
         try:
@@ -1998,7 +2272,7 @@ class ScanManager:
         M-1). `status` keeps `_load`, whose raise the feed reports by class."""
         try:
             return self._load(run_dir)
-        except Exception:                                  # noqa: BLE001 — a kill must not abort
+        except Exception:  # noqa: BLE001  # broad: any RunState failure is None; a junk run.json never aborts a kill
             LOG.warning("run %s: run.json unreadable on the stop path", run_dir.name)
             return None
 
@@ -2037,6 +2311,9 @@ class ScanManager:
 # macOS has no procfs, so the two /proc reads above answer nothing there: no recorded group ever
 # resolved to one of the run's tools, and a forced stop killed nothing and left nmap, naabu and
 # nuclei firing. On that host the same two questions are asked of the kernel (app/darwinproc.py).
+# NEXT 190 a's member scan (`_proc_pids`, `_stat_group`: group, session and starttime from /proc) is a
+# procfs listing with no macOS counterpart here, so that host keeps the leader-only check; the fail-closed
+# member rule adds no liveness there and never signals anything.
 # Bound here, at the end, so every line above stays where the notes that cite it say it is.
 if sys.platform == "darwin":
     from app.darwinproc import proc_argv as _proc_argv  # noqa: E402,F811

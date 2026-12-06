@@ -8,6 +8,7 @@ import shutil
 import subprocess
 
 import pytest
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 from test_ui_end_words_held_node import UI
 
@@ -54,7 +55,7 @@ def test_waiting_and_running_areas_are_listed_apart_never_as_not_checked(tmp_pat
     k_line = next(ln.split("//")[0].strip() for ln in src.splitlines() if ln.startswith("  const k = { feed, model, ui, f,"))
     path, env = NODE
     (tmp_path / "h.mjs").write_text(HARNESS)
-    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps(CASES), k_line], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps(CASES), k_line], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     live, ended = out["live, web running, tls waiting"], out["ended, web and tls not checked"]
@@ -93,7 +94,7 @@ def _nits(tmp_path):
     k_line = next(ln.split("//")[0].strip() for ln in src.splitlines() if ln.startswith("  const k = { feed, model, ui, f,"))
     path, env = NODE
     (tmp_path / "h.mjs").write_text(HARNESS)
-    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps(NITS), k_line], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps(NITS), k_line], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 

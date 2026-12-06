@@ -212,7 +212,7 @@ def judge(kind: str, answer: Answer, signatures) -> Verdict:
     clears on a bare 404/403; its markers count on every VMware read since round 4 A6). Never raises: anything it cannot read is `kept`."""
     try:
         return _judge(kind, answer, tuple(signatures))
-    except Exception as exc:                       # fail closed: an answer this code cannot read keeps the device
+    except Exception as exc:                       # fail closed: an answer this code cannot read keeps the device; broad: fail closed: an answer this code cannot read keeps the device
         return Verdict("kept", "unreadable", {"error": f"{type(exc).__name__}"[:EVIDENCE_CAP]})
 
 

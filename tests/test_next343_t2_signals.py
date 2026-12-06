@@ -20,6 +20,7 @@ import pytest
 from scanengine import autofragile, tiers
 from scanengine.report import _signature_name
 from scanengine.rules import fragile_hit, load
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, needs_node
 
 REPO = Path(__file__).resolve().parents[1]
@@ -180,7 +181,7 @@ def test_settings_says_a_maker_matched_for_the_maker_rows():
           "[['ot-maker', \"network card maker 'Rockwell Automation'\"], ['medical-maker', \"network card maker 'GE Healthcare'\"],"
           " ['ot-ics-melsec', 'TCP 5006 + 5007 open']].map(([s, w]) => m.fragileWhy(s, w)))));")
     path, env = NODE
-    out = subprocess.run([path, "--input-type=module", "-e", js], env=env, capture_output=True, text=True, timeout=60)
+    out = subprocess.run([path, "--input-type=module", "-e", js], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert out.returncode == 0, out.stderr
     ot, med, melsec = json.loads(out.stdout)
     assert ot["type"] == "Likely industrial control" and ot["why"].startswith("Card maker also makes industrial control equipment")

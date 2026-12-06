@@ -94,6 +94,45 @@ def wait_until(predicate, timeout: float = 5.0) -> bool:
     return bool(predicate())
 
 
+def tool_recorded(run_dir: Path) -> bool:
+    """Whether the run's tool-pgids holds a recorded tool group yet: the engine creates the file
+    before it writes the pgid, so existence is not the event (NEXT 580). A line counts as the
+    product's `_pgid` counts one — ASCII digits only, a value above zero — so an empty file, junk,
+    `0` or a non-ASCII digit is no record."""
+    try:
+        lines = (run_dir / "tool-pgids").read_bytes().decode("ascii", "replace").split()
+    except FileNotFoundError:
+        return False
+    return any(x.isascii() and x.isdigit() and int(x) > 0 for x in lines)
+
+
+ENGINE_TIMEOUT = 120.0                  # s: a python fake engine's hang guard, never a speed bound (NEXT 560)
+
+
+def wait_for_engine(h, predicate, what: str, ceiling: float = ENGINE_TIMEOUT) -> None:
+    """NEXT 394: wait on the engine's own progress, not a 5 s guess. A fake engine is a real python child; under a loaded
+    suite its start-up alone can pass 5 s. Poll until the condition holds, fail at once if the child has died (with its exit
+    code), and only a hung child reaches the ceiling (a hang guard, not a speed bound)."""
+    deadline = time.monotonic() + ceiling
+    while not predicate():
+        proc = h.procs[0]
+        assert proc.poll() is None or predicate(), f"the fake engine exited ({proc.returncode}) before: {what}"
+        assert time.monotonic() < deadline, f"the fake engine hung before: {what}"
+        time.sleep(0.05)
+
+
+def wait_for_refusal(h, what: str) -> None:
+    """NEXT 560: a start the engine refused, waited on as two events, never a 5 s guess. First the child's own exit (a
+    fake engine is a real python child: under a loaded suite its start-up alone passed 5 s, and wait_until's default
+    timed out with "the watcher recorded nothing"), then the watcher's record, which it makes in-process right after it
+    reaps that child. ENGINE_TIMEOUT bounds each as a hang guard, never as a speed bound; a child that never exits fails."""
+    try:
+        h.procs[-1].wait(timeout=ENGINE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise AssertionError(f"the fake engine did not exit within {ENGINE_TIMEOUT:g} s: {what}") from None
+    assert wait_until(lambda: bool(h.manager.last_error), ENGINE_TIMEOUT), what
+
+
 def plant_run(runs_root: Path, run_id: str, *, site: str = SITE, state: str = "done",
               stages: dict[str, StageState] | None = None, pid: int | None = None,
               started: str = STARTED, tools: dict | None = None) -> Path:
@@ -120,32 +159,71 @@ def plant_pgids(run_dir: Path, *pgids: int) -> Path:
 RUN_TOOLS = {"nmap": {"path": "/usr/bin/nmap", "version": None, "privileged": True},
              "testssl": {"path": "/opt/testssl.sh", "version": None, "privileged": False}}
 
+# NEXT 190 a r1: the real `_started_after_run` (the fake_proc fixture swaps that seam for its table), and a
+# real binary a forked member can run as the run's recorded tool.
+REAL_STARTED_AFTER = manager_module._started_after_run
+SLEEP_BIN = os.path.realpath(shutil.which("sleep") or "/bin/sleep")
+TOOL_SLEEP = {"sleep": {"path": SLEEP_BIN, "version": None, "privileged": False}}
+
 
 class FakeProc:
     """What /proc says about a list of pids, and what got killed, with no process behind any of it.
 
     The five reads of app/manager.py that touch a pid or /proc (`_session_id`, `_proc_exe`, `_proc_argv`,
-    `_proc_cmdline`, `_argv_pending`) and `_kill_group` are the seam, so a test can say exactly which pids
-    still lead a session, which binary each runs, which argv it was started with and which are mid-exec
-    (NEXT 324: cmdline empty, argv not laid out yet) — including a pid number that has never been a process
+    `_proc_cmdline`, `_argv_pending`), the NEXT 190 a group reads (`_proc_pids`, `_stat_group`,
+    `_group_maybe_alive`, `_started_after_run`) and `_kill_group` are the seam, so a test can say exactly
+    which pids still lead a session, which binary each runs, which argv it was started with, which are
+    mid-exec (NEXT 324: cmdline empty, argv not laid out yet), which group each pid is in, its session and
+    starttime, and which groups a kill has reached — including pid numbers that have never been a process
     on this machine. No fake pid is ever looked up in the real /proc."""
 
-    def __init__(self, leaders=(), exes=None, argvs=None, raises=None, pending=()):
+    def __init__(self, leaders=(), exes=None, argvs=None, raises=None, pending=(),
+                 pgrps=None, sids=None, states=None, ticks=None, after_ticks=()):
         self.leaders, self.exes, self.argvs = set(leaders), dict(exes or {}), dict(argvs or {})
         self.raises = dict(raises or {})          # pid -> the OSError os.getsid would raise
         self.pending = set(pending)               # pids whose argv is not laid out yet (mid-exec)
+        self.pgrps = dict(pgrps or {})            # pid -> its process group (default: own, if a leader; else 0)
+        self.sids = dict(sids or {})              # pid -> its session id (default: its process group)
+        self.states = dict(states or {})          # pid -> the stat state letter (default b"S")
+        self.ticks = dict(ticks or {})            # pid -> starttime ticks (default 0)
+        self.after_ticks = set(after_ticks)       # starttime ticks at or after the run's start
+        self.dead_groups: set[int] = set()        # groups a kill has reached
         self.killed: list[int] = []               # what kill_tool_groups SIGKILLed, in order
+
+    def group_of(self, pid):
+        return self.pgrps.get(pid, pid if pid in self.leaders else 0)
+
+    def pids(self):
+        return sorted(set(self.leaders) | set(self.exes) | set(self.argvs) | set(self.raises)
+                      | set(self.pending) | set(self.pgrps) | set(self.sids) | set(self.states)
+                      | set(self.ticks))
+
+    def stat(self, pid):
+        """(state, pgrp, session, starttime ticks), or None where /proc would give nothing."""
+        pgrp = self.group_of(pid)
+        if pid in self.raises or pgrp in self.dead_groups:
+            return None
+        return self.states.get(pid, b"S"), pgrp, self.sids.get(pid, pgrp), self.ticks.get(pid, 0)
+
+    def group_maybe_alive(self, pgid):
+        return pgid not in self.dead_groups and (pgid in self.leaders or pgid in self.pgrps.values())
+
+    def started_after(self, ticks, started):
+        return ticks in self.after_ticks
 
     def session_id(self, pid):
         if pid in self.raises:
             raise self.raises[pid]
         return pid if pid in self.leaders else 1     # reused: now a member of someone else's session
 
+    def _gone(self, pid):
+        return self.states.get(pid, b"S") in (b"Z", b"X") or self.group_of(pid) in self.dead_groups
+
     def exe(self, pid):
-        return self.exes.get(pid)
+        return None if self._gone(pid) else self.exes.get(pid)
 
     def argv(self, pid):
-        return self.argvs.get(pid)
+        return None if self._gone(pid) else self.argvs.get(pid)
 
     def cmdline(self, pid):
         if pid in self.pending:
@@ -159,6 +237,7 @@ class FakeProc:
     def kill(self, pgid):
         self.killed.append(pgid)
         self.leaders.discard(pgid)                # the group is gone (NEXT 422, 383 r2 NIT-5: no TOOLS_GONE_WAIT per test)
+        self.dead_groups.add(pgid)
 
 
 class Harness:
@@ -256,13 +335,18 @@ def fake_proc(monkeypatch):
         monkeypatch.setattr(manager_module, "_proc_argv", seen.argv)
         monkeypatch.setattr(manager_module, "_proc_cmdline", seen.cmdline)
         monkeypatch.setattr(manager_module, "_argv_pending", seen.argv_pending)
+        monkeypatch.setattr(manager_module, "_proc_pids", seen.pids)
+        monkeypatch.setattr(manager_module, "_stat_group", seen.stat)
+        monkeypatch.setattr(manager_module, "_group_maybe_alive", seen.group_maybe_alive)
+        monkeypatch.setattr(manager_module, "_started_after_run", seen.started_after)
         monkeypatch.setattr(manager_module, "_kill_group", seen.kill)
         return seen
 
     return build
 
 
-@pytest.mark.parametrize("env", [{}, {"FAKE_FIRST_SAVE_AFTER": "1"}], ids=["engine", "slow-first-save"])
+@pytest.mark.parametrize("env", [{}, {"FAKE_FIRST_SAVE_AFTER": "1"}, {"FAKE_FIRST_SAVE_AFTER": "6"}],
+                         ids=["engine", "slow-first-save", "loaded-box-first-save"])    # 6 s: past the old 5 s guess
 def test_start_launches_the_engine_and_the_run_folder_appears(harness, runs_root, env):
     # NEXT 166: the engine makes the folder, writes engine.pid, then saves run.json, so the folder alone does not mean
     # either file reads yet (under a loaded suite status() was None). Each is waited for; "slow-first-save" holds that
@@ -271,11 +355,11 @@ def test_start_launches_the_engine_and_the_run_folder_appears(harness, runs_root
     assert h.manager.start(request()) == (SITE, RUN_ID)
     run_dir = runs_root / SITE / RUN_ID
     pid_file = run_dir / "engine.pid"
-    assert wait_until(run_dir.is_dir), "the fake engine never got as far as the run folder"
-    assert wait_until(lambda: pid_file.is_file() and pid_file.read_text().endswith("\n")), "no whole engine.pid line"
+    wait_for_engine(h, run_dir.is_dir, "the run folder")
+    wait_for_engine(h, lambda: pid_file.is_file() and pid_file.read_text().endswith("\n"), "a whole engine.pid line")
     assert int(pid_file.read_text()) == h.procs[0].pid
     assert h.manager.active() == (SITE, RUN_ID)             # ours, and only ours
-    assert wait_until(lambda: h.manager.status(SITE, RUN_ID) is not None), "the fake engine never saved run.json"
+    wait_for_engine(h, lambda: h.manager.status(SITE, RUN_ID) is not None, "run.json was saved")
     status = h.manager.status(SITE, RUN_ID)
     assert status["state"] == "running"                     # the child lives, so this is the truth
     assert status["current_stage"] == "discover"            # the stage the engine put in "running"
@@ -347,12 +431,17 @@ def test_a_new_start_clears_the_refusal_of_the_run_before_it(harness, runs_root)
     h = harness(env={"FAKE_REFUSE": "1"})
     assert h.manager.last_error is None
     h.manager.start(request())
-    assert wait_until(lambda: bool(h.manager.last_error)), "the refusal left no record"
+    wait_for_refusal(h, "the refusal left no record")
     h.env = {"FAKE_RUNS": str(runs_root), "FAKE_FINISH": "1"}    # this child runs and finishes
     # the refusal wrote nothing, and still its id is never issued again (P3-RUNID-1)
     assert h.manager.start(request()) == (SITE, f"{RUN_ID}-2")
     assert h.manager.last_error is None                # a new run is not the old run's refusal
-    assert wait_until(lambda: h.manager.active() is None)
+    try:                                               # NEXT 560: its own exit, then the watcher frees the slot
+        h.procs[-1].wait(timeout=ENGINE_TIMEOUT)
+    except subprocess.TimeoutExpired:                  # NEXT 567 c: fail closed with a named message, never a bare timeout
+        raise AssertionError(
+            f"the fake engine did not exit within {ENGINE_TIMEOUT:g} s: the new run that finishes") from None
+    assert wait_until(lambda: h.manager.active() is None, ENGINE_TIMEOUT)
     assert (runs_root / SITE / f"{RUN_ID}-2").is_dir() and not (runs_root / SITE / RUN_ID).exists()
 
 
@@ -367,7 +456,7 @@ def test_stop_sigsint_the_engine_and_its_tool_group_goes_with_it(harness, runs_r
     h = harness()
     h.manager.start(request())
     run_dir = runs_root / SITE / RUN_ID
-    assert wait_until(lambda: (run_dir / "tool-pgids").is_file()), "no tool group was recorded"
+    assert wait_until(lambda: tool_recorded(run_dir)), "no tool group was recorded"
     tool_pgid = int((run_dir / "tool-pgids").read_text().split()[0])
     engine_pid = int((run_dir / "engine.pid").read_text())
     assert alive(tool_pgid)
@@ -382,7 +471,7 @@ def test_stop_forces_a_kill_when_the_engine_ignores_sigint(harness, runs_root):
     h = harness(env={"FAKE_IGNORE_SIGINT": "1"}, stop_grace=1)
     h.manager.start(request())
     run_dir = runs_root / SITE / RUN_ID
-    assert wait_until(lambda: (run_dir / "tool-pgids").is_file()), "no tool group was recorded"
+    assert wait_until(lambda: tool_recorded(run_dir)), "no tool group was recorded"
     tool_pgid = int((run_dir / "tool-pgids").read_text().split()[0])
     engine_pid = int((run_dir / "engine.pid").read_text())
     began = time.time()
@@ -403,7 +492,7 @@ def test_a_forced_stop_reaches_a_tool_that_started_after_the_stop_began(harness,
     h = harness(env={"FAKE_IGNORE_SIGINT": "1", "FAKE_LATE_TOOL": "0.3"}, stop_grace=1)
     h.manager.start(request())
     run_dir = runs_root / SITE / RUN_ID
-    assert wait_until(lambda: (run_dir / "tool-pgids").is_file()), "no tool group was recorded"
+    assert wait_until(lambda: tool_recorded(run_dir)), "no tool group was recorded"
 
     def pgids() -> list[int]:
         return [int(line) for line in (run_dir / "tool-pgids").read_text().split()]
@@ -487,7 +576,7 @@ def test_a_group_that_is_still_one_of_the_runs_tools_is_killed(runs_root, fake_p
     plant_pgids(run_dir, 4001, 4002)
     seen = fake_proc(leaders={4001, 4002},
                      exes={4001: "/usr/bin/nmap", 4002: "/usr/bin/python3"})
-    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == [4001]
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == [4001]
     assert seen.killed == [4001]                     # 4002: a session leader, but not a scan tool
 
 
@@ -497,7 +586,7 @@ def test_a_reused_pid_is_not_killed_and_says_so(runs_root, fake_proc, caplog):
     run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
     plant_pgids(run_dir, 4003)
     seen = fake_proc(leaders={4003}, exes={4003: "/usr/bin/python3"})
-    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == []
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == []
     assert seen.killed == []
     assert "pgid 4003 is no longer a scan tool; not killed" in caplog.text
 
@@ -508,7 +597,7 @@ def test_a_group_that_no_longer_leads_its_own_session_is_not_killed(runs_root, f
     run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
     plant_pgids(run_dir, 4004)
     seen = fake_proc(leaders=set(), exes={4004: "/usr/bin/nmap"})
-    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == []
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == []
     assert seen.killed == []
 
 
@@ -519,7 +608,444 @@ def test_a_script_tool_started_through_an_interpreter_is_killed_by_its_script(ru
     plant_pgids(run_dir, 4005)
     fake_proc(leaders={4005}, exes={4005: "/usr/bin/bash"},
               argvs={4005: ["/usr/bin/bash", "/opt/testssl.sh", "--mode", "parallel"]})
-    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == [4005]
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == [4005]
+
+
+# --- NEXT 190 (a): a recorded group whose leader died while members of it still run ---------------
+# A tool that forks workers (start_new_session makes every process in the group share pgrp == sid ==
+# the recorded pid). The group used to read gone and Stop could say "stopped" while they scanned.
+
+def test_a_leaderless_group_whose_member_is_the_runs_tool_is_live_and_killed(runs_root, fake_proc):
+    """The leader is gone; a member resolves to the run's nmap: live, and the kill reaches the group."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4101)
+    seen = fake_proc(pgrps={4102: 4101}, exes={4102: "/usr/bin/nmap"})
+    assert manager_module._live_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == [4101]
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == [4101]
+    assert seen.killed == [4101]
+
+
+def test_a_leaderless_group_proven_by_its_members_script_is_killed(runs_root, fake_proc):
+    """testssl.sh under bash: the member's exe is bash, its argv[1] is the run's script."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4111)
+    seen = fake_proc(pgrps={4112: 4111}, exes={4112: "/usr/bin/bash"},
+                     argvs={4112: ["/usr/bin/bash", "/opt/testssl.sh", "--mode", "parallel"]})
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == [4111]
+    assert seen.killed == [4111]
+
+
+def test_an_unproven_member_that_started_with_the_run_is_live_and_never_signalled(runs_root, fake_proc,
+                                                                                   caplog):
+    """Pen ruling (Q1, fail closed): a live member in the recorded session that started at or after the
+    run's start counts as live even though its exe/argv prove nothing — so Stop never says stopped —
+    but it is never signalled, because it cannot be proved this run's tool."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4105)
+    seen = fake_proc(pgrps={4106: 4105}, exes={4106: "/usr/bin/python3"},
+                     ticks={4106: 77}, after_ticks={77})
+    assert manager_module._live_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == [4105]
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == []
+    assert seen.killed == []
+    assert "may be one of the run's tools" in caplog.text      # the named no-signal warning
+
+
+def test_an_unproven_member_that_started_before_the_run_is_gone(runs_root, fake_proc):
+    """The starttime rule: a member older than the run cannot be its tool's child; the group is gone."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4107)
+    seen = fake_proc(pgrps={4108: 4107}, exes={4108: "/usr/bin/python3"}, ticks={4108: 78})
+    assert manager_module._live_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == []
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == []
+    assert seen.killed == []
+
+
+def test_a_member_in_another_session_proves_nothing(runs_root, fake_proc):
+    """pgrp alone is not enough: a member of the recorded group whose session differs (a reused group
+    id) fails the identity rule, even when it started after the run."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4109)
+    seen = fake_proc(pgrps={4110: 4109}, sids={4110: 1}, exes={4110: "/usr/bin/python3"},
+                     ticks={4110: 79}, after_ticks={79})
+    assert manager_module._live_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == []
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == []
+    assert seen.killed == []
+
+
+def test_a_zombie_leader_with_no_members_is_gone(runs_root, fake_proc):
+    """The leader is a zombie (no exe, no argv, state Z): it cannot scan, so the group is gone."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4113)
+    seen = fake_proc(leaders={4113}, exes={4113: "/usr/bin/nmap"}, states={4113: b"Z"})
+    assert manager_module._live_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == []
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == []
+    assert seen.killed == []
+
+
+def test_started_after_run_fails_closed_when_it_cannot_tell(monkeypatch):
+    """NEXT 190 a r1 m1 (pen ruling): no run start, a start that will not parse, a start that is not
+    even a string, or no /proc/uptime is "cannot tell", never "gone". The future-stamp row shows the
+    answer really changes when uptime stops reading (it is False while readable)."""
+    assert manager_module._started_after_run(77, None) is True
+    assert manager_module._started_after_run(77, "not-a-date") is True
+    assert manager_module._started_after_run(77, 5) is True       # a torn run.json: not a string at all
+    future = (datetime.now().astimezone() + timedelta(days=1)).isoformat()
+    assert manager_module._started_after_run(77, future) is False
+    monkeypatch.setattr(manager_module, "_proc_uptime", lambda: None)
+    assert manager_module._started_after_run(77, future) is True
+
+
+@pytest.mark.parametrize("started", [None, "not-a-date"], ids=["no-start", "garbage-start"])
+def test_an_unproven_member_reads_live_when_the_run_start_cannot_be_read(runs_root, fake_proc,
+                                                                         monkeypatch, started):
+    """NEXT 190 a r1 m1: a run.json whose started is null (or garbage) cannot show a member began
+    before the run, so a live unprovable member in the recorded session keeps its group live (held)
+    and is never signalled — not "gone"."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS, started=started)
+    plant_pgids(run_dir, 4105)
+    seen = fake_proc(pgrps={4106: 4105}, exes={4106: "/usr/bin/python3"}, ticks={4106: 77})
+    monkeypatch.setattr(manager_module, "_started_after_run", REAL_STARTED_AFTER)
+    assert manager_module._live_tool_groups(run_dir, RUN_TOOLS, started=started) == [4105]
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=started) == []
+    assert seen.killed == []
+
+
+def test_an_unproven_member_reads_live_when_uptime_cannot_be_read(runs_root, fake_proc, monkeypatch):
+    """NEXT 190 a r1 m1: /proc/uptime unreadable is "cannot tell" too. With the member aged against a
+    run stamped tomorrow it would read gone; fail closed makes it live (held, never signalled)."""
+    started = (datetime.now().astimezone() + timedelta(days=1)).isoformat()
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS, started=started)
+    plant_pgids(run_dir, 4105)
+    seen = fake_proc(pgrps={4106: 4105}, exes={4106: "/usr/bin/python3"}, ticks={4106: 77})
+    monkeypatch.setattr(manager_module, "_started_after_run", REAL_STARTED_AFTER)
+    monkeypatch.setattr(manager_module, "_proc_uptime", lambda: None)
+    assert manager_module._live_tool_groups(run_dir, RUN_TOOLS, started=started) == [4105]
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=started) == []
+    assert seen.killed == []
+
+
+def test_a_pending_leader_in_a_maybe_group_is_looked_at_again_and_killed(runs_root, fake_proc,
+                                                                         monkeypatch):
+    """NEXT 190 a r1 m4 (mutant M8): the order proved -> pending -> maybe keeps NEXT 324's look-again.
+    A leader caught mid-exec sits in a group that is also maybe (a live unprovable member started with
+    the run). Checking maybe first would mark the group seen and Stop would end "not stopped" instead
+    of killing it once the exec finishes; it must land in pending, and pass 2 must kill it."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4201)
+    seen = fake_proc(leaders={4201}, pending={4201}, pgrps={4202: 4201},
+                     exes={4202: "/usr/bin/python3"}, ticks={4202: 77}, after_ticks={77})
+
+    def exec_finished(_seconds):
+        seen.pending.discard(4201)                # the leader's exec finished between the passes
+        seen.exes[4201] = "/usr/bin/nmap"         # and it now runs the run's tool
+
+    monkeypatch.setattr(manager_module.time, "sleep", exec_finished)
+    assert ScanManager(runs_root)._kill_tool_groups(run_dir) == ""
+    assert seen.killed == [4201]
+
+
+def test_pgid_1_is_never_probed_in_the_kernel(monkeypatch):
+    """NEXT 190 a r1 n4: os.kill(-1, 0) asks about EVERY process, so pgid 1 is never probed."""
+    calls = []
+    monkeypatch.setattr(manager_module.os, "kill", lambda pid, sig: calls.append((pid, sig)))
+    assert manager_module._group_maybe_alive(1) is False
+    assert calls == []
+
+
+def test_pgid_1_is_never_scanned_or_signalled(runs_root, fake_proc, caplog):
+    """NEXT 190 a r1 m4 (mutant M12): a hand-edited tool-pgids line "1" names init's group. Even a
+    process in group 1 that resolves to a run tool must never prove (or be signalled for) it: the
+    scan's own pgid > 1 guard drops it, and the group is only named as not a scan tool."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 1)
+    seen = fake_proc(pgrps={2: 1}, sids={2: 1}, exes={2: "/usr/bin/nmap"})
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == []
+    assert seen.killed == []
+    assert "pgid 1 is no longer a scan tool; not killed" in caplog.text
+
+
+def test_kill_group_refuses_pgid_1_zero_and_the_consoles_own_group(monkeypatch, caplog):
+    """NEXT 190 a r1 n4: os.killpg(1) is kill(-1) (every process), 0/negative names the caller's own
+    group, and the console's own group is itself. All are refused with a logged line, before the
+    kernel is asked (defence in depth: no caller should reach any of them)."""
+    calls = []
+    monkeypatch.setattr(manager_module.os, "killpg", lambda pgid, sig: calls.append((pgid, sig)))
+    manager_module._kill_group(1)
+    manager_module._kill_group(0)
+    manager_module._kill_group(-5)
+    manager_module._kill_group(os.getpgrp())
+    assert calls == []
+    assert caplog.text.count("refusing to kill process group") == 4
+
+
+# -- the same rules against the real /proc: a real group whose leader exited, its forked child left ---
+
+FORK_AND_EXIT = ("import os, time\n"
+                 "if os.fork() == 0:\n"
+                 "    time.sleep(60)\n")
+
+PYTHON_TOOL = {"python": {"path": sys.executable, "version": None, "privileged": False}}
+
+
+def _group_members(pgid: int) -> list[int]:
+    """The live, non-zombie pids in that process group, read straight from /proc."""
+    members = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            fields = Path(f"/proc/{name}/stat").read_bytes().rsplit(b")", 1)[1].split()
+        except OSError:
+            continue
+        if len(fields) >= 4 and int(fields[2]) == pgid and fields[0] not in (b"Z", b"X"):
+            members.append(int(name))
+    return members
+
+
+@pytest.fixture
+def forked_group():
+    """A real group (its own session) whose leader has exited and been reaped while one forked child
+    (same binary, no exec) still runs in it. Returns (pgid, child pid)."""
+    groups: list[int] = []
+
+    def start() -> tuple[int, int]:
+        proc = subprocess.Popen([sys.executable, "-c", FORK_AND_EXIT], start_new_session=True)
+        pgid = proc.pid
+        proc.wait(timeout=60)                     # the leader is reaped: gone, not a zombie
+        groups.append(pgid)
+        assert wait_until(lambda: _group_members(pgid), 5), "the forked child is not in the group"
+        members = _group_members(pgid)
+        assert len(members) == 1, f"one forked child expected, got {members}"
+        return pgid, members[0]
+
+    yield start
+    for pgid in groups:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def test_a_real_leaderless_group_whose_member_is_the_runs_tool_is_live_and_killed(runs_root, forked_group):
+    pgid, child = forked_group()
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=PYTHON_TOOL)
+    plant_pgids(run_dir, pgid)
+    assert manager_module._live_tool_groups(run_dir, PYTHON_TOOL, started=STARTED) == [pgid]
+    assert manager_module.kill_tool_groups(run_dir, PYTHON_TOOL, started=STARTED) == [pgid]
+    assert wait_until(lambda: not alive(child), 5), "the leaderless group's member survived the kill"
+    assert not _group_members(pgid)
+
+
+def test_a_real_unproven_member_started_with_the_run_is_live_and_never_signalled(runs_root, forked_group,
+                                                                                  monkeypatch):
+    pgid, child = forked_group()
+    started = (datetime.now().astimezone() - timedelta(minutes=5)).isoformat()
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS, started=started)
+    plant_pgids(run_dir, pgid)
+    kills: list[int] = []
+    monkeypatch.setattr(manager_module, "_kill_group", kills.append)
+    assert manager_module._live_tool_groups(run_dir, RUN_TOOLS, started=started) == [pgid]
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=started) == []
+    assert kills == [] and alive(child), "a group that cannot be proved was signalled"
+
+
+def test_the_three_callers_treat_a_real_unproven_member_as_live(runs_root, forked_group):
+    """The hold, the post-scan decision and the final tools-gone check all read the group live; none
+    of them signals it, and the answer clears once the member is gone."""
+    pgid, child = forked_group()
+    started = (datetime.now().astimezone() - timedelta(minutes=5)).isoformat()
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS, started=started,
+                        stages={"analyse": StageState(state="running", started=STARTED)})
+    plant_pgids(run_dir, pgid)
+    m = ScanManager(runs_root, clock=CLOCK)
+    try:
+        assert m._tools_note(run_dir, True, RUN_ID) == manager_module.TOOL_LEFT_RUNNING
+        assert m._post_scan_state(run_dir) == "force"
+        assert m._tools_gone(run_dir) is False
+        os.killpg(pgid, signal.SIGKILL)
+        assert wait_until(lambda: not alive(child), 5)
+        assert wait_until(lambda: m._tools_gone(run_dir), 5)
+        assert m._tools_note(run_dir, True, RUN_ID) is None
+    finally:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+# -- NEXT 190 a r1 MF1: a live leader that failed the kill's own check is never killed on a member's proof ----
+
+SPAWN_AND_EXEC = ("import os, sys, time\n"
+                  "if os.fork() == 0:\n"
+                  "    os.execv(sys.argv[1], sys.argv[1:])\n"
+                  "time.sleep(60)\n")
+
+OWN_GROUP_READER = r'''
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from app import manager as manager_module
+run_dir, sleep_path, started = Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+child = os.fork()
+if child == 0:
+    devnull = os.open(os.devnull, os.O_RDWR)
+    os.dup2(devnull, 1)                       # the member must not hold the reader's output pipe open
+    os.dup2(devnull, 2)
+    try:
+        os.execv(sleep_path, [sleep_path, "60"])
+    finally:
+        os._exit(127)
+import time
+deadline = time.monotonic() + 20
+while True:
+    try:
+        exe = os.readlink("/proc/%d/exe" % child)
+        laid_out = bool(open("/proc/%d/cmdline" % child, "rb").read())
+    except OSError:
+        exe, laid_out = "", False
+    if os.path.realpath(exe) == sleep_path and laid_out:
+        break
+    if time.monotonic() >= deadline:
+        print(json.dumps({"error": "the member never exec'd"}))
+        sys.exit(2)
+    time.sleep(0.01)
+pgid = os.getpgrp()
+tools = {"sleep": {"path": sleep_path, "version": None, "privileged": False}}
+with open(os.path.join(run_dir, "tool-pgids"), "w") as pgids:
+    pgids.write("%d\n" % pgid)
+signals = []
+real_killpg = os.killpg
+os.killpg = lambda group, sig: signals.append([group, sig])
+try:
+    killed = manager_module.kill_tool_groups(run_dir, tools, started=started)
+finally:
+    os.killpg = real_killpg
+print(json.dumps({"pgid": pgid, "pid": os.getpid(), "child": child,
+                  "killed": killed, "signals": signals}))
+'''
+
+
+@pytest.fixture
+def live_leader_group():
+    """A real session leader (a python this test started) that stays live while one forked member of
+    its group execs `argv`. The leader itself runs no tool of the run: the exact group MF1 is about.
+    Returns (pgid, the member pid that runs argv[0])."""
+    procs: list[subprocess.Popen] = []
+
+    def start(argv: list[str]) -> tuple[int, int]:
+        proc = subprocess.Popen([sys.executable, "-c", SPAWN_AND_EXEC, *argv],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+        procs.append(proc)
+        pgid = proc.pid
+        want = os.path.realpath(argv[0])
+
+        def member_ready() -> bool:
+            return any(manager_module._proc_exe(pid) == want and manager_module._proc_argv(pid)
+                       for pid in _group_members(pgid) if pid != pgid)
+
+        assert wait_until(member_ready, 10), f"a member of group {pgid} never exec'd {argv[0]}"
+        return pgid, next(pid for pid in _group_members(pgid)
+                          if pid != pgid and manager_module._proc_exe(pid) == want)
+
+    yield start
+    for proc in procs:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        proc.wait(timeout=30)
+
+
+def test_a_live_leader_that_failed_its_check_blocks_a_members_proof(runs_root, fake_proc, caplog):
+    """NEXT 190 a r1 MF1: a live session leader the kill's own check just refused (not the run's tool,
+    or a reused pgid) is positive evidence that the group is no longer the run's; a member that still
+    resolves to a recorded path must NOT prove it. The group reads live (held), never signalled."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4301)
+    seen = fake_proc(leaders={4301}, pgrps={4302: 4301},
+                     exes={4301: "/usr/bin/python3", 4302: "/usr/bin/nmap"})
+    assert manager_module._live_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == [4301]
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == []
+    assert seen.killed == []
+    assert "pgid 4301 has a live member that may be one of the run's tools; not killed" in caplog.text
+
+
+def test_a_live_leader_that_failed_its_check_never_kills_its_group_f1(runs_root, live_leader_group,
+                                                                      monkeypatch):
+    """MF1 F1: the recorded group's leader is a live python that is no tool of the run; a forked child
+    of its group exec'd the recorded binary. The member's proof used to killpg the whole group — a kill
+    of a group whose leader the kill itself had just refused. It reads live and nothing is signalled."""
+    pgid, member = live_leader_group([SLEEP_BIN, "60"])
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=TOOL_SLEEP)
+    plant_pgids(run_dir, pgid)
+    kills: list[int] = []
+    monkeypatch.setattr(manager_module, "_kill_group", kills.append)
+    assert manager_module._live_tool_groups(run_dir, TOOL_SLEEP, started=STARTED) == [pgid]
+    assert manager_module.kill_tool_groups(run_dir, TOOL_SLEEP, started=STARTED) == []
+    assert kills == [] and alive(member), "a group whose live leader failed the check was signalled"
+
+
+def test_a_live_leader_that_failed_its_check_never_kills_its_group_f2(runs_root, live_leader_group,
+                                                                      monkeypatch, tmp_path):
+    """MF1 F2: the same live leader, its member matched only by argv[1] — `flock <recorded script>
+    sleep`, the other member proof. Still never signalled."""
+    script = tmp_path / "tool.sh"
+    script.write_text("#!/bin/sh\nexit 0\n")
+    flock_bin = shutil.which("flock") or "/usr/bin/flock"
+    pgid, member = live_leader_group([flock_bin, str(script), "sleep", "60"])
+    tools = {"testssl": {"path": str(script), "version": None, "privileged": False}}
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=tools)
+    plant_pgids(run_dir, pgid)
+    kills: list[int] = []
+    monkeypatch.setattr(manager_module, "_kill_group", kills.append)
+    assert manager_module._live_tool_groups(run_dir, tools, started=STARTED) == [pgid]
+    assert manager_module.kill_tool_groups(run_dir, tools, started=STARTED) == []
+    assert kills == [] and alive(member), "a group whose live leader failed the check was signalled"
+
+
+def test_the_recorded_group_that_is_the_readers_own_is_never_signalled_f7(runs_root):
+    """MF1 F7: the record names the READER's own process group (a console that leads its own session on
+    a reused pgid) and a child in it runs the recorded binary: a group kill would SIGKILL the console
+    itself. A real reader process (its own session) must read the group live and signal nothing;
+    _kill_group's own-group refusal is the second line. The reader patches os.killpg to a recorder, so
+    the RED run records the kill instead of dying."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=TOOL_SLEEP, started=STARTED)
+    reader = subprocess.Popen([sys.executable, "-c", OWN_GROUP_READER, str(REPO_ROOT), str(run_dir),
+                               SLEEP_BIN, STARTED],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              start_new_session=True, cwd=str(REPO_ROOT))
+    try:
+        out, err = reader.communicate(timeout=60)
+        assert reader.returncode == 0, err.decode()
+        result = json.loads(out)
+        assert result["pgid"] == result["pid"] == reader.pid
+        assert result["killed"] == [] and result["signals"] == [], result
+        assert alive(result["child"]), "the process group of the reader itself was signalled"
+    finally:
+        try:
+            os.killpg(reader.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            reader.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            reader.kill()
+
+
+def test_stat_group_and_starttime_answer_from_the_kernel():
+    """The real /proc shapes behind the member rule: our own group, session and starttime parse; a
+    dead pid gives nothing; the starttime rule is true for a run that began before this process and
+    false for one stamped after it; no stamp at all is true (fail closed, r1 m1)."""
+    state, pgrp, sid, ticks = manager_module._stat_group(os.getpid())
+    assert state not in (b"Z", b"X") and pgrp == os.getpgrp() and sid == os.getsid(0)
+    assert isinstance(ticks, int) and ticks >= 0
+    assert os.getpid() in manager_module._proc_pids()
+    assert manager_module._stat_group(dead_pid()) is None
+    now = datetime.now().astimezone()
+    assert manager_module._started_after_run(ticks, (now - timedelta(days=1)).isoformat()) is True
+    assert manager_module._started_after_run(ticks, (now + timedelta(days=1)).isoformat()) is False
+    assert manager_module._started_after_run(ticks, None) is True      # cannot tell: fail closed (NEXT 190 a r1 m1)
 
 
 def test_a_group_that_has_vanished_or_is_not_ours_is_skipped(runs_root, fake_proc):
@@ -528,14 +1054,14 @@ def test_a_group_that_has_vanished_or_is_not_ours_is_skipped(runs_root, fake_pro
     plant_pgids(run_dir, 4006, 4007, 4008)
     fake_proc(leaders={4006}, raises={4006: ProcessLookupError(), 4007: PermissionError(),
                                       4008: FileNotFoundError()})
-    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == []
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == []
 
 
 def test_no_pgids_file_is_nothing_to_kill(runs_root, fake_proc):
     """A run that never started a tool (or an engine that died before its first call)."""
     run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
     fake_proc()
-    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == []
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == []
 
 
 def test_a_run_json_whose_tools_are_null_kills_nothing_and_does_not_raise(runs_root, fake_proc):
@@ -543,7 +1069,7 @@ def test_a_run_json_whose_tools_are_null_kills_nothing_and_does_not_raise(runs_r
     run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
     plant_pgids(run_dir, 4009)
     seen = fake_proc(leaders={4009}, exes={4009: "/usr/bin/nmap"})
-    assert manager_module.kill_tool_groups(run_dir, None) == []
+    assert manager_module.kill_tool_groups(run_dir, None, started=STARTED) == []
     assert seen.killed == []
 
 
@@ -554,7 +1080,7 @@ def test_a_group_an_earlier_pass_handled_is_neither_checked_nor_logged_again(run
     run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
     plant_pgids(run_dir, 4010, 4011)
     seen = fake_proc(leaders={4011}, exes={4011: "/usr/bin/nmap"})
-    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, skip={4010}) == [4011]
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, skip={4010}, started=STARTED) == [4011]
     assert seen.killed == [4011] and "pgid 4010" not in caplog.text
 
 
@@ -598,7 +1124,7 @@ def test_stop_a_real_run_whose_engine_was_killed_externally(harness, runs_root):
     h = harness()
     h.manager.start(request())
     run_dir = runs_root / SITE / RUN_ID
-    assert wait_until(lambda: (run_dir / "tool-pgids").is_file(), 15), "no tool group was recorded"
+    assert wait_until(lambda: tool_recorded(run_dir), 15), "no tool group was recorded"
     tool_pgid = int((run_dir / "tool-pgids").read_text().split()[0])
     engine_pid = int((run_dir / "engine.pid").read_text())
     os.kill(engine_pid, signal.SIGKILL)
@@ -665,7 +1191,7 @@ def test_status_reports_a_run_whose_engine_died_as_interrupted_with_its_elapsed_
 def test_an_engine_that_refuses_to_start_leaves_its_stderr_in_last_error(harness, runs_root):
     h = harness(env={"FAKE_REFUSE": "1"})
     assert h.manager.start(request()) == (SITE, RUN_ID)
-    assert wait_until(lambda: bool(h.manager.last_error)), "the watcher recorded nothing"
+    wait_for_refusal(h, "the watcher recorded nothing")
     assert "no in-scope addresses in 192.0.2.0/29" in h.manager.last_error
     assert "without writing anything" not in h.manager.last_error   # it did write its refusal
     assert h.manager.active() is None
@@ -677,7 +1203,7 @@ def test_item16_a_launch_failure_with_an_empty_log_is_not_an_empty_error(harness
     New-scan page showed a failure with nothing said about it."""
     h = harness(engine=False)                       # a child that exits at once and writes nothing
     assert h.manager.start(request()) == (SITE, RUN_ID)
-    assert wait_until(lambda: bool(h.manager.last_error)), "the watcher recorded nothing"
+    wait_for_refusal(h, "the watcher recorded nothing")
     assert h.manager.last_error == (
         f"the engine exited without writing anything to {h.log_paths[0]}")
     assert h.manager.active() is None
@@ -894,8 +1420,8 @@ class SidSpy:
 
 @pytest.fixture
 def os_spies(monkeypatch, kill_spy):
-    """os.kill, os.killpg and os.getsid replaced: the real ones are never reached (os.kill only for
-    os.getpid()), and /proc says GOOD_PGID runs the run's nmap."""
+    """os.kill, os.killpg, os.getsid and the /proc group reads replaced: the real ones are never
+    reached (os.kill only for os.getpid()), and /proc says GOOD_PGID runs the run's nmap."""
     killpg_calls: list[tuple[int, int]] = []
     sid = SidSpy(leaders={GOOD_PGID})
     def killpg(pgid, sig):
@@ -909,6 +1435,14 @@ def os_spies(monkeypatch, kill_spy):
     monkeypatch.setattr(manager_module, "_proc_argv", lambda pid: None)
     monkeypatch.setattr(manager_module, "_proc_cmdline", lambda pid: None)            # NEXT 324 n7: never the real /proc
     monkeypatch.setattr(manager_module, "_argv_pending", lambda pid, cmdline: False)
+    # NEXT 190 a: the group scans are never the real /proc either; the group is gone once killpg ran
+    monkeypatch.setattr(manager_module, "_proc_pids", lambda: [GOOD_PGID])
+    monkeypatch.setattr(manager_module, "_stat_group",
+                        lambda pid: ((b"S", GOOD_PGID, GOOD_PGID, 0)
+                                     if pid == GOOD_PGID and GOOD_PGID in sid.leaders else None))
+    monkeypatch.setattr(manager_module, "_group_maybe_alive",
+                        lambda pgid: pgid == GOOD_PGID and GOOD_PGID in sid.leaders)
+    monkeypatch.setattr(manager_module, "_started_after_run", lambda ticks, started: False)
     return {"kill": kill_spy, "killpg": killpg_calls, "getsid": sid}
 
 
@@ -994,7 +1528,7 @@ def test_kill_tool_groups_skips_a_group_getsid_refuses(runs_root, os_spies, exc)
     run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
     plant_pgids(run_dir, 4042, GOOD_PGID)
     os_spies["getsid"].raises[4042] = exc
-    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == [GOOD_PGID]
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, started=STARTED) == [GOOD_PGID]
 
 
 # -- Task 4b fix round 2: junk named on every kill path, each entry capped ---------------------------
@@ -1134,6 +1668,45 @@ def test_a_forced_stop_with_undecodable_tool_pgids_still_kills_and_marks_stopped
 
 
 MANY_JUNK = 20_000
+JUNK_CPU_BUDGET = 0.3        # s for one junk-collection pass over MANY_JUNK lines (NEXT 547; pen D1: ceiling 5 x = 1.5 s)
+
+
+def _junk_sweep_bound(runs_root, os_spies, *, clock=time.thread_time) -> bool:
+    """NEXT 547: the load-robust replacement for the forced stop's absolute `thread_time() < 2.0` cap.
+
+    The cap failed in the 69013ac1 departure suite (2.4956 s and 6.13 s, about 0.41 s quiet) while
+    the work did not grow: the stop reads tool-pgids a bounded number of times and parses each line
+    once per read (the `reads`/`parsed` assertions below), and a thread descheduled by load cannot
+    do more reads or polls. What grew was CPU accounting under contention. This measures the
+    quadratic-prone steps themselves -- one real `_kill_tool_groups(run_dir)` (read, collect the
+    distinct junk lines, kill, report them) on a running run with tools under runs_root/junk-bound
+    whose tool-pgids ends in one killable group, so the kill loop's body runs as on a real forced
+    stop (r2: a no-group folder broke out before it) -- at MANY_JUNK lines and at a quarter of
+    them, with an injectable clock (thread CPU, the old instrument): tests/cpu_bound.py passes a
+    full cost under JUNK_CPU_BUDGET or growth about linear from the quarter (ratio ~4 linear; the
+    pre-9f43505a O(n²) junk list would be ~16 if it ran, but its first full run takes seconds and
+    fails the D1 ceiling at 5 x budget, so a hang runs once). Each pass asserts the returned note
+    starts "tool-pgids held " and that it SIGKILLed the group (os_spies: no real kill), so a pass
+    that skipped the junk or the kill fails instead of passing vacuously. Run with the real
+    parsers, not the counting wrappers.
+    """
+    from tests.cpu_bound import within_linear_bound
+    calls = [0]
+
+    def junk_pass(text):
+        calls[0] += 1
+        run_dir = plant_run(runs_root, f"{calls[0]}", site="junk-bound", state="running", tools=RUN_TOOLS,
+                            stages={"discover": StageState(state="running", started=STARTED)},   # own site: not lab/
+                            pid=0)       # NEXT 553: no dead_pid() child inside the timed pass; the kill never reads it
+        (run_dir / "tool-pgids").write_text(text + f"{GOOD_PGID}\n")   # after any slice: every pass has a group to kill
+        os_spies["getsid"].leaders.add(GOOD_PGID)                 # alive again, so every pass does the same kill
+        killed = len(os_spies["killpg"])
+        note = ScanManager(runs_root)._kill_tool_groups(run_dir)
+        assert note.startswith("tool-pgids held "), note[:80]      # the pass did the junk work
+        assert os_spies["killpg"][killed:] == [(GOOD_PGID, signal.SIGKILL)]   # and the kill loop's body ran
+
+    text = "".join(f"torn{i}\n" for i in range(MANY_JUNK))
+    return within_linear_bound(junk_pass, text, clock=clock, budget=JUNK_CPU_BUDGET)
 
 
 def _many_junk_run(runs_root, lines):
@@ -1152,13 +1725,17 @@ def test_a_forced_stop_over_20000_junk_lines_is_quick_and_its_note_is_short(runs
     """NEXT 320 (pen 1 Dec): the cap is on the work, not the wall clock. Most of a forced stop's ~2.3 s is the bounded waits
     (TOOLS_GONE_WAIT polled every 0.05 s, BETWEEN_GRACE every 0.1 s); the old `< 3.0 s` wall cap failed at 3.6 s beside a
     parallel suite (6abaa88e, 1 Dec). Now: the file is read at most as often as those waits and the kill passes allow (each
-    poll sleeps, so load can only lower the count; 45-47 measured), every read parses each line once (a per-line rescan is
-    caught), and a loose CPU guard catches a quadratic step that makes no call of its own (the O(n²) junk list that once
-    took 8 s: ~0.41 s thread CPU now, cap 2.0 s).
+    poll sleeps, so load can only lower the count; 12 measured), and every read parses each line once (a per-line rescan
+    is caught). NEXT 547: the old absolute thread-CPU guard (2.0 s; ~0.41 s quiet) failed at 2.4956 s and 6.13 s in the
+    69013ac1 departure suite beside parallel suites, with the reads/parsed counts still capped: it measured CPU accounting
+    under contention, not work. The growth bound `_junk_sweep_bound` replaces it, in
+    test_the_junk_sweep_is_cheap_or_linear_and_reports_its_junk below: the full and quarter cost of one real
+    kill pass (junk collection, the kill loop, the report), under JUNK_CPU_BUDGET or growing about linearly,
+    plus the D1 ceiling.
 
     NEXT 324 n8: with one group that stays mid-exec (never laid out) each of the two sweeps runs all TOOL_KILL_PASSES
-    passes, three reads each (junk, pgids, the kill's own), so the cap counts 3 reads per pass per sweep: 65-66 measured
-    (85 cap) against 45-47 measured (65 cap) without it."""
+    passes, three reads each (junk, pgids, the kill's own), so the cap counts 3 reads per pass per sweep: 32 measured
+    (85 cap) against 12 measured (65 cap) without it."""
     reads, parsed = [0], [0]
     real_lines, real_pgid = manager_module._tool_pgid_lines, manager_module._pgid
     monkeypatch.setattr(manager_module, "_tool_pgid_lines",
@@ -1176,14 +1753,11 @@ def test_a_forced_stop_over_20000_junk_lines_is_quick_and_its_note_is_short(runs
     manager = ScanManager(runs_root, stop_grace=0.1)
     child = _StubbornChild()
     manager._active = {"site": SITE, "run_id": RUN_ID, "proc": child}
-    cpu = time.thread_time()
     assert manager.stop(SITE, RUN_ID) is True
-    cpu = time.thread_time() - cpu
     most_reads = (int(manager_module.TOOLS_GONE_WAIT / 0.05) + int(manager_module.BETWEEN_GRACE / 0.1)
                   + (2 * 3 if pending else 2) * manager_module.TOOL_KILL_PASSES + 10)
     assert 0 < reads[0] <= most_reads, (reads[0], most_reads)
     assert parsed[0] <= reads[0] * (MANY_JUNK + 2), (parsed[0], reads[0])        # one parse per line per read
-    assert cpu < 2.0, cpu                                   # was 8 s wall: the junk list was O(n²)
     assert (PENDING_PGID, signal.SIGKILL) not in os_spies["killpg"]   # never killed on a mid-exec reading
     reason = RunState.load(run_dir).stages["discover"].reason
     assert f"tool-pgids held {MANY_JUNK} lines" in reason
@@ -1197,6 +1771,12 @@ def test_a_forced_stop_over_20000_junk_lines_is_quick_and_its_note_is_short(runs
     assert len(junk_noted) == 1 and len(junk_noted[0]["reason"]) < 1500
     # both sweeps (forced, then after the reap) name the group still starting, each in the audit log
     assert [r["reason"] for r in noted if r not in junk_noted] == ([left[2:]] * 2 if pending else [])
+
+
+def test_the_junk_sweep_is_cheap_or_linear_and_reports_its_junk(runs_root, os_spies):
+    """NEXT 547: once (not per parametrized stop), real parsers; the 1x/3x clock proof is in test_next539_acceptance."""
+    assert _junk_sweep_bound(runs_root, os_spies), "the kill pass grew faster than linearly (or past the D1 ceiling)"
+    assert (GOOD_PGID, signal.SIGKILL) in os_spies["killpg"]       # the kill branch ran (spied: no real kill)
 
 
 def test_recover_over_20000_junk_lines_keeps_its_note_short(runs_root, os_spies):

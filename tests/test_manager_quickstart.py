@@ -10,12 +10,16 @@ tests/fake_engine.py through tests/test_manager.py's Harness, or a child that ex
 (the brief's `python -c 'sleep' -m scanengine.cli run` is one of those): the `-m scanengine.cli`
 form is tests/fake_quickstart.py held by FAKE_QS_HOLD on a file that never appears, and the
 console-script form (`python …/bin/scan run …`) is tests/fake_engine.py started through a symlink
-named `scan`, which the guard resolves to the fake. Synthetic data only (RFC 5737 ranges)."""
+named `scan`, which the guard resolves to the fake. Synthetic data only (RFC 5737 ranges).
+NEXT 554: that console-script plant runs in a network namespace of its own on root (tests/netns.py), so
+coord/scan-procs.py (the "a real scan runs?" check of coord/suite.sh and kb-refresh) skips it, as it skips any
+engine shape that sits in another namespace with lo alone (NEXT 471)."""
 import ast
 import contextlib
 import fcntl
 import json
 import os
+import re
 import secrets
 import signal
 import stat
@@ -27,6 +31,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import netns
 from app import manager as manager_module
 from app import quickstart_launch
 from app.manager import RunInProgress, ScanManager, SlotBusy, StaleAnswer
@@ -35,7 +40,7 @@ from helpers import carries_env
 from scanengine import purge
 from scanengine.run import private_mkdir
 from test_manager import (CLOCK, OTHER_SITE, RANGE, REPO_ROOT, RUN_ID, SITE, alive, dead_pid,  # noqa: F401
-                          harness, plant_run, request, runs_root, wait_until)
+                          harness, plant_run, request, runs_root, tool_recorded, wait_until)
 
 FAKE = "tests/fake_quickstart.py"
 FAKE_ENGINE = REPO_ROOT / "tests" / "fake_engine.py"
@@ -50,6 +55,7 @@ BETA_ACK = "".join(["a1b2", "c3d8"])
 SYNTH_SITE = "net-synthetic"
 FIRST_SITE = "aaa-plant"                    # a site name every listing meets before net-…
 OLD_ID = "20261101_080000"                  # a run started before this console
+WINDOW_ID = "20261205_210000"               # NEXT 246b: a call whose child is caught inside execve
 QDIR = ".quickstart"
 ANSWER_WAIT = 60.0
 
@@ -70,6 +76,7 @@ class QsLauncher:
 
     def __init__(self, net_file: Path):
         self.tag = secrets.token_hex(8)
+        self.net_dir = Path(net_file).parent
         self.env = {"FAKE_QS_NET": str(net_file), "FAKE_QS_TAG": self.tag}
         self.calls: list[list[str]] = []
         self.envs: list[dict] = []
@@ -79,8 +86,17 @@ class QsLauncher:
         assert argv[:4] == [sys.executable, "-m", "scanengine.cli", "quickstart"], argv
         self.calls.append(list(argv))
         self.envs.append(dict(env))
-        proc = launch([argv[0], FAKE, *argv[1:]], out_path, log_path, {**env, **self.env})
+        ready = self.net_dir / f"ready-{self.tag}-{len(self.calls)}"
+        proc = launch([argv[0], FAKE, *argv[1:]], out_path, log_path,
+                      {**env, **self.env, "FAKE_WATCH_READY": str(ready)})
         self.procs.append(proc)
+        # Popen returns inside execve, before the kernel lays out the new argv (the window NEXT 324
+        # documents): a busy check asked now would read an empty /proc/<pid>/cmdline and not see an
+        # engine, though the manager has already written this call's marker. The fake's own main
+        # touches the file in user space, which only runs once its argv is the engine's.
+        assert wait_until(lambda: ready.is_file(), 30), (
+            f"quickstart call {len(self.calls)}: its child (pid {proc.pid}, exit {proc.poll()}) never "
+            "ran its main, so the argv a busy check reads is not laid out yet")
         return proc
 
     def close(self) -> None:
@@ -158,22 +174,31 @@ class Plants:
 
     def module_form(self) -> subprocess.Popen:
         """A live `python tests/fake_quickstart.py -m scanengine.cli quickstart …`: an engine to the
-        identity check, held for good on a file that never appears, writing nothing anywhere."""
+        identity check, held for good on a file that never appears, writing nothing anywhere. Returns
+        only once the fake runs its main: until then its argv is not laid out, and a busy check (which
+        reads /proc/<pid>/cmdline) would not see the engine it is (NEXT 246: Popen returns inside
+        execve, NEXT 324's window)."""
         scratch = self.tmp / f"plant-{len(self.procs)}"
         (scratch / "runs").mkdir(parents=True)
         (scratch / "sites").mkdir()
         argv = [sys.executable, FAKE, *build_argv(sys.executable, OLD_ID)[1:]]
+        ready = scratch / "ready"
         proc = subprocess.Popen(argv, cwd=REPO_ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, start_new_session=True,
                                 env={"PATH": os.environ.get("PATH", ""), "SCAN_RUNS_DIR": str(scratch / "runs"),
                                      "SCAN_SITES_DIR": str(scratch / "sites"),
-                                     "FAKE_QS_HOLD": str(scratch / "never")})
+                                     "FAKE_QS_HOLD": str(scratch / "never"),
+                                     "FAKE_WATCH_READY": str(ready)})
         self.procs.append(proc)
+        assert wait_until(lambda: ready.is_file(), 30), (
+            f"the -m scanengine.cli plant (pid {proc.pid}, exit {proc.poll()}) never ran its main: "
+            "the argv the busy rule reads is not laid out yet")
         return proc
 
     def script_form(self, runs_root: Path, site: str, run_id: str) -> subprocess.Popen:
         """A live `python …/bin/scan run …` (the console script's shape): tests/fake_engine.py
-        through a symlink named `scan`, writing its own running run into runs_root/<site>/<run_id>/."""
+        through a symlink named `scan`, writing its own running run into runs_root/<site>/<run_id>/. On root it runs in
+        a network namespace of its own, lo alone (NEXT 554, tests/netns.py): coord/scan-procs.py then does not count it."""
         link = self.tmp / "bin" / "scan"
         if not link.exists():
             link.parent.mkdir(parents=True, exist_ok=True)
@@ -181,12 +206,14 @@ class Plants:
         argv = [sys.executable, str(link), "run", "--site", site, "--range", RANGE, "--profile", "quick",
                 "--stages", "discover", "--run-id", run_id]
         proc = subprocess.Popen(argv, cwd=REPO_ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, start_new_session=True,
+                                stderr=subprocess.DEVNULL, start_new_session=True, preexec_fn=netns.no_net_child(),
                                 env={"PATH": os.environ.get("PATH", ""), "FAKE_RUNS": str(runs_root)})
         self.procs.append(proc)
         run_dir = runs_root / site / run_id
         self.run_dirs.append(run_dir)
-        assert wait_until(lambda: (run_dir / "tool-pgids").is_file(), 30)
+        assert wait_until(lambda: tool_recorded(run_dir), 30), (
+            f"the console-script plant (pid {proc.pid}, exit {proc.poll()}) never recorded its tool in "
+            f"{run_dir / 'tool-pgids'}: its running run.json/engine.pid are not there for the busy rule")
         return proc
 
     def sleeper(self) -> subprocess.Popen:
@@ -267,6 +294,46 @@ def wait_run(run_dir: Path) -> None:
     assert wait_until(lambda: (run_dir / "run.json").is_file() and (run_dir / "tool-pgids").is_file(), 30)
 
 
+def wait_tool(run_dir: Path) -> None:
+    """NEXT 580b: the engine has recorded its tool, not merely opened tool-pgids. The fakes save
+    run.json and then start the tool; a stop landing in that window was seen in a -n 4 run to leave
+    `sleep 300` alive with no line in tool-pgids for any sweep to find."""
+    assert wait_until(lambda: tool_recorded(run_dir), 30), (
+        f"the engine never recorded its tool in {run_dir / 'tool-pgids'}")
+
+
+def tool_pgids(run_dir: Path) -> list[int]:
+    """The tool groups a run recorded, as test_manager's tool_recorded counts a line (ASCII digits,
+    a value above zero; decoded with replacement like it, so a stray byte is no record)."""
+    try:
+        lines = (run_dir / "tool-pgids").read_text(errors="replace").split()
+    except FileNotFoundError:
+        return []
+    return [int(x) for x in lines if x.isascii() and x.isdigit() and int(x) > 0]
+
+
+def env_carriers(name: str, value: str) -> list[int]:
+    """The live processes, this one aside, whose environment holds `name`=`value` (helpers.carries_env)."""
+    if not Path("/proc").is_dir():
+        return []
+    me = os.getpid()
+    return [pid for pid in (int(d.name) for d in Path("/proc").iterdir() if d.name.isdigit())
+            if pid != me and carries_env(pid, name, value)]
+
+
+def assert_no_tool_left(run_dir: Path, *, tag: str | None = None, timeout: float = 30.0) -> None:
+    """NEXT 580b: after its stop, nothing of this run is still alive: no tool group it recorded, and
+    no live process carrying the fake's environment for this run (classic: FAKE_RUNS=<runs root>;
+    quickstart: FAKE_QS_TAG=<tag>, passed by its launcher). The second check does not read the
+    record, so a stop that beats the tool to tool-pgids is caught too (MF-1)."""
+    pgids = tool_pgids(run_dir)
+    assert wait_until(lambda: not any(alive(p) for p in pgids), timeout), (
+        f"a tool group of run {run_dir.name} outlived the stop: {pgids}")
+    name, value = ("FAKE_QS_TAG", tag) if tag is not None else ("FAKE_RUNS", str(run_dir.parents[1]))
+    assert wait_until(lambda: not env_carriers(name, value), timeout), (
+        f"a process of run {run_dir.name} outlived the stop: {env_carriers(name, value)}")
+
+
 def call_ids(runs_root: Path) -> set[str]:
     """The run ids that have any file in .quickstart/."""
     ids = set()
@@ -324,12 +391,15 @@ def test_start_quickstart_refuses_while_a_run_is_active(qs, runs_root, tmp_path)
     h = qs.build()
     m = h.manager
     site, run_id = m.start(request())
-    assert wait_until(lambda: (runs_root / SITE / run_id / "run.json").is_file())
+    run_dir = runs_root / SITE / run_id
+    assert wait_until(lambda: (run_dir / "run.json").is_file())
+    wait_tool(run_dir)                                    # NEXT 580b: a stop before the tool starts leaks it
     with pytest.raises(RunInProgress) as refused:
         m.start_quickstart("start")
     assert (refused.value.site, refused.value.run_id, refused.value.here) == (SITE, run_id, True)
     assert qs.launcher.calls == []
     assert m.stop(site, run_id)
+    assert_no_tool_left(run_dir)
 
     hold = tmp_path / "go"
     qs.launcher.env["FAKE_QS_HOLD"] = str(hold)            # the reverse: a quickstart child is running
@@ -372,6 +442,41 @@ def test_both_refuse_a_run_this_process_did_not_start(qs, plants, runs_root):
     assert engine.poll() is None                           # detection only: nothing was killed
 
 
+def test_script_form_plant_runs_the_no_net_preexec(plants, runs_root, monkeypatch, tmp_path):
+    """NEXT 554, on every box: the console-script plant starts its child with tests/netns.py's preexec (wrapped here so
+    it leaves a mark, then runs the real one: on root this plant too gets its own namespace), and keeps its own session."""
+    mark = tmp_path / "preexec-ran"
+    real = netns.no_net_child()
+
+    def stand_in() -> None:
+        open(mark, "w").close()
+        if real is not None:
+            real()
+
+    monkeypatch.setattr(netns, "no_net_child", lambda: stand_in)
+    engine = plants.script_form(runs_root, OTHER_SITE, "20261101_090000")
+    assert mark.is_file()
+    assert os.getsid(engine.pid) == engine.pid
+
+
+def test_script_form_plant_has_no_network_namespace_when_root(plants, runs_root):
+    """NEXT 554: on root (the VM, where coord/suite.sh runs) the live `python …/bin/scan run …` plant sits in a net
+    namespace that is not the host's (/proc/1) nor this process's, with lo as its one interface: what coord/scan-procs.py
+    needs to skip it (NEXT 471). Fails, never skips, on root when the namespace did not take."""
+    if os.geteuid() != 0:
+        pytest.skip("needs root: off root the plant stays in the host namespace, which scan-procs.py counts (the safe side)")
+    engine = plants.script_form(runs_root, OTHER_SITE, "20261101_090000")
+    theirs = os.readlink(f"/proc/{engine.pid}/ns/net")
+    assert re.fullmatch(r"net:\[[0-9]+\]", theirs)
+    assert theirs != os.readlink("/proc/1/ns/net")
+    assert theirs != os.readlink(f"/proc/{os.getpid()}/ns/net")
+    lines = Path(f"/proc/{engine.pid}/net/dev").read_text().splitlines()
+    assert lines[0].startswith("Inter-|") and lines[1].startswith(" face |")
+    assert [line.split(":", 1)[0].strip() for line in lines[2:]] == ["lo"]
+    argv = Path(f"/proc/{engine.pid}/cmdline").read_bytes().split(b"\0")[:-1]
+    assert [a.decode() for a in argv[1:3]] == [str(plants.tmp / "bin" / "scan"), "run"]   # the shape is unchanged
+
+
 def test_the_identity_check_is_is_engine_argv(qs, plants, runs_root, monkeypatch):
     m = qs.build().manager
     sleeper = plants.sleeper()
@@ -395,7 +500,8 @@ def test_the_identity_check_is_is_engine_argv(qs, plants, runs_root, monkeypatch
     assert m.running_run() is None
 
     monkeypatch.setattr(quickstart_launch, "is_engine_argv", says_engine)
-    monkeypatch.setattr(manager_module, "_proc_argv", lambda pid: None)    # an unreadable argv
+    monkeypatch.setattr(manager_module, "_proc_cmdline", lambda pid: None)   # an unreadable argv
+    monkeypatch.setattr(manager_module, "_proc_argv", lambda pid: None)      # both readers (MF1)
     seen.clear()
     assert m.running_run() is None and seen == []
 
@@ -404,6 +510,159 @@ def test_the_identity_check_is_is_engine_argv(qs, plants, runs_root, monkeypatch
     literals = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)]
     assert literals.count("scanengine.cli") == 1
     assert not hasattr(manager_module, "is_engine_argv")
+
+
+# --- NEXT 246b: a marker naming a pid caught inside execve -------------------------------------
+
+def _render_exec_window(monkeypatch, pid: int, empty_reads: int | None = 1) -> list[int]:
+    """Render one live pid's execve window deterministically (NEXT 324's seam, not a sleep window): the
+    one /proc read the busy rule makes says empty for the first `empty_reads` looks (`None`: always, a
+    child held in the window), then the pid's real cmdline. Nothing else about the pid is faked, so
+    `_argv_pending` still decides on the real /proc/stat and exe link. Returns a one-slot read counter.
+    `_proc_argv` is faked too, so the base sha's `_is_engine` (which reads it) sees the same window: the
+    RED is the reported bug, not a missing patch."""
+    real_cmdline, real_argv = manager_module._proc_cmdline, manager_module._proc_argv
+    reads = [0]
+
+    def cmdline(p):
+        if p != pid:
+            return real_cmdline(p)
+        reads[0] += 1
+        if empty_reads is None or reads[0] <= empty_reads:
+            return b""
+        return real_cmdline(p)
+
+    monkeypatch.setattr(manager_module, "_proc_cmdline", cmdline)
+    monkeypatch.setattr(manager_module, "_proc_argv", lambda p: None if p == pid else real_argv(p))
+    return reads
+
+
+def _plant_marker(runs_root: Path, run_id: str, pid: int) -> Path:
+    """`.quickstart/<run_id>.pid`, as start()/start_quickstart() write it after `Popen` returns."""
+    marker = runs_root / QDIR / f"{run_id}.pid"
+    private_mkdir(marker.parent, exist_ok=True)
+    marker.write_text(f"{pid}\n")
+    return marker
+
+
+def _proc_state(pid: int) -> bytes | None:
+    try:
+        return manager_module._stat_state(Path(f"/proc/{pid}/stat").read_bytes())
+    except OSError:
+        return None
+
+
+def test_next246b_a_marker_naming_a_pid_still_in_the_exec_window_refuses_the_start(qs, plants, runs_root,
+                                                                                   monkeypatch):
+    """NEXT 246b: a second console asks the busy rule about this console's just-written
+    `.quickstart/<id>.pid` while the child is inside execve (empty cmdline). It cannot tell yet, and
+    after the bounded look-again it still cannot: the pid counts as an engine, so the start is refused.
+    On the base sha the empty read is "not an engine" and the start is launched (RED). The bound is
+    pinned here (m1): 4 reads and 3 sleeps of 10 ms per check, so raising either constant fails."""
+    m = qs.build().manager
+    sleeps: list[float] = []
+    real_time = manager_module.time
+    monkeypatch.setattr(manager_module, "time",
+                        SimpleNamespace(sleep=sleeps.append, monotonic=real_time.monotonic))
+    held = plants.sleeper()                            # the child stays in the window for the whole check
+    reads = _render_exec_window(monkeypatch, held.pid, empty_reads=None)
+    _plant_marker(runs_root, WINDOW_ID, held.pid)
+    assert m.running_run() == {"site": None, "run_id": WINDOW_ID, "here": False}
+    assert reads[0] == 4 and sleeps == [0.01] * 3      # ENGINE_ARGV_LOOKS, then LOOKS - 1 waits
+    with pytest.raises(RunInProgress) as refused:
+        m.start_quickstart("start")
+    assert refused.value.run_id == WINDOW_ID and refused.value.here is False
+    assert reads[0] == 2 * 4 and sleeps == [0.01] * 6  # the busy check is made again under the lock
+    assert manager_module.ENGINE_ARGV_LOOKS * manager_module.ENGINE_ARGV_LOOK_WAIT <= 0.05
+
+
+def test_next246b_a_pid_that_leaves_the_window_as_a_non_engine_is_not_in_the_way(qs, plants, runs_root,
+                                                                                  monkeypatch):
+    """The bounded look-again is what keeps a recycled pid honest: its first read is empty (mid-exec),
+    its next is the argv of some other program, so it is no engine and the start is allowed with no
+    false refusal. On the base sha `_proc_cmdline` is never read by `_is_engine` (RED: no look-again)."""
+    m = qs.build().manager
+    other = plants.sleeper()
+    reads = _render_exec_window(monkeypatch, other.pid, empty_reads=1)
+    _plant_marker(runs_root, WINDOW_ID, other.pid)
+    assert m.running_run() is None
+    assert reads[0] >= 2, "the empty read must be looked at again, not refused at once"
+
+
+def test_next246b_a_pid_that_leaves_the_window_as_the_engine_is_in_the_way(qs, plants, runs_root, monkeypatch):
+    """The look-again lets a real engine finish exec: the first read is empty, the next is the engine's
+    argv, so the run is named and the start refused (base: the empty read alone is "not an engine")."""
+    m = qs.build().manager
+    engine = plants.module_form()
+    reads = _render_exec_window(monkeypatch, engine.pid, empty_reads=1)
+    _plant_marker(runs_root, WINDOW_ID, engine.pid)
+    assert m.running_run() == {"site": None, "run_id": WINDOW_ID, "here": False}
+    assert reads[0] >= 2
+
+
+def test_next246b_a_zombie_with_an_empty_cmdline_is_no_engine(qs, plants, runs_root, monkeypatch):
+    """An empty cmdline alone is not an engine: a zombie's argv cannot be laid out either, and a
+    just-exited child must never refuse the next start (`_argv_pending`'s zombie exclusion, NEXT 324).
+    A guard for the fix: without that exclusion the fail-closed branch would refuse here."""
+    m = qs.build().manager
+    gone = subprocess.Popen([sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    plants.procs.append(gone)                          # teardown reaps it
+    assert wait_until(lambda: _proc_state(gone.pid) == b"Z", 30), "the child did not become a zombie"
+    _render_exec_window(monkeypatch, gone.pid, empty_reads=None)
+    _plant_marker(runs_root, WINDOW_ID, gone.pid)
+    assert m.running_run() is None
+
+
+def test_next246b_a_live_pid_whose_cmdline_cannot_be_read_is_no_engine(qs, plants, runs_root, monkeypatch):
+    """Unchanged boundary (out of this item's scope): a read that cannot happen is no evidence of an
+    engine, so the start is allowed, as before NEXT 246b."""
+    m = qs.build().manager
+    other = plants.sleeper()
+    real_cmdline, real_argv = manager_module._proc_cmdline, manager_module._proc_argv
+    monkeypatch.setattr(manager_module, "_proc_cmdline",
+                        lambda p: None if p == other.pid else real_cmdline(p))
+    monkeypatch.setattr(manager_module, "_proc_argv", lambda p: None if p == other.pid else real_argv(p))
+    _plant_marker(runs_root, WINDOW_ID, other.pid)
+    assert m.running_run() is None
+
+
+def test_next246b_a_cmdline_with_no_argument_is_no_engine(qs, plants, runs_root, monkeypatch):
+    """INPUT SHAPES (checklist 2): an exec with argc 0 gives `/proc/<pid>/cmdline` a NUL or NULs, not an
+    empty read (measured: b"\\x00", never b""). It has no argv at all, so it is no engine — and it is not
+    the execve window either, so it is never looked at again."""
+    m = qs.build().manager
+    other = plants.sleeper()
+    real_cmdline = manager_module._proc_cmdline
+    monkeypatch.setattr(manager_module, "_proc_cmdline",
+                        lambda p: b"\x00" if p == other.pid else real_cmdline(p))
+    _plant_marker(runs_root, WINDOW_ID, other.pid)
+    assert m.running_run() is None
+
+
+def test_next246b_an_unreadable_cmdline_falls_back_to_the_kernel_argv(qs, plants, runs_root, monkeypatch):
+    """MF1: macOS has no procfs, so `_proc_cmdline` (the /proc reader, a module function on every
+    platform) always answers None there, and the end-of-file block binds `_proc_argv` to
+    app/darwinproc's kernel read instead. The busy rule must fall back to that argv: an emulated
+    macOS host sees the live engine, names its run and refuses the start. Without the fallback the
+    busy rule failed OPEN on macOS (every outside run "not an engine")."""
+    m = qs.build().manager
+    engine = plants.module_form()                      # a live plant whose kernel argv is the engine's
+    real_argv = manager_module._proc_argv
+    asked: list[int] = []
+
+    def kernel_argv(pid):
+        asked.append(pid)
+        return real_argv(pid)
+
+    monkeypatch.setattr(manager_module, "_proc_cmdline", lambda pid: None)   # no /proc on macOS
+    monkeypatch.setattr(manager_module, "_proc_argv", kernel_argv)            # darwinproc's read
+    _plant_marker(runs_root, WINDOW_ID, engine.pid)
+    assert m.running_run() == {"site": None, "run_id": WINDOW_ID, "here": False}
+    with pytest.raises(RunInProgress) as refused:
+        m.start_quickstart("start")
+    assert refused.value.run_id == WINDOW_ID and refused.value.here is False
+    assert engine.pid in asked                           # the fallback read the kernel's argv
 
 
 def test_a_recycled_pid_does_not_block(qs, plants, runs_root):
@@ -459,12 +718,14 @@ def test_classic_stop_reaches_a_quickstart_child(qs, runs_root):
     run_id = m.start_quickstart("confirm", ack=token, answer=ask["run_id"])
     run_dir = runs_root / site / run_id
     wait_run(run_dir)
+    wait_tool(run_dir)                                    # NEXT 580b: wait for the record, not the file
     assert m.active() == (site, run_id)
     assert m.stop(site, run_id) is True
     ran = answered(m)
     assert ran["object"]["status"] == "ran" and ran["site"] == site
     assert json.loads((run_dir / "run.json").read_text())["state"] == "stopped"
     assert qs.launcher.procs[-1].poll() is not None
+    assert_no_tool_left(run_dir, tag=qs.launcher.tag)
 
 
 def test_same_second_run_id_elsewhere_does_not_confuse_the_slot(qs, plants, runs_root):
@@ -474,6 +735,7 @@ def test_same_second_run_id_elsewhere_does_not_confuse_the_slot(qs, plants, runs
     run_id = m.start_quickstart("confirm", ack=token, answer=ask["run_id"])
     child = qs.launcher.procs[-1]
     wait_run(runs_root / site / run_id)                    # no poll yet: the slot is unresolved
+    wait_tool(runs_root / site / run_id)                   # NEXT 580b: the stop must find the tool recorded
     engine = plants.module_form()
     plant = plant_run(runs_root, run_id, site=FIRST_SITE, state="running", pid=engine.pid)
     assert FIRST_SITE < site                               # the plant's folder is met first
@@ -486,6 +748,7 @@ def test_same_second_run_id_elsewhere_does_not_confuse_the_slot(qs, plants, runs
     assert json.loads((runs_root / site / run_id / "run.json").read_text())["state"] == "stopped"
     assert json.loads((plant / "run.json").read_text())["state"] == "running"
     assert engine.poll() is None
+    assert_no_tool_left(runs_root / site / run_id, tag=qs.launcher.tag)
 
 
 def test_run_id_is_unique_across_sites(qs, runs_root):
@@ -506,8 +769,11 @@ def test_the_child_gets_the_consoles_folders(qs, runs_root, harness, recorder, t
     assert (qs.sites / ask["site"] / "site.yml").is_file()     # the fake's site lands under the sites root
     site, run_id = h.manager.start(request())
     assert h.envs[-1]["SCAN_SITES_DIR"] == str(qs.sites)       # the classic child too
-    assert wait_until(lambda: (runs_root / SITE / run_id / "run.json").is_file())
+    run_dir = runs_root / SITE / run_id
+    assert wait_until(lambda: (run_dir / "run.json").is_file())
+    wait_tool(run_dir)                                         # NEXT 580b: a stop before the tool starts leaks it
     assert h.manager.stop(site, run_id)                          # one scan at a time, in tests too
+    assert_no_tool_left(run_dir)
 
     monkeypatch.setenv("SCAN_SITES_DIR", "/elsewhere")        # no sites root: the env as it is
     old = harness(quickstart_launcher=recorder)
@@ -530,6 +796,7 @@ def test_the_log_moves_into_the_site_and_quickstart_is_pruned(qs, runs_root):
     paths = call_paths(runs_root, run_id)
     site_log = runs_root / site / f".{run_id}.engine.log"
     wait_run(runs_root / site / run_id)
+    wait_tool(runs_root / site / run_id)                   # NEXT 580b: the stop must find the tool recorded
     assert paths.log.is_file() and not site_log.exists()   # nothing has looked at the slot yet
     assert m.active() == (site, run_id)                    # the first match moves the log
     assert site_log.is_file() and not paths.log.exists()
@@ -543,6 +810,7 @@ def test_the_log_moves_into_the_site_and_quickstart_is_pruned(qs, runs_root):
     assert answered(m)["object"]["status"] == "ran"
     assert "a line in the moved log" in site_log.read_text()
     assert call_ids(runs_root) == {first}                  # the ran call left nothing in .quickstart
+    assert_no_tool_left(runs_root / site / run_id, tag=qs.launcher.tag)
 
     third = call(m)["run_id"]                              # the next call prunes the old ask's log
     assert call_ids(runs_root) == {third}
@@ -822,6 +1090,7 @@ def test_a_failing_held_test_leaves_no_fake_tool(qs, runs_root):
     run_id = m.start_quickstart("confirm", ack=ask["object"]["screen"]["token"], answer=ask["run_id"])
     run_dir = runs_root / ask["site"] / run_id
     wait_run(run_dir)
+    wait_tool(run_dir)                                    # m-1: read the record once the tool is in it, never a half-written file
     tool = int((run_dir / "tool-pgids").read_text().split()[0])
     engine = qs.launcher.procs[-1]
     assert os.getpgid(tool) == tool != engine.pid and alive(tool)
@@ -850,6 +1119,7 @@ def test_restart_treats_a_quickstart_run_like_a_classic_one(qs, runs_root):
     child = qs.launcher.procs[-1]
     run_dir = runs_root / site / run_id
     wait_run(run_dir)
+    wait_tool(run_dir)                                    # m-1: read the record once the tool is in it, never a half-written file
     tool = int((run_dir / "tool-pgids").read_text().split()[0])
 
     m2 = qs.build().manager                                # the restarted console
@@ -995,14 +1265,16 @@ def test_an_unreadable_command_line_never_deletes_a_calls_files(rec_manager, rec
     paths.answer.write_text("{}")
     paths.log.write_text("scan: an earlier call\n")
     paths.pid.write_text(f"{sleeper.pid}\n")
-    real_argv = manager_module._proc_argv
+    real_argv, real_cmdline = manager_module._proc_argv, manager_module._proc_cmdline
     monkeypatch.setattr(manager_module, "_proc_argv", lambda pid: None)    # its cmdline cannot be read
+    monkeypatch.setattr(manager_module, "_proc_cmdline", lambda pid: None)  # both readers (MF1, m2)
     rec_manager.recover()
     assert paths.answer.exists() and paths.log.exists() and paths.pid.exists()
     rec_manager.start_quickstart("start")                  # M5: an unreadable argv refuses no start
     answered(rec_manager)
     assert paths.answer.exists() and paths.log.exists() and paths.pid.exists()
     monkeypatch.setattr(manager_module, "_proc_argv", real_argv)    # readable, and not an engine: gone
+    monkeypatch.setattr(manager_module, "_proc_cmdline", real_cmdline)
     rec_manager.recover()
     assert not paths.answer.exists() and not paths.log.exists() and not paths.pid.exists()
 
@@ -1666,11 +1938,13 @@ def test_the_fake_run_lists_every_stage_a_real_run_plans(qs, runs_root):
     run_id = m.start_quickstart("confirm", ack=token, answer=ask["run_id"])
     run_dir = runs_root / site / run_id
     wait_run(run_dir)
+    wait_tool(run_dir)                                     # NEXT 580b: the stop must find the tool recorded
     stages = json.loads((run_dir / "run.json").read_text())["stages"]
     assert list(stages) == real and len(real) == 13
     assert [s["state"] for s in stages.values()] == ["running"] + ["queued"] * 12
     assert m.stop(site, run_id) is True
     assert answered(m)["object"]["status"] == "ran"
     after = json.loads((run_dir / "run.json").read_text())["stages"]
+    assert_no_tool_left(run_dir, tag=qs.launcher.tag)
     assert after["discover"]["state"] == "stopped" and after["discover"]["reason"] == "interrupted"
     assert all(s["state"] == "stopped" and s["reason"] == "run stopped before this stage" for k, s in after.items() if k != "discover")

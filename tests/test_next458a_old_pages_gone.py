@@ -25,7 +25,6 @@ RUN = f"/runs/{SITE}/{DONE_ID}"
 
 # The whole loopback route table: (methods, path). Nothing new, no kept route lost.
 KEEP = {
-    (("GET", "HEAD"), "/openapi.json"),
     (("GET", "HEAD"), "/"),
     (("GET",), "/ui"),
     (("GET",), "/api/sites"),

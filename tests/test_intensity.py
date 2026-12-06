@@ -400,7 +400,6 @@ def test_nmap_lone_rate_is_clamped_and_lowered():
 
 
 # --- R19: nmap's --max-rate is shared by one hostgroup (NMAP_HOSTGROUP_MAX hosts at a time) -----
-from scanengine.intensity import NMAP_HOSTGROUP_MAX    # noqa: E402
 
 
 @pytest.mark.parametrize("preset,hosts,shared,lone", [
@@ -432,7 +431,7 @@ def test_nmap_no_host_counts_as_one_device():
 from hypothesis import HealthCheck, given, settings          # noqa: E402
 from hypothesis import strategies as st                       # noqa: E402
 
-from scanengine.intensity import PRESETS, nmap_lone_rate      # noqa: E402
+from scanengine.intensity import PRESETS      # noqa: E402
 
 _maybe = lambda hi: st.one_of(st.none(), st.integers(1, hi))  # noqa: E731
 INTENSITIES = st.builds(

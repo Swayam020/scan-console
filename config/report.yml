@@ -1,0 +1,9 @@
+# The PDF report's browser (NEXT 438 / 443). The engine prints report.pdf and annex.pdf with a
+# headless Chrome or Chromium.
+# Lookup order: the CHROME_PATH environment variable, then chrome_path in config/report.local.yml
+# (git-ignored; this machine's path), then chrome_path below, then google-chrome,
+# google-chrome-stable, chromium and chromium-browser on PATH. A chrome_path that is not an
+# executable regular file is skipped.
+# This file ships with an empty path so a client machine does not inherit another host's browser.
+# Set the path in config/report.local.yml (copy config/report.local.yml.example).
+chrome_path:

@@ -14,6 +14,7 @@ import subprocess
 import pytest
 
 import test_ui_settings_static as sts
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 from test_safety_next201_history_rereads_on_stop_node import SLOT_IMPORT, UI
 from test_uip_home_words_node import HARNESS as HOME_BASE
@@ -52,7 +53,7 @@ def _js(src):
     if sts.NODE is None:
         pytest.fail(f"a node was found but does not run:\n{sts.NODE_BROKEN}")
     path, env = sts.NODE
-    r = subprocess.run([path, "--input-type=module", "-e", src], env=env, capture_output=True, text=True, timeout=60)
+    r = subprocess.run([path, "--input-type=module", "-e", src], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr[-2000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -118,7 +119,7 @@ def _home(tmp_path):
     (root / "package.json").write_text('{"type":"module"}')
     (tmp_path / "h.mjs").write_text(harness)
     case = {"ends": ["done"], "m": 5, "kev": 4, "rows": ROWS, "devs": devices()}
-    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps(case)], capture_output=True, text=True, env=env, timeout=60)
+    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps(case)], capture_output=True, text=True, env=env, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr[-2000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
 

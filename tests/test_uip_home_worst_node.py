@@ -8,6 +8,7 @@ import shutil
 import subprocess
 
 import pytest
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 from test_safety_next201_history_rereads_on_stop_node import UI
 
@@ -85,7 +86,7 @@ def test_home_worst_level_is_each_devices_mark_findings_included(tmp_path):
     levels = "\n".join(ln for ln in home.splitlines() if ln.startswith(("const LEVELS = ", "const LEVEL_WORD = ")))
     assert levels.count("\n") == 1
     (tmp_path / "h.mjs").write_text(HARNESS)
-    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), src, levels, json.dumps(CASES)], capture_output=True, text=True, env=env, timeout=60)
+    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), src, levels, json.dumps(CASES)], capture_output=True, text=True, env=env, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr[-2000:]
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out == {"finding_only": "Medium", "finding_over_match": "High", "match_over_finding": "Critical", "info_only": "None found", "info_and_no_version": "None found on the devices checked",
@@ -124,7 +125,7 @@ def test_one_duration_formatter_for_home_history_and_reports(tmp_path):
     shutil.copytree(UI, root, ignore=shutil.ignore_patterns("*.css", "*.woff2", "*.png", "*.svg", "*.html", "fonts"))
     (root / "package.json").write_text('{"type":"module"}')
     (tmp_path / "t.mjs").write_text(TOOK)
-    r = subprocess.run([path, str(tmp_path / "t.mjs"), root.as_uri()], capture_output=True, text=True, env=env, timeout=60)
+    r = subprocess.run([path, str(tmp_path / "t.mjs"), root.as_uri()], capture_output=True, text=True, env=env, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr[-2000:]
     nb = " "
     assert json.loads(r.stdout.strip().splitlines()[-1]) == {

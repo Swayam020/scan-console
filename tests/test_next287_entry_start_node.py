@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from node_timeout import NODE_TIMEOUT
 import test_ui_settings_static as sts
 
 REPO = Path(__file__).resolve().parents[1]
@@ -142,7 +143,7 @@ def _run(tmp, src):
     (tmp / "page.mjs").write_text(_page_src(src))
     (tmp / "harness.mjs").write_text(HARNESS)
     path, env = sts.NODE
-    r = subprocess.run([path, str(tmp / "harness.mjs"), (tmp / "page.mjs").as_uri()], env=env, capture_output=True, text=True, timeout=60)
+    r = subprocess.run([path, str(tmp / "harness.mjs"), (tmp / "page.mjs").as_uri()], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -198,7 +199,7 @@ def test_the_start_click_sends_no_answer_id_and_no_ack(tmp_path):
     harness = harness.replace("for (const [name, c] of Object.entries(CASES))", "for (const [name, c] of Object.entries(CASES).filter(([k]) => k === 'ask at entry, then the start click'))")
     (tmp_path / "harness.mjs").write_text(harness)
     path, env = sts.NODE
-    r = subprocess.run([path, str(tmp_path / "harness.mjs"), (tmp_path / "page.mjs").as_uri()], env=env, capture_output=True, text=True, timeout=60)
+    r = subprocess.run([path, str(tmp_path / "harness.mjs"), (tmp_path / "page.mjs").as_uri()], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout.strip().splitlines()[-1]) == [{"action": "start", "token": "tok"}]
 
@@ -312,6 +313,6 @@ def test_m3_the_top_click_from_the_entry_screen_posts_nothing(tmp_path):
     (tmp_path / "page.mjs").write_text(_page_src(PAGE.read_text()))
     (tmp_path / "harness.mjs").write_text(harness)
     path, env = sts.NODE
-    r = subprocess.run([path, str(tmp_path / "harness.mjs"), (tmp_path / "page.mjs").as_uri()], env=env, capture_output=True, text=True, timeout=60)
+    r = subprocess.run([path, str(tmp_path / "harness.mjs"), (tmp_path / "page.mjs").as_uri()], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout.strip().splitlines()[-1]) == []

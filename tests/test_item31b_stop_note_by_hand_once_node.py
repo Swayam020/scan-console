@@ -11,6 +11,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 from app import manager
@@ -93,7 +94,7 @@ def _run(tmp_path, steps):
     (root / "net.js").write_text("export const getJSON = (u) => globalThis.__get(u);\nexport const postAnswer = async () => ({ status: 500, json: null });\n")
     (root / "package.json").write_text('{"type":"module"}')
     (tmp_path / "h.mjs").write_text(HARNESS)
-    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps(steps)], capture_output=True, text=True, env=env, timeout=60)
+    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps(steps)], capture_output=True, text=True, env=env, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr[-2000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
 

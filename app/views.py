@@ -3,7 +3,7 @@ only: nothing here opens a file. The rest (stage words, lights, times, a stage's
 /ui says them from the feed (app/static/ui)."""
 from app.rundata import COMPLETE
 from scanengine.run import left_out_labels
-from scanengine.text import plural              # re-exported: templates use it as a filter
+from scanengine.text import plural as plural    # re-exported: templates use it as a filter
 
 # A run goes running -> done | partial | stopped | interrupted; failed is the manager's word for an
 # engine that died before it could write a final run.json (Task 3), and unreadable is its word for a

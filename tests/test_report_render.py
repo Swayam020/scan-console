@@ -65,9 +65,11 @@ TEMPLATES = Path(__file__).resolve().parents[1] / "scanengine" / "templates"
 HOSTILE = "<script>hostile</script>"        # a device name that must arrive as text, not markup
 FIRST_RUN = "First comparable run — nothing to compare"    # section 5 with nothing to compare
 UNKNOWN = r"not checked|not available|not recorded|no site|unknown"
-# Section 7's fallback for a run that recorded no site (an M1 folder): the policy is not unknown to
-# the product, only to this report, and the page says which.
-NO_POLICY = "No site is recorded for this run, so its retention policy is not known here."
+# Section 7's fallback when the report has no site to read (an M1 folder, or a recorded site whose
+# folder is gone): the policy is not unknown to the product, only to this report, and the page says
+# which. NEXT 536 r1 (review O1): the old pin said "No site is recorded", false when run.json records
+# a site whose folder is gone, so it asserted the false sentence O1 found.
+NO_POLICY = "The site's retention policy is not available to this report."
 # One analyst note, so a page has a section 8 to bound section 7 with (M7 Task 10).
 NOTE = {"summary": [{"text": "Fix SMB signing on the file server first.",
                     "cites": ["F:smb-unsigned"]}],
@@ -341,7 +343,7 @@ def test_the_devices_row_carries_the_unknown_count_in_its_caption(tmp_path, site
     page = render_main(build_ctx(tmp_path, site, over={
         "inventory.json": hosts, "diff.json": None,
         "findings.json": {"findings": [], "rule_errors": []}}))
-    assert "Devices found Every device that answered inside the range this scan was given; 1 of them could not be given a type yet." in plain(part(page, "glance"))
+    assert "Devices found Every device that answered inside the range this scan was given; 1 of them could not be given a type yet: 1 services seen, no matching rule." in plain(part(page, "glance"))
     assert [k for k, _, _ in glance_rows(page)] == ["devices", "open", "kev", "internet", "fragile"]
 
 
@@ -676,6 +678,25 @@ def test_a_run_with_nothing_to_compare_against_says_so(tmp_path, site, diff):
     a run with no changes, it is a run with nothing to have changed against."""
     body = changes_since(render_main(build_ctx(tmp_path, site, over={"diff.json": diff})))
     assert FIRST_RUN in body
+
+
+GAP_WHY = "previous run not comparable: its web stage failed"
+
+
+def test_a_run_whose_previous_run_is_no_baseline_says_why(tmp_path, site):
+    """diff.json's previous_why (the engine's own words) replaces "First comparable run" in section 5."""
+    diff = {"previous": None, "previous_why": GAP_WHY, "new": [], "gone": [], "changes": [], "agents": None}
+    body = changes_since(render_main(build_ctx(tmp_path, site, over={"diff.json": diff})))
+    assert "Previous run not comparable: its web stage failed — nothing to compare" in body
+    assert FIRST_RUN not in body
+
+
+@pytest.mark.parametrize("why", ["previous run not comparable: 192.0.2.5 secret", "its web stage failed", 7,
+                                 "previous run not comparable: its bogus stage failed", "<script>x</script>"])
+def test_an_odd_previous_why_falls_back_to_first_comparable_run(tmp_path, site, why):
+    diff = {"previous": None, "previous_why": why, "new": [], "gone": [], "changes": [], "agents": None}
+    body = changes_since(render_main(build_ctx(tmp_path, site, over={"diff.json": diff})))
+    assert FIRST_RUN in body and "not comparable" not in body and "192.0.2.5 secret" not in body
 
 
 # --- 6 recommended actions ---------------------------------------------------------------------
@@ -1155,24 +1176,48 @@ def test_print_in_group_starts_the_browser_in_its_own_session(tmp_path):
     assert pid == pgid, "the browser is not its own session: a group kill would miss its children"
 
 
-def test_a_hung_browser_and_its_child_are_both_killed(tmp_path):
+def test_a_hung_browser_and_its_child_are_both_killed(tmp_path, monkeypatch):
     """The real thing, with a stand-in browser that hangs: the timeout is a ReportError, the child
-    the browser started is gone with it, and no profile dir is left in the run folder."""
+    the browser started is gone with it, and no profile dir is left in the run folder.
+
+    NEXT 625: the print's 1 s timeout is measured from the browser's OWN readiness, never from a loaded
+    VM's exec. The stand-in writes its child's pid and only then hangs; the test waits for that pid
+    file first (bounded, loud) and hands the real `communicate(timeout=1)` on after it, so the same
+    1 s still times out and the same group kill still takes the browser and its child. Was
+    `FileNotFoundError` on child.pid under load: the 1 s had run out while the interpreter was still
+    starting, so the kill left the test nothing to check."""
     import os
     import time
 
     child_pid = tmp_path / "child.pid"
     browser = tmp_path / "fake-browser.py"
     browser.write_text("#!" + sys.executable + "\n"
-                       "import subprocess, sys, time\n"
+                       "import os, subprocess, sys, time\n"
                        f"child = subprocess.Popen(['sleep', '30'])   # a child in this group\n"
-                       f"with open({str(child_pid)!r}, 'w') as f:\n"
+                       f"pid_path = {str(child_pid)!r}\n"
+                       "with open(pid_path + '.tmp', 'w') as f:   # same directory: os.replace is atomic\n"
                        "    f.write(str(child.pid))\n"
+                       "os.replace(pid_path + '.tmp', pid_path)   # exists() implies the full content\n"
                        "time.sleep(30)\n", encoding="utf-8")
     browser.chmod(0o755)
     html_path = tmp_path / "report.html"
     html_path.write_text("<!doctype html><p>x</p>", encoding="utf-8")
     pdf_path = tmp_path / "report.pdf"
+
+    real_communicate = subprocess.Popen.communicate
+
+    def communicate_once_ready(proc, input=None, timeout=None):
+        if timeout is not None:            # the print's own timeout: start it only once the browser is up
+            end = time.monotonic() + 30
+            while not child_pid.exists():
+                if proc.poll() is not None:
+                    raise AssertionError("the stand-in browser exited before it wrote its child's pid")
+                if time.monotonic() >= end:
+                    raise AssertionError(f"the stand-in browser never wrote {child_pid.name}")
+                time.sleep(0.02)
+        return real_communicate(proc, input, timeout=timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", communicate_once_ready)
     with pytest.raises(ReportError, match="did not finish in 1 s"):
         render_pdf(html_path, pdf_path, chrome=str(browser), timeout=1)
     pid = int(child_pid.read_text())

@@ -41,21 +41,101 @@ def _ipv4(value: str) -> bool:
     return True
 
 
+# NEXT 353 step 2 (pen 353-DESIGN-3D, option A): the ssl-cert table nmap's -sV already writes (a `default` script, so no
+# probe and no argv change) kept as a small cert object: the dates as nmap wrote them (datetime.format_timestamp: ISO, UTC
+# when there is no offset), an allow-listed key type, the key bits as an int, and self-signed as subject == issuer. No
+# subject, issuer or extension text is kept, so nothing new from the remote reaches a report.
+CERT_KEY_TYPES = frozenset({"rsa", "dsa", "ec", "ed25519", "ed448", "dh"})
+CERT_NAME_ELEMS_MAX = 64
+_CERT_DATE = re.compile(r"\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(Z|[+-]\d{2}:\d{2})?")
+_CERT_BITS = re.compile(r"[1-9]\d{0,4}")
+
+
+def _elem(table, key: str) -> str | None:
+    if table is None:
+        return None
+    e = next((x for x in table.findall("elem") if x.get("key") == key), None)
+    return e.text.strip() if e is not None and isinstance(e.text, str) else None
+
+
+def _cert_date(value: str | None) -> str | None:
+    return value if isinstance(value, str) and _CERT_DATE.fullmatch(value) else None
+
+
+def _cert_name(table) -> tuple | None:
+    """A subject or issuer table as a comparable tuple; None when absent, empty or too big to be a certificate name."""
+    if table is None:
+        return None
+    items = [(e.get("key") or "", e.text or "") for e in table.iter("elem")]
+    return tuple(sorted(items)) if 0 < len(items) <= CERT_NAME_ELEMS_MAX else None
+
+
+def _cert(script: ET.Element) -> dict:
+    tables = {}
+    for t in script.findall("table"):
+        tables.setdefault(t.get("key"), t)
+    pub, validity = tables.get("pubkey"), tables.get("validity")
+    ktype = (_elem(pub, "type") or "").lower()
+    raw_bits = _elem(pub, "bits")
+    bits = int(raw_bits) if raw_bits is not None and _CERT_BITS.fullmatch(raw_bits) and int(raw_bits) <= 65536 else None
+    subject, issuer = _cert_name(tables.get("subject")), _cert_name(tables.get("issuer"))
+    return {"not_before": _cert_date(_elem(validity, "notBefore")), "not_after": _cert_date(_elem(validity, "notAfter")),
+            "key_type": ktype if ktype in CERT_KEY_TYPES else "", "key_bits": bits,
+            "self_signed": subject is not None and subject == issuer}
+
+
+def _service_fields(svc: ET.Element | None) -> dict:
+    """The service name, product line, version and cpes of one <port>'s <service> (None: no
+    <service>, all empty), shared by the open and the filtered row (NEXT 552) so the two never drift:
+    web_compare and diff compare products across them. The product line is product, version and
+    extrainfo joined by spaces, empty parts left out. cpes: every non-empty <cpe> under <service>,
+    in document order and un-normalised (nmap writes CPE 2.2, often an application and an OS one);
+    the vulns banner layer picks the application CPE."""
+    attrs = svc.attrib if svc is not None else {}
+    return {"service": attrs.get("name", ""),
+            "product": " ".join(filter(None, (attrs.get(k) for k in ("product", "version", "extrainfo")))),
+            "version": attrs.get("version", ""),
+            "cpes": [c.text.strip() for c in (svc.findall("cpe") if svc is not None else [])
+                     if c.text and c.text.strip()]}
+
+
 def _port(port: ET.Element) -> dict:
     svc = port.find("service")
     attrs = svc.attrib if svc is not None else {}
     scripts = {s.get("id"): (s.get("output") or "").strip() for s in port.findall("script")}
     sha1 = next((e.text for s in port.findall("script") if s.get("id") == "ssl-cert"
                  for e in s.iter("elem") if e.get("key") == "sha1"), None)
-    # Every non-empty <cpe> under <service>, in document order and un-normalised (nmap writes
-    # CPE 2.2, often an application and an OS one); the vulns banner layer picks the application CPE.
-    cpes = [c.text.strip() for c in (svc.findall("cpe") if svc is not None else [])
-            if c.text and c.text.strip()]
     return {"port": int(port.get("portid")), "proto": port.get("protocol", "tcp"),
-            "service": attrs.get("name", ""),
-            "product": " ".join(filter(None, (attrs.get(k) for k in ("product", "version", "extrainfo")))),
-            "version": attrs.get("version", ""), "cpes": cpes,
-            "scripts": scripts, "cert_sha1": sha1}
+            **_service_fields(svc),
+            "scripts": scripts, "cert_sha1": sha1,
+            # NEXT 353 r1: nmap writes an SSL-wrapped service as name="http" tunnel="ssl"; kept only as that one value
+            **({"tunnel": "ssl"} if attrs.get("tunnel") == "ssl" else {}),
+            # NEXT 353: present only when nmap ran ssl-cert on the port, so every other row reads as before
+            **({"cert": _cert(cs)} if (cs := next((s for s in port.findall("script") if s.get("id") == "ssl-cert"),
+                                                  None)) is not None else {})}
+
+
+def _filtered_port(port: ET.Element) -> dict | None:
+    """NEXT 512: one filtered <port> row, or None for anything that is not one.
+
+    Base read only open rows, so a filtered row with a missing or junk portid was ignored; the
+    filtered capture must not make a well-formed file that parsed on base fail. Only an integer
+    portid in 1..65535 is a port: "abc", no portid, -5 and 99999999 are skipped (safety MINOR 1)."""
+    state = port.find("state")
+    if state is None or state.get("state") != "filtered":
+        return None
+    try:
+        number = int(port.get("portid"))
+    except (TypeError, ValueError):
+        return None
+    if not 1 <= number <= 65535:
+        return None
+    # r3 NIT 2: a filtered port is never probed, so only the fields inventory/diff/compare read
+    # are kept (port, proto, service name/product/version, cpes). The _port row's scripts,
+    # cert_sha1, cert and tunnel are for open ports (NEXT 353); parsing and storing them for a
+    # filtered row is the measured scan-time residual (+0.23 ms/host for full rows).
+    return {"port": number, "proto": port.get("protocol", "tcp"),
+            **_service_fields(port.find("service"))}
 
 
 def parse_nmap(path: Path) -> dict[str, dict]:
@@ -72,10 +152,18 @@ def parse_nmap(path: Path) -> dict[str, dict]:
         status = host.find("status")
         ports = [_port(p) for p in host.iter("port")
                  if p.find("state") is not None and p.find("state").get("state") == "open"]
+        # NEXT 512: a filtered port is an answer ("no reply through the filter"), not an open port and
+        # not a missing one. Keep it apart so the ports stage can record it without any deep stage
+        # treating it as a target, and so the diff can say "no longer answers (filtered)".
+        # Safety MINOR 1: only a well-formed portid 1..65535 becomes a row. Base ignored a filtered
+        # <port> entirely, so a junk portid must stay ignored (no crash, no invented port) rather
+        # than failing a parse that succeeded on base.
+        filtered = [row for row in (_filtered_port(p) for p in host.iter("port"))
+                    if row is not None]
         hostscripts = {s.get("id"): (s.get("output") or "").strip()
                        for s in host.findall("hostscript/script")}
         hosts[ip] = {"state": status.get("state") if status is not None else "unknown",
-                     "ports": ports, "hostscripts": hostscripts}
+                     "ports": ports, "filtered": filtered, "hostscripts": hostscripts}
     return hosts
 
 

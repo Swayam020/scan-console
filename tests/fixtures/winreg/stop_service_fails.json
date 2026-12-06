@@ -1,0 +1,11 @@
+{
+ "service": {"state": "stopped", "start_type": "manual"},
+ "keys": {
+  "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion": {"values": {"ProductName": "Windows 10 Pro", "DisplayVersion": "22H2", "CurrentBuild": "19045", "UBR": 6466, "EditionID": "Professional"}},
+  "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment": {"values": {"PROCESSOR_ARCHITECTURE": "AMD64"}},
+  "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall": {"subkeys": ["widget-toolkit"]},
+  "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\widget-toolkit": {"values": {"DisplayName": "Widget Toolkit", "DisplayVersion": "3.1.0", "Publisher": "Widget Works"}},
+  "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall": {"subkeys": []}
+ },
+ "fail_error": {"stop_service": "other"}
+}

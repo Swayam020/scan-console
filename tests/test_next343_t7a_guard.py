@@ -443,7 +443,7 @@ def test_no_template_basis_for_an_infrastructure_device_with_no_earning_class(tm
 
 
 @pytest.mark.parametrize("ip, earned, products, live", [
-    (CAM, "printer", ("cam-hikvision-model",), True),      # the pen's pin: a camera product known, earned printer
+    (CAM, "printer", ("cam-hikvision-server",), True),      # the pen's pin: a camera product known, earned printer
     (NET, "network", ("hv-esxi",), False),
     (NET, "hypervisor", ("net-fortigate",), False),
 ])
@@ -478,7 +478,8 @@ def _assigning_functions(tree, attr):
 
 @pytest.mark.parametrize("attr, writers", [("_light_plan", ["__init__", "tier_plan_build"]),
                                            ("_tier_plan", ["__init__", "_tier_write", "tier_plan_build"]),
-                                           ("_tier_reads", ["__init__", "tier_plan_build"])])
+                                           ("_tier_reads", ["__init__", "tier_plan_build"]),
+                                           ("_tier_index", ["__init__", "tier_plan_build"])])
 def test_only_init_and_the_build_assign_the_plans(attr, writers):
     """NEXT 426; T7a-2 (pen pin 3): the light plan is never reassigned after the build; a tier-plan entry changes only
     through the one write path (`_tier_write`: mode cap, cap_tiers, ceiling last)."""

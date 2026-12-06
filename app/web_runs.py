@@ -7,6 +7,7 @@ the console has no business handing those out. The shared checks here (`_held`, 
 are read by the feed (app/web_ui.py), the analyst routes and the unknowns page, so a held run reads the same
 everywhere."""
 import json
+import logging
 import re
 from datetime import datetime
 
@@ -29,6 +30,7 @@ router = APIRouter()
 # `:483-485`: counts only, never hostnames), named by the writer so the two cannot drift.
 RUN_FILES = ("run.json", "inventory.json", "findings.json", "diff.json", "wazuh.json",
              "login.json", rulestats.STATS_FILE)
+LOG = logging.getLogger("scan-console.runs")   # NEXT 438: the report-refresh warning
 
 
 def _run_dir(c: Console, site: str, run_id: str):
@@ -90,7 +92,7 @@ def versions_held(c, site: str, run_id: str, state, run_dir) -> bool:
         from app.web_ui import _stop_held
         return bool(state.get("state") != "stopped" or stop_unconfirmed(run_dir)
                     or (not c.readonly and _stop_held(c, site, run_id)))
-    except Exception:                                   # noqa: BLE001  (any failure: hold)
+    except Exception:                                   # noqa: BLE001  (any failure: hold); broad: fail closed: any failure holds the Stop answer
         return True
 
 
@@ -186,10 +188,14 @@ def make_report(request: Request, site: str, run_id: str, token: str = Form(defa
             raise HTTPException(status_code=409, detail=str(held))
         try:
             report.generate(run_dir, loaded, datetime.now().astimezone())
+            try:                                   # NEXT 438: as `scan report` does, after a print that made the PDFs
+                report.record_remade(run_dir, site, datetime.now().astimezone())
+            except OSError as exc:
+                LOG.warning("report made, run.json not updated (%s): site %s run %s", type(exc).__name__, site, run_id)
         except report.PrintError as exc:
-            raise HTTPException(status_code=503, detail=str(exc))
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except report.ReportError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         finally:
             printing.release()                     # freed whichever way the print went
     finally:

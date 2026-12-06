@@ -281,7 +281,7 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
     """`accepted_count` and `exception_problems` (M7 Task 14) are the report's two new answers, and
     they are the template's too: a key nothing renders is a figure nobody reads."""
     ctx = build_ctx(tmp_path, site)
-    assert set(ctx) == {"meta", "kpis", "summary_points", "findings", "rule_errors", "warnings", "likely_role_errors", "likely_table_unread", "services",
+    assert set(ctx) == {"meta", "kpis", "summary_points", "findings", "rule_errors", "warnings", "likely_role_errors", "likely_table_unread", "services", "changes_gap",
                         "coverage", "changes", "actions", "method", "appendix_inventory",
                         "appendix_versions", "appendix_web", "appendix_web_services", "appendix_certs", "appendix_smb", "appendix_tls_ssh",
                         "analyst", "fleet", "web_carry", "vulns", "accepted_count",
@@ -290,7 +290,11 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
                         "areas", "plan", "network", "glance",
                         "versions_not_exact",                                 # NEXT 168 R3: page 5's FIX 2 count
                         "ai_cited",                                           # NEXT 168 R6: the cited AI slots
-                        "kev_first"}                                          # NEXT 465: KEV-first block
+                        "kev_first",                                         # NEXT 465: KEV-first block
+                        "feed_ages",                                         # NEXT 439: cover feed ages
+                        "fragile_counts",                                    # NEXT 509: one definition per fragile count
+                        "unknown_reasons",                                   # NEXT 496: fixed reason per unknown device
+                        "unknown_reason_counts"}                             # NEXT 496: per-reason counts
 
 
 def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):
@@ -355,7 +359,9 @@ def test_kpis_are_counted_from_the_run_files(tmp_path, site):
         # B9 items 1-3 (pen 29 Nov): the camera is fragile, so every count says what it covers
         "probed": 2, "fragile": 1, "partly_fragile": 0, "partly_left": 0, "partly": [],   # NEXT 229: a device with only some fragile addresses
         "scope_note": "1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, "
-                      "web, TLS or SSH"}
+                      "web, TLS or SSH",
+        # NEXT 581 (SF7): page 2's per-device partly clause(s); None when no device is partly fragile
+        "partly_note": None}
 
 
 def test_the_summary_lists_worst_findings_then_coverage_then_alerts(tmp_path, site):
@@ -364,7 +370,7 @@ def test_the_summary_lists_worst_findings_then_coverage_then_alerts(tmp_path, si
     assert ctx["summary_points"] == [
         "SMB signing not required: 1 device (FILE01)",
         "No Wazuh agent: 2 devices (CAM01, ADMIN)",
-        "0 medium, 0 low, 1 info findings",
+        "2 open problems: 1 critical, 1 high, 0 medium, 0 low.",
         "These counts leave out what was not probed. 1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, web, TLS or SSH",   # B9 items 1-3
         "1 of 3 devices run an active SIEM agent",
         "The SIEM raised 7 alerts about the scan"]
@@ -444,7 +450,7 @@ def test_the_summary_of_a_site_with_no_siem_says_that_instead_of_naming_a_siem(t
     assert points == [
         "SMB signing not required: 1 device (FILE01)",
         "No Wazuh agent: 2 devices (CAM01, ADMIN)",
-        "0 medium, 0 low, 1 info findings",
+        "2 open problems: 1 critical, 1 high, 0 medium, 0 low.",
         "These counts leave out what was not probed. 1 of 3 devices is fragile: left alone, port-listed only, never probed for versions, SMB, web, TLS or SSH",   # B9 items 1-3
         "No SIEM is configured for this site"]
     assert not [p for p in points if "SIEM agent" in p or "SIEM alerts" in p], points
@@ -460,7 +466,7 @@ def test_the_summary_of_a_site_with_no_siem_still_reports_what_the_scan_saw(tmp_
     make_site(none_root, name="none-site", siem=NO_SIEM)
     none = build_ctx(tmp_path / "run-none-summary2", load_site("none-site", root=none_root))
     assert none["summary_points"][1] == "No Wazuh agent: 2 devices (CAM01, ADMIN)"
-    assert none["summary_points"][2] == "0 medium, 0 low, 1 info findings"
+    assert none["summary_points"][2] == "2 open problems: 1 critical, 1 high, 0 medium, 0 low."
     unsited = build_ctx(tmp_path / "run-unsited-summary", None)["summary_points"]
     assert unsited[-2:] == ["1 of 3 devices run an active SIEM agent",
                             "The SIEM raised 7 alerts about the scan"]
@@ -472,7 +478,9 @@ def test_the_changes_since_the_previous_run_are_the_diff_as_written(tmp_path, si
                               "gone": ["192.0.2.4"], "changes": DIFF["changes"],
                               "agents": {"before": 1, "after": 1},
                               "versions_unchecked": None,       # an older diff.json has no such key
-                              "versions_baseline_left_out": None}
+                              "versions_baseline_left_out": None,
+                              # NEXT 507 (D7): no baseline run folder in this fixture, so no previous count
+                              "previous_devices": None, "new_cap": 8, "new_mostly": False}
 
 
 def test_the_action_list_is_one_row_per_finding_in_finding_order(tmp_path, site):
@@ -496,6 +504,7 @@ def test_method_reports_stages_tools_fragile_hosts_and_the_site_scope(tmp_path, 
     assert ctx["method"] == {
         "pre_run_gaps": [],
         "stage_times": [],      # Z0 (scan-speed Task 13): this run recorded no estimates
+        "scanner_load": None,   # NEXT 514: this run recorded no load averages above its cores
         "speed": None,          # NETLIMIT-2: this run recorded no intensity
         "stages": [
             {"name": "discover", "state": "done", "reason": None, "counts": {"hosts": 4}, "plain": None, "clause": None, "configured": False, "no_host": False},
@@ -616,8 +625,8 @@ def test_appendix_b_lists_every_port_that_gave_a_product(tmp_path, site):
 def test_appendix_c_lists_the_web_results_of_each_device(tmp_path, site):
     ctx = build_ctx(tmp_path, site)
     assert ctx["appendix_web"] == [
-        {"id": "192.0.2.5", "name": "FILE01", "templates": ["apache-verify"], "carried": {}},
-        {"id": "192.0.2.7", "name": "CAM01", "templates": ["tech-detect"], "carried": {}}]
+        {"id": "192.0.2.5", "name": "FILE01", "templates": ["apache-verify"], "carried": {}, "where": {}},
+        {"id": "192.0.2.7", "name": "CAM01", "templates": ["tech-detect"], "carried": {}, "where": {}}]   # NEXT 335: no web_services
     assert ctx["web_carry"] is None                    # nothing carried: no line, no mark
 
 
@@ -702,7 +711,7 @@ def test_a_summary_point_that_names_five_devices_cuts_the_list_with_an_ellipsis(
                           "rule_errors": []}})
     assert ctx["summary_points"] == [
         "Remote desktop exposed: 5 devices (N02, N03, N04…)",
-        "0 medium, 0 low, 0 info findings",
+        "1 open problem: 1 critical, 0 high, 0 medium, 0 low.",
         "0 of 5 devices run an active SIEM agent",
         "SIEM alerts were not checked"]
 
@@ -730,7 +739,8 @@ def test_a_device_that_sent_no_name_at_all_is_listed_by_its_address(tmp_path, si
     assert ctx["summary_points"][0] == "No Wazuh agent: 1 device (192.0.2.7)"
     assert ctx["appendix_inventory"] == [
         {"id": "192.0.2.7", "other_ips": [], "name": "192.0.2.7", "vendor": "",
-         "role": "unknown", "guess": None, "agent": "no", "agent_status": "absent", "ports": "80/tcp"}]
+         "role": "unknown", "guess": None, "role_why": "services seen, no matching rule",
+         "agent": "no", "agent_status": "absent", "ports": "80/tcp"}]
 
 
 # --- refusals ----------------------------------------------------------------------------------

@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+from node_timeout import NODE_TIMEOUT                                   # noqa: E402
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node     # noqa: E402
 from scanengine import report_main                                     # noqa: E402
 
@@ -30,7 +31,7 @@ const M = await import({json.dumps((UI / "model.js").as_uri())});
 {line}
 const f = createFeed({{ snapshot: {{ events: {json.dumps(events)} }} }});
 console.log(JSON.stringify([...f.state.devices.values()].map(hay)));"""
-    r = subprocess.run([path, "--input-type=module", "-e", src], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, "--input-type=module", "-e", src], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 
