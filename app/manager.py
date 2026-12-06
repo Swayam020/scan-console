@@ -341,13 +341,15 @@ DEAD_RUN_LEFT_RUNNING = "a scan whose engine stopped left a tool running: stop t
 # characters (the Scan page).
 DEAD_RUN_UNCHECKED = ("an earlier scan stopped, but its tool record or engine.pid cannot be checked: check by hand that none "
                       "of its tools is still running, then restart the console to clear this")
-# NEXT 468 round 2 (pen rulings 1 and 4, nit 2): a run whose engine.pid names a live pid whose identity cannot be told (its
-# argv cannot be read, or the pid can only be junk: 1 or lower, this console's own or its parent's, as SAFETY NEXT 187 b
-# S3's `_engine_gone` reads them). No Stop, no kill, and a restart does NOT clear it: `recover` leaves the run exactly as
-# main left a live pid (only a dead identity is dead). The by-hand check is the way out, and the refusal clears by itself
-# once no checked tool group is left. Under 200 characters (the Scan page).
+# NEXT 468 round 2 (pen rulings 1 and 4, nit 2) and round 3 (nit 4): a run whose engine.pid names a live pid whose identity
+# cannot be told (its argv cannot be read, or the pid can only be junk: 1 or lower, this console's own or its parent's, as
+# SAFETY NEXT 187 b S3's `_engine_gone` reads them). No Stop, no kill, and a restart does NOT clear it: `recover` leaves the
+# run exactly as main left a live pid (only a dead identity is dead). The way out (round 3 nit 4: said as the operator does
+# it, never a false "clears once…": in the double fault the tool record is unreadable too, so no read can see a group gone):
+# check by hand that none of its tools is still running, then move that run's engine.pid aside and restart the console,
+# whose recovery then marks the run interrupted. Under 200 characters (the Scan page).
 DEAD_RUN_UNIDENTIFIED = ("an earlier scan's engine may still be running and cannot be identified: check by hand that none "
-                         "of its tools is still running; the refusal clears once no checked group is left, not on a restart")
+                         "of its tools is still running, then move that run's engine.pid aside and restart the console")
 # the record cannot be checked (run.json or its tools unreadable): kept, never cleared on a guess (pen 26 Nov). SAFETY NEXT 187 b
 # (pen 03:0x): no restart advice: since 187 a restart only leads to the marker's STOP_LEFT_UNCHECKED refusal
 TOOLS_UNCHECKED = "a stopped scan's tools cannot be checked: check by hand that none is still running (the runbook's by-hand step)"
@@ -928,19 +930,35 @@ def _read_pid(path: Path) -> int | None:
     return _pgid(raw.decode("ascii", "replace").strip())
 
 
+def _int_line(line: str) -> int | None:
+    """The integer a pid file's line spells ("0", "-1", "12"), or None: ASCII only, an optional leading "-", then 1 to
+    PGID_DIGITS digits. `_pgid` refuses 0 and negatives as process groups; `_read_engine_pid` needs the number itself to
+    tell a junk engine pid (1 or lower: cannot tell, round 3 nit 3) from a line that names no pid at all."""
+    body = line[1:] if line.startswith("-") else line
+    if not (body.isascii() and body.isdigit() and len(body) <= PGID_DIGITS):
+        return None
+    return int(line)
+
+
 def _read_engine_pid(run_dir: Path) -> tuple[int | None, bool]:
     """One S1 read of run_dir/engine.pid (NEXT 468 r1 n3: the pid and whether the file could not be read, from the same
     open, so no question reads it twice and no TOCTOU window sits between two reads): `(pid or None, unreadable)`. A missing
-    file, or a regular file whose line names no pid (0, -1, a torn line), is `(None, False)`: no engine lives (the rule
-    `_pid_alive` and the dead-engine stop always had). A file that is there but cannot be read the S1 way (`_read_small`:
-    a link never followed, a FIFO never blocking, a regular file under PID_FILE_MAX) is `(None, True)`."""
+    file, or a regular file whose line names no pid (a torn line), is `(None, False)`: nothing proving an engine lives. A
+    line naming a pid of 1 or lower (0, -1: round 3 nit 3) is that number, never None: `_engine_pid_state` reads it as
+    "cannot tell", so a junk engine.pid is never taken for a dead engine. A file that is there but cannot be read the S1
+    way (`_read_small`: a link never followed, a FIFO never blocking, a regular file under PID_FILE_MAX) is `(None, True)`."""
     try:
         raw = _read_small(run_dir / "engine.pid", PID_FILE_MAX)
     except FileNotFoundError:
         return None, False
     except OSError:
         return None, True
-    return _pgid(raw.decode("ascii", "replace").strip()), False
+    line = raw.decode("ascii", "replace").strip()
+    pid = _pgid(line)
+    if pid is not None:
+        return pid, False
+    junk = _int_line(line)
+    return (junk if junk is not None and junk <= 1 else None), False
 
 
 def _read_answer(path: Path) -> dict | None:
@@ -2104,13 +2122,16 @@ class ScanManager:
         is missing or read (r1 MF1: one there that cannot be read is an engine that cannot be checked: refused, never taken
         for a dead one; r1 Minor A: nor is a live pid whose argv cannot be read; round 2 nit 4: nor is a junk pid); it
         kills only the run's own recorded
-        tool-pgids groups, each checked as one of its tools. The run folder itself is lstat'ed, like run.json (round 2
-        nit 7, as `_dead_run_locked` walks it): a folder swapped for a symlink is never stopped through the link."""
+        tool-pgids groups, each checked as one of its tools. The run folder and its site folder are lstat'ed, like
+        run.json (round 2 nit 7, as `_dead_run_locked` walks it; round 3 nit 1: the site folder too): a folder swapped for
+        a symlink is never stopped through the link."""
         run_dir = self._run_dir(site, run_id)              # a name that cannot climb or smuggle
         if run_dir is None:
             return False
         try:                                               # never open a FIFO or follow a link (as `_dead_run_locked` reads it)
-            if not stat.S_ISDIR(os.lstat(run_dir).st_mode) or not stat.S_ISREG(os.lstat(run_dir / "run.json").st_mode):
+            if (not stat.S_ISDIR(os.lstat(run_dir.parent).st_mode)          # round 3 nit 1: the site folder, never a link
+                    or not stat.S_ISDIR(os.lstat(run_dir).st_mode)
+                    or not stat.S_ISREG(os.lstat(run_dir / "run.json").st_mode)):
                 return False
         except OSError:
             return False

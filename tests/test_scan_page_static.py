@@ -269,7 +269,8 @@ def test_scan_card_only_for_outside_runs():
     assert "/runs/" not in card and "<a" not in card and "Stop it on the classic console" not in page
     assert "callBtn" not in card and "data-call" not in card and "<button" not in card
     assert '<p><span class="sc-tag">Started outside this console</span></p>' in card       # B1: the tag look, same words
-    assert "To stop it: use the console that started it, or <code>kill -INT</code> the pid in <code>runs/${esc(st?.site ?? '')}/${esc(st?.run_id ?? '')}/engine.pid</code>" in card
+    assert "To stop it: use the console that started it, or check the run's folder under <code>runs/</code> and restart this console" in card
+    assert "kill -INT" not in card          # round 3 nit 3: never a kill for a run whose pid this console cannot verify
     assert "This scan's folder is not there yet" in card
     for words in ("Scanning ${esc(", "<p>${esc(progressWords(run))}</p>", "started ${esc(hhmm(run.started))}, running ${esc(mins(run))} min",
                   "refreshes every 10 s", "Results appear when the scan finishes"):

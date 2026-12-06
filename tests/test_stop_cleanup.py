@@ -428,10 +428,29 @@ def test_mf1_the_dead_engine_stop_itself_never_takes_an_unreadable_engine_pid_fo
             _release_fifo(pid)
 
 
-@pytest.mark.parametrize("line", ["0", "-1", "12a"])
-def test_mf1_an_engine_pid_that_names_no_live_pid_is_a_dead_engine_and_its_stop_is_offered(line, runs_root, fake_proc):
-    """A regular engine.pid whose line names no live pid is readable: no engine lives (the rule `_pid_alive` and the
-    direct dead-engine stop always had). With a recorded group alive the refusal offers the Stop, and the Stop cleans."""
+def test_round3_a_site_folder_that_is_a_symlink_is_never_stopped_through(tmp_path, runs_root, fake_proc):
+    """Round 3 nit 1 (probe R7b): `_stop_dead_engine` lstat's the run's site folder too, as it lstat's the run folder:
+    a site folder swapped for a symlink is refused, so no group is killed and no stop is written through the link."""
+    real_root = tmp_path / "real-runs"
+    plant_run(real_root, RUN_ID, state="running", tools=RUN_TOOLS)      # a dead engine, behind the link
+    site_dir = runs_root / SITE
+    site_dir.rmdir()
+    site_dir.symlink_to(real_root / SITE, target_is_directory=True)
+    run_dir = site_dir / RUN_ID
+    seen = fake_proc(leaders=set())
+    m = ScanManager(runs_root)
+    assert m._stop_dead_engine(SITE, RUN_ID) is False
+    assert m.stop(SITE, RUN_ID) is False
+    assert seen.killed == []
+    assert RunState.load(run_dir).state == "running"                   # nothing written through the link
+
+
+@pytest.mark.parametrize("line", ["12a"])
+def test_mf1_an_engine_pid_that_names_no_pid_is_a_dead_engine_and_its_stop_is_offered(line, runs_root, fake_proc):
+    """A regular engine.pid whose line names no pid at all (a torn line) is readable: no engine lives (the rule
+    `_pid_alive` and the direct dead-engine stop always had). 0 and -1 are junk, "cannot tell" (round 3 nit 3), pinned by
+    `test_round2_nit4_a_junk_engine_pid_is_cannot_tell_never_a_dead_engine` instead. With a recorded group alive the
+    refusal offers the Stop, and the Stop cleans."""
     run_dir = running_folder(runs_root, tools=RUN_TOOLS)
     plant_pgids(run_dir, 4217)
     seen = fake_proc(leaders={4217}, exes={4217: "/usr/bin/nmap"})
@@ -822,6 +841,8 @@ def test_m1_the_runbook_gives_the_same_way_out():
     flat = " ".join(part.split())
     assert "cannot be checked" in flat and "no Stop" in flat and "restart" in flat and "by hand" in flat
     assert "cannot be identified" in flat                         # round 2: the restart does not clear this case
+    # round 3 nit 4: the way out is what the operator does (the probe R5b way), never a clear that cannot happen
+    assert "move that run's `engine.pid` aside" in flat and "clears by itself" not in flat
     assert "is stopped by hand" not in flat                       # the r0 words, which named no way out
     assert "that run's page then offers its Stop" not in flat     # r0: the refusal carries that run's Stop itself now
 
@@ -857,12 +878,16 @@ def test_round2_nit2_the_unchecked_words_name_the_identity_case(runs_root, fake_
     assert "cannot be checked" in route
 
 
-def test_round2_p4_with_no_group_left_the_start_is_accepted_and_a_hand_stop_kills_nothing(runs_root, fake_proc):
-    """Pen ruling 2, probe P4: Minor A (a live pid, argv unreadable) with no live group. Nothing blocks the start;
-    the hand Stop answers `unchecked` and kills nothing; the run is left as it was."""
-    run_dir = running_folder(runs_root, tools=RUN_TOOLS, pid=os.getpid())
+def test_round2_p4_with_no_group_left_the_start_is_accepted_and_a_hand_stop_kills_nothing(
+        runs_root, fake_proc, monkeypatch):
+    """Pen ruling 2, probe P4: Minor A (a live pid, argv unreadable) with no live group. Round 3 nit 5: a live foreign
+    pid, never this console's own (which is "cannot tell" as junk since round 3 nit 3), so the unreadable-argv branch is
+    the one under test. Nothing blocks the start; the hand Stop answers `unchecked` and kills nothing; the run is left as
+    it was."""
+    run_dir = running_folder(runs_root, tools=RUN_TOOLS, pid=live_foreign_pid(monkeypatch))
     plant_pgids(run_dir, 4461)
     seen = fake_proc(leaders=set(), exes={}, argvs={})
+    assert ScanManager._engine_pid_state(run_dir) == (False, False, True)    # live, argv unreadable: not junk
     m = ScanManager(runs_root)
     with m._lock:
         assert m._dead_run_locked(run_dir) == (True, None, True)
@@ -873,10 +898,10 @@ def test_round2_p4_with_no_group_left_the_start_is_accepted_and_a_hand_stop_kill
 
 
 def test_round2_nit4_a_junk_engine_pid_is_cannot_tell_never_a_dead_engine(runs_root, fake_proc):
-    """Pen ruling 4 (nit 4, probe P5): engine.pid = 1, this console's own pid or its parent's is "cannot tell"
-    (as SAFETY NEXT 187 b S3's `_engine_gone` reads it), never a dead engine: the dead-run check refuses as
-    unchecked, no Stop is offered, no kill runs, and status/recover leave the run as it was."""
-    pids = (1, os.getpid(), os.getppid())
+    """Pen ruling 4 (nit 4, probe P5) and round 3 nit 3: engine.pid = 1, 0, -1, this console's own pid or its parent's
+    is "cannot tell" (as SAFETY NEXT 187 b S3's `_engine_gone` reads it), never a dead engine: the dead-run check refuses
+    as unchecked, no Stop is offered, no kill runs, and status/recover leave the run as it was."""
+    pids = (1, 0, -1, os.getpid(), os.getppid())
     argvs = {1: ["/usr/lib/systemd/systemd"], os.getpid(): [sys.executable, "-m", "pytest"],
              os.getppid(): ["/bin/bash"]}
     dirs = {}
@@ -884,8 +909,9 @@ def test_round2_nit4_a_junk_engine_pid_is_cannot_tell_never_a_dead_engine(runs_r
         rid = f"2026112{i}_150000"
         dirs[pid] = running_folder(runs_root, run_id=rid, tools=RUN_TOOLS, pid=pid)
         plant_pgids(dirs[pid], 4470 + i)
-    seen = fake_proc(leaders={4470, 4471, 4472}, exes={4470: "/usr/bin/nmap", 4471: "/usr/bin/nmap",
-                                                         4472: "/usr/bin/nmap"}, argvs=argvs)
+    seen = fake_proc(leaders={4470, 4471, 4472, 4473, 4474},
+                     exes={4470: "/usr/bin/nmap", 4471: "/usr/bin/nmap", 4472: "/usr/bin/nmap",
+                           4473: "/usr/bin/nmap", 4474: "/usr/bin/nmap"}, argvs=argvs)
     m = ScanManager(runs_root)
     for pid, run_dir in dirs.items():
         assert manager_module._engine_gone(run_dir) is None          # the S3 rule, unchanged
@@ -901,6 +927,32 @@ def test_round2_nit4_a_junk_engine_pid_is_cannot_tell_never_a_dead_engine(runs_r
     assert m.recover() == []                                         # cannot tell is not dead on the restart path
     assert m.status(SITE, dirs[1].name)["state"] == "running"
     assert seen.killed == []
+
+
+def test_round3_nit4_the_double_fault_stays_closed_and_its_words_say_the_way_out(runs_root, fake_proc):
+    """Round 3 nit 4 (probe R5b): a junk engine.pid (1) over a tool record that cannot be checked (a junk tool-pgids
+    line) stays fail closed — before and after a restart — and the refusal says what the operator really does: check by
+    hand, then move that run's engine.pid aside and restart the console. No false "clears once…": in this fault the tool
+    record is unreadable too, so no read can ever see a checked group gone."""
+    run_dir = running_folder(runs_root, tools=RUN_TOOLS, pid=1)
+    (run_dir / "tool-pgids").write_text("not-a-pgid\n")            # the record cannot be checked
+    seen = fake_proc(leaders=set())
+    m = ScanManager(runs_root)
+    with m._lock:
+        assert m._dead_run_locked(run_dir)[:2] == (True, manager_module.DEAD_RUN_UNIDENTIFIED)
+    assert m.stop_needed() is None                                  # never offered
+    assert m.recover() == []                                        # a restart leaves it exactly as it was
+    with m._lock:
+        with pytest.raises(manager_module.ToolLeftRunning) as refused:
+            m._refuse_start_locked()
+    assert str(refused.value) == manager_module.DEAD_RUN_UNIDENTIFIED
+    words = manager_module.DEAD_RUN_UNIDENTIFIED
+    assert "engine.pid aside" in words and "restart the console" in words and "clears" not in words
+    assert len(words) < 200
+    assert seen.killed == [] and RunState.load(run_dir).state == "running"
+    (run_dir / "engine.pid").unlink()                              # the way out's first move
+    assert m.recover() == [RUN_ID]                                 # a restart then marks it interrupted
+    assert RunState.load(run_dir).state == "interrupted"
 
 
 def test_round2_nit5_a_stop_without_the_offers_site_never_cleans(runs_root, fake_proc):

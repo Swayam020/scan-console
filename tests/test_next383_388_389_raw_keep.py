@@ -465,7 +465,7 @@ from test_manager import plant_run  # noqa: E402
 def test_a_stop_of_a_run_whose_engine_already_died_sweeps_it(runs_root):
     from app.manager import ScanManager
     a = plant_run(runs_root, RUN_ID, state="running", stages={"web": StageState(state="running")})
-    (a / "engine.pid").write_text("0\n")
+    (a / "engine.pid").unlink()                # a dead engine: no pid proving one lives (0 is "cannot tell", round 3)
     raw_a = plant_raw(a)
     b, kept = other_run(runs_root / SITE)
     assert ScanManager(runs_root).stop(SITE, RUN_ID) is True
@@ -513,7 +513,7 @@ def test_r1_a_dead_engine_stop_with_a_tool_still_alive_sweeps_nothing(runs_root,
     from app.manager import ScanManager
     monkeypatch.setattr(ScanManager, "_tools_gone", lambda self, run_dir: False)
     a = plant_run(runs_root, RUN_ID, state="running", stages={"web": StageState(state="running")})
-    (a / "engine.pid").write_text("0\n")
+    (a / "engine.pid").unlink()                # a dead engine: no pid proving one lives (0 is "cannot tell", round 3)
     raw_a = plant_raw(a)
     ScanManager(runs_root).stop(SITE, RUN_ID)
     assert _raw(raw_a, a)

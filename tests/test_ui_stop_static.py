@@ -144,6 +144,12 @@ def test_another_consoles_run_shows_the_manual_line():
     assert "other.addEventListener('click', () => { manualOpen = !manualOpen; fromOwn(last); });" in code
     assert "const pidfile = `runs/${site}/${runId}/engine.pid`;" in code
     assert "box.querySelectorAll('[data-stop-pidfile]').forEach((el) => { el.textContent = pidfile; });" in code
+    # NEXT 468 round 3 nit 3: another console's run may hold a junk engine.pid (a live-looking pid this console cannot
+    # verify), so the manual how-to never names a kill: it names the console that started it, then a safe check/restart.
+    manual = _between(code, "const LINES = `", "`;")
+    manual = _between(manual, "data-stop-manual", "</div>")
+    assert "kill -INT" not in manual and "data-stop-pidfile" not in manual
+    assert "use the console that started it, or check the run's folder under <code>runs/</code> and restart this console" in manual
 
 
 def test_the_failed_line_says_how_to_stop_it_by_hand():

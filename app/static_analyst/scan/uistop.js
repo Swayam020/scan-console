@@ -38,7 +38,7 @@ const LINES = `
     <p><b>The scan did not confirm it stopped.</b> Stop it by hand: <code>kill -INT</code> the pid in <code data-stop-pidfile></code>.</p>
   </div>
   <div class="ui-stop-pop" data-stop-manual role="status" hidden>
-    <p>This scan was started by another console. To stop it: use the console that started it, or <code>kill -INT</code> the pid in <code data-stop-pidfile></code>.</p>
+    <p>This scan was started by another console. To stop it: use the console that started it, or check the run's folder under <code>runs/</code> and restart this console.</p>
   </div>`;
 
 /** Mount the Stop into the top bar, before `before`; `live()` says whether the shown run is live. */

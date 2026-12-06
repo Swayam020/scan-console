@@ -376,7 +376,7 @@ export function scanningCard(st) {
     ${run ? `<p>${esc(progressWords(run))}</p><p>started ${esc(hhmm(run.started))}, running ${esc(mins(run))} min</p>` : "<p>This scan's folder is not there yet</p>"}
     <p class="muted sc-sm">refreshes every 10 s</p><p>Results appear when the scan finishes</p>
     <p><span class="sc-tag">Started outside this console</span></p>
-    <p class="steel sc-sm">To stop it: use the console that started it, or <code>kill -INT</code> the pid in <code>runs/${esc(st?.site ?? '')}/${esc(st?.run_id ?? '')}/engine.pid</code></p>
+    <p class="steel sc-sm">To stop it: use the console that started it, or check the run's folder under <code>runs/</code> and restart this console</p>
   </div></section>`;
 }
 // this console's own running scan: one line and its live dashboard, where its Stop is (P2-AFTER-START-26N, P2b)
