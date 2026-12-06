@@ -232,7 +232,19 @@ def test_each_light_read_is_in_the_record_as_t10_reads_it(g, wire, monkeypatch):
     assert set(reads) == {(ip, port, kind) for ip, port, kind in g.tier_reads()[(PAN,)]}
 
 
-def test_an_unanswered_or_unreadable_read_is_recorded_not_ok():
+def test_the_guard_hands_out_the_parsed_cert_facts(g):
+    """Review r0 MF-1a: the stage's tls record comes from Guard.light_facts, not from a parser it imports itself."""
+    from test_next343_t4_judge import make_cert
+    from test_next343_t7b_door import ok
+    der = ok("tls", cert_der=make_cert("fw.example.com")).cert_der
+    facts = g.light_facts(der)
+    assert (facts.key_type, facts.key_bits) == ("rsa", 2048)
+    assert facts.not_after.isoformat() == "2028-01-01T00:00:00+00:00"
+    assert g.light_facts(None) is None
+    assert g.light_facts(b"\x30\x03\x02\x01") is None
+
+
+def test_an_unanswered_or_unreadable_read_is_recorded_not_ok(g):
     class Odd:
         error = None
         answered = True
@@ -240,11 +252,12 @@ def test_an_unanswered_or_unreadable_read_is_recorded_not_ok():
         @property
         def cert_der(self):
             raise RuntimeError("odd answer")
-    assert fragile._read(("192.0.2.1", 443, "tls"), Odd()) == {"ip": "192.0.2.1", "port": 443, "kind": "tls", "ok": False}
+    assert fragile._read(g, ("192.0.2.1", 443, "tls"), Odd()) == {"ip": "192.0.2.1", "port": 443, "kind": "tls",
+                                                                  "ok": False}
     bad = SimpleNamespace(error="timeout", answered=False, banner=b"")
-    assert fragile._read(("192.0.2.1", 22, "ssh"), bad) == {"ip": "192.0.2.1", "port": 22, "kind": "ssh", "ok": False}
+    assert fragile._read(g, ("192.0.2.1", 22, "ssh"), bad) == {"ip": "192.0.2.1", "port": 22, "kind": "ssh", "ok": False}
     junk = SimpleNamespace(error=None, answered=True, cert_der=b"\x30\x03\x02\x01")
-    assert "cert" not in fragile._read(("192.0.2.1", 443, "tls"), junk)
+    assert "cert" not in fragile._read(g, ("192.0.2.1", 443, "tls"), junk)
 
 
 # --- every refusal path, one test each ------------------------------------------------------------------------------------
@@ -589,8 +602,8 @@ def test_the_nuclei_slots_are_the_fewer_of_guard_and_context(g):
 
 # --- imports (the guard's tables stay the guard's) ------------------------------------------------------------------------
 def test_the_stage_imports_only_what_it_is_allowed():
-    """Allow-only: the stage may import these names and nothing else (no tiers, tierfilter, wire, judge door,
-    subprocess or socket): every probe goes through a guard door."""
+    """Allow-only: the stage may import these names and nothing else (no tiers, tierfilter, wire, judge door or its
+    parser, subprocess or socket): every probe goes through a guard door (review r0 MF-1a drops lightjudge)."""
     tree = ast.parse((REPO / "scanengine" / "stages" / "fragile.py").read_text())
     got = set()
     for node in ast.walk(tree):
@@ -600,6 +613,6 @@ def test_the_stage_imports_only_what_it_is_allowed():
             got |= {(node.module, a.name) for a in node.names}
     allowed = {("threading", None), ("time", None), ("scanengine", "tierselect"), ("scanengine.grammar", "Refused"),
                ("scanengine.guard", "Stopped"), ("scanengine.guard", "WindowEnded"), ("scanengine.intensity", "slots_of"),
-               ("scanengine.stages", "StageResult"), ("scanengine.lightjudge", "cert_facts")}
+               ("scanengine.stages", "StageResult")}
     assert got <= allowed, got - allowed
     assert ("scanengine", "tierselect") in got

@@ -136,8 +136,7 @@ COVER_RUN_ID = "20261101_090000"            # the one run folder a planted site'
 PROFILE = "standard"                        # cli.QUICKSTART_PROFILE
 # Swayam 29 Nov 16:03: a real run plans every stage from its first save (scanengine/cli.py: the scan stages of the profile,
 # then vulns, analyse and the post stages, each queued); the fake plans the real twelve, in the engine's order
-STAGES = ("discover", "ports", "versions", "smb", "web", "login", "tls", "ssh", "fragile", "wazuh", "vulns", "analyse", "analyst",
-          "report")
+STAGES = ("discover", "ports", "versions", "smb", "web", "login", "tls", "ssh", "wazuh", "vulns", "analyse", "analyst", "report")
 MAX_N = 9                                   # sitekey.MAX_N
 TEMPLATE_SITE = "example"
 ACK_FILE = ".ack"                           # the fake's acknowledgement (the engine's is authorisation.yml)

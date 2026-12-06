@@ -462,6 +462,14 @@ REDIRECT_FLAGS = ("-fr", "-dr", "-mr", "-fhr", "-follow-redirects", "-follow-hos
                   "-max-redirects")          # nuclei's redirect settings, short and long: the guard's own policy is the only one
 
 
+def tiers_on() -> bool:
+    """Whether the fragile tiers are on (tiers.FRAGILE_TIERS_ON is exactly True, read now). Asked without a run by the CLI
+    and the console's new-scan form, before they plan a `fragile` stage (NEXT 343 T8 review r0 MF-2: while it is off there
+    is no such stage, spec v6 §5.4). The guard owns the flag's reading because tiers.py is imported by the guard alone
+    (tests/test_next343_tiers.py pins the importers); `Guard.tiers_on` is this same answer."""
+    return tiers.FRAGILE_TIERS_ON is True
+
+
 class Guard:
     def __init__(self, ctx: Ctx, audit_path: Path, tool_paths: dict[str, str],
                  grammars: dict[str, Grammar] | None = None, audit_extra: dict | None = None,
@@ -1781,7 +1789,16 @@ class Guard:
     @property
     def tiers_on(self) -> bool:
         """FRAGILE_TIERS_ON is exactly True, read now (the stage's and the pipeline's shadow-mode check)."""
-        return tiers.FRAGILE_TIERS_ON is True
+        return tiers_on()
+
+    def light_facts(self, der):
+        """The certificate facts of a light read's DER, parsed by the guard's own judge parser (lightjudge.cert_facts) so
+        the fragile stage reads no parser itself (review r0 MF-1a). None when there is no DER or it cannot be parsed;
+        never raises."""
+        try:
+            return lightjudge.cert_facts(der) if der else None
+        except Exception:  # broad: DER it cannot parse is no cert facts
+            return None
 
     def tier_reads(self) -> dict:
         """The plan's light reads per device (address tuple -> (ip, port, kind) tuples), a fresh copy; {} while tiers are

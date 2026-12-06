@@ -11,7 +11,10 @@ STAGE_ORDER and profiles.yml: the app must not import the engine's pipeline — 
 `scanengine.guard`, and the app only ever launches the CLI — so the stage names are mirrored
 here (scanengine/pipeline.py defines the same tuple; keep them in sync) and the profiles file is
 read through the engine's own loader, `engagement.load_profiles`, so a profile the CLI would refuse
-is refused here as well."""
+is refused here as well. The one guard answer the form needs, whether the fragile tiers are on
+(`_tiers_on`), is a function-level import of that module, not the pipeline: while the tiers
+are off there is no `fragile` stage, so the form offers no box for it (NEXT 343 T8 review r0 MF-2,
+spec v6 §5.4)."""
 import ipaddress
 import logging
 import threading
@@ -63,11 +66,24 @@ def _profiles() -> dict:
         return {}
 
 
+def _tiers_on() -> bool:
+    """Whether the fragile tiers are on, read through the guard (the module that owns tiers.FRAGILE_TIERS_ON; imported here,
+    not at the top, so the console module keeps its own import graph). While they are off there is no `fragile` stage
+    (NEXT 343 T8 review r0 MF-2, spec v6 §5.4), so the form offers no box for it and a stale POST naming it plans none."""
+    from scanengine.guard import tiers_on
+    return tiers_on()
+
+
+def _shown_stages() -> list[str]:
+    """The stage names the form may offer now: STAGE_ORDER, without `fragile` while the tiers are off."""
+    return [s for s in STAGE_ORDER if s != "fragile" or _tiers_on()]
+
+
 def _profile_stages(profile: str) -> list[str]:
     """The stages one profile selects, as stage checkboxes on a first render of the form."""
     entry = _profiles().get(profile)
     stages = entry.get("stages", []) if isinstance(entry, dict) else []
-    return [s for s in stages if s in STAGE_ORDER]
+    return [s for s in stages if s in _shown_stages()]
 
 
 def _stage_options(profile: str, checked: list[str]) -> list[dict]:
@@ -80,7 +96,7 @@ def _stage_options(profile: str, checked: list[str]) -> list[dict]:
     def allowed(stage: str) -> bool:
         return profile not in known or not stage_problems(known, profile, [stage])
     return [{"name": s, "allowed": allowed(s), "checked": s in checked and allowed(s)}
-            for s in STAGE_ORDER]
+            for s in _shown_stages()]
 
 
 # A site folder that will not load is listed by its name and one of these fixed sentences. The engine's
@@ -442,6 +458,8 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
     chosen_stages = list(stages)
     for s in [s for s in chosen_stages if s not in STAGE_ORDER]:
         errors.append(f"unknown stage {s!r}; choose from {', '.join(STAGE_ORDER)}")
+    if not _tiers_on():                 # MF-2: no fragile stage in shadow mode, even from a stale form
+        chosen_stages = [s for s in chosen_stages if s != "fragile"]
     if not chosen_stages:
         errors.append("choose at least one stage: " + ", ".join(STAGE_ORDER))
     if profile in known:                         # an unknown profile is already its own line above

@@ -294,6 +294,11 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
     """Run the stages in STAGE_ORDER, skipping any that is stopped, blocked, missing a dependency or over the time budget.
     Each stage's state is saved as it goes; returns the final RunState."""
     registry = registry or default_registry()
+    if not _tiers_on(ctx.guard):
+        # NEXT 343 T8 review r0 MF-2 (spec v6 §5.4, I5): while the tiers are off there is no `fragile` stage at all. A caller
+        # that planned one (a profile naming it, a state built from STAGE_ORDER) gets no row in run.json, so the report and the
+        # console page are the ones a run without the stage has; the CLI and the console form leave it out too.
+        state.stages.pop("fragile", None)
     state.intensity = asdict(clamp_to_ceiling(ctx.intensity)[0])   # the first save below records it
     blocked = _apply_recorded(state, ctx)   # why the deep stages may not run, or None
     handoff_failed = False                  # the hand-off ran and failed: the guard's flag is still held
@@ -456,6 +461,14 @@ def _over_budget(est, budget_s: int, used: float, guard) -> str | None:
     return f"{BUDGET_REASON}: about {_dur(est)} needed, {_dur(left)} left of {_dur(budget_s)}"
 
 
+def _tiers_on(guard) -> bool:
+    """`guard.tiers_on` is exactly True, read now; a guard without the flag, or one that raises, is off (fail closed)."""
+    try:
+        return getattr(guard, "tiers_on", False) is True
+    except Exception:  # broad: a flag it cannot read is off
+        return False
+
+
 def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> str | None:
     """NEXT 343 T8 (spec v6 §5.3, §5.4; I5, I17): why the `fragile` stage does not start, or None. In this order, after the
     Stop check, the auto-fragile block and DEPENDS: tiers off (`guard.tiers_on` not exactly True, or it raises) is SHADOW
@@ -464,11 +477,7 @@ def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> 
     guard's plan is capped to leave_alone (narrow-only, audited by the guard) and run.json `fragile` records every device
     left out with why. Never raises."""
     from scanengine.stages import fragile
-    try:
-        on = getattr(ctx.guard, "tiers_on", False) is True
-    except Exception:                   # fail closed: a flag it cannot read is off
-        on = False
-    if not on:
+    if not _tiers_on(ctx.guard):
         return fragile.SHADOW
     minutes = None
     try:

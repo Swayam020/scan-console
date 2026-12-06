@@ -1,11 +1,12 @@
 """NEXT 343 T8 (spec v6 §5.1, §5.3, §5.4; I5, I17): the `fragile` stage in the pipeline, on the real Guard (T7a's world)
 with fake stages before it. STAGE_ORDER after ssh and before wazuh, depending on ports; standard and full, not quick; in
-BUDGET_STAGES and so BUDGET_COUNTED. While FRAGILE_TIERS_ON is not True the stage is skipped with SHADOW before any
-budget check and nothing is touched (no door, no cap, the shadow record as built). A site time budget with less left
-than fragile_budget_minutes*60 + 100 s skips it through `_over_budget` (the run partial, left_out_labels naming it) and
-caps the guard's plan to leave_alone; a budget setting it cannot read skips and caps too. The stage's device record goes
-to run.json `fragile.devices` and run.json's `fragile_tiers` is the guard's live plan after it. Documentation addresses
-only."""
+BUDGET_STAGES and so BUDGET_COUNTED. While FRAGILE_TIERS_ON is not True there is no fragile stage at all: a state that
+planned one loses it before the first save (review r0 MF-2), so no run.json row, no report or console row, and nothing is
+touched (no door, no cap, no record). A site time budget with less left than fragile_budget_minutes*60 + the derived
+overhead skips it through `_over_budget` (the run partial, left_out_labels naming it) and caps the guard's plan to
+leave_alone; a budget setting it cannot read skips and caps too. The stage's device record goes to run.json
+`fragile.devices` and run.json's `fragile_tiers` is the guard's live plan after it. Documentation addresses only."""
+import json
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -80,15 +81,18 @@ def test_run_json_carries_the_fragile_record():
 
 # --- shadow mode (I5) ------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("value", [False, 1, None])
-def test_tiers_off_skips_with_a_clear_reason_and_touches_nothing(tmp_path, monkeypatch, value):
+def test_tiers_off_plans_no_fragile_stage_and_touches_nothing(tmp_path, monkeypatch, value):
+    """MF-2: while the tiers are off the state does not keep a fragile StageState (no run.json row, so no report or console
+    row either), even though this caller built one; nothing of the stage runs and nothing is capped or recorded."""
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", value)
     g = make_guard(tmp_path)
     state, seen = run(tmp_path, g, budget_s=1)                   # a budget that fits nothing: still no budget check
-    st = state.stages["fragile"]
-    assert (st.state, st.reason) == ("skipped", fragile.SHADOW)
+    assert "fragile" not in state.stages
     assert "fragile" not in seen and doors(tmp_path) == []
     assert state.fragile is None and state.fragile_tiers == g.tier_record() and "devices" in state.fragile_tiers
     assert "fragile" not in budget_skipped(state)
+    saved = json.loads((g.ctx.run_dir / "run.json").read_text())
+    assert "fragile" not in saved["stages"] and saved["fragile"] is None
 
 
 def test_tiers_off_by_default_today():
@@ -190,7 +194,7 @@ def test_a_tiers_on_that_raises_is_off(tmp_path, monkeypatch):
             raise RuntimeError("flag bug")
     g.__class__ = Odd
     state, seen = run(tmp_path, g, budget_s=1)
-    assert (state.stages["fragile"].state, state.stages["fragile"].reason) == ("skipped", fragile.SHADOW)
+    assert "fragile" not in state.stages
     assert "fragile" not in seen and doors(tmp_path) == [] and state.stages["wazuh"].state == "done"
 
 
@@ -265,3 +269,26 @@ def test_a_budget_it_cannot_judge_starts_nothing(tmp_path, monkeypatch):
     assert st.state == "skipped" and "could not be judged (RuntimeError)" in st.reason and "fragile" not in seen
     assert all(d["tier"] == "leave_alone" for d in state.fragile_tiers["devices"])
     assert state.stages["wazuh"].state == "done"
+
+
+# --- MF-2: the report stays the one a run without the stage writes (I5) -----------------------------------------------------
+def test_tiers_off_the_standard_report_is_byte_identical_to_a_run_without_the_row(tmp_path, monkeypatch):
+    """MF-2, I5 (the pen's pin): a whole standard fake run — the profile names `fragile` and the state starts with the
+    StageState — with the tiers off renders the main report the run without that row renders, byte for byte; the row the
+    old shadow code wrote is shown to change the page. The console run page lists run.json `stages`, so the same pin
+    covers it."""
+    from scanengine.report import build_context, render_main
+    from test_guard_fragile import run_small
+    from test_report_context import NOW
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
+    seen = {}
+    _, state, _ = run_small(tmp_path, monkeypatch, seen=seen)
+    run_dir = seen["run_dir"]
+    assert "fragile" not in state.stages
+    saved = json.loads((run_dir / "run.json").read_text())
+    assert "fragile" not in saved["stages"]
+    today = render_main(build_context(run_dir, None, NOW))
+    bug = RunState.load(run_dir)
+    bug.stages["fragile"] = StageState(state="skipped", reason=fragile.SHADOW)
+    bug.save(run_dir)
+    assert render_main(build_context(run_dir, None, NOW)) != today   # the skipped row would have changed the report

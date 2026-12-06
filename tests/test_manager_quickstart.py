@@ -1900,7 +1900,9 @@ def test_the_fake_run_lists_every_stage_a_real_run_plans(qs, runs_root):
     (scanengine/cli.py: the selected scan stages, then vulns, analyse and the post stages, each queued); the kit's fake had two.
     It now plans the real twelve in the engine's order: the first running, the rest queued; a stop leaves none queued."""
     from scanengine import pipeline
-    real = [*pipeline.STAGE_ORDER, "vulns", "analyse", *pipeline.POST_STAGES]
+    # NEXT 343 T8 review r0 MF-2: with the fragile tiers off there is no `fragile` stage, so a real run plans no row for
+    # it (the CLI leaves it out; the pipeline drops a caller-built one).
+    real = [*[s for s in pipeline.STAGE_ORDER if s != "fragile"], "vulns", "analyse", *pipeline.POST_STAGES]
     m = qs.build().manager
     ask = call(m)
     site, token = ask["site"], ask["object"]["screen"]["token"]
@@ -1909,8 +1911,8 @@ def test_the_fake_run_lists_every_stage_a_real_run_plans(qs, runs_root):
     wait_run(run_dir)
     wait_tool(run_dir)                                     # NEXT 580b: the stop must find the tool recorded
     stages = json.loads((run_dir / "run.json").read_text())["stages"]
-    assert list(stages) == real and len(real) == 14
-    assert [s["state"] for s in stages.values()] == ["running"] + ["queued"] * 13
+    assert list(stages) == real and len(real) == 13
+    assert [s["state"] for s in stages.values()] == ["running"] + ["queued"] * 12
     assert m.stop(site, run_id) is True
     assert answered(m)["object"]["status"] == "ran"
     after = json.loads((run_dir / "run.json").read_text())["stages"]

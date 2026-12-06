@@ -436,9 +436,10 @@ def test_get_disables_the_stages_outside_the_selected_profile(tmp_path, monkeypa
     resp = client.get("/scans/new", params={"site": SITE})
     assert resp.status_code == 200
     boxes = stage_boxes(resp.text)
-    assert set(boxes) == set(web_scans.STAGE_ORDER)
+    shown = set(web_scans.STAGE_ORDER) - {"fragile"}      # MF-2: no fragile stage while the tiers are off
+    assert set(boxes) == shown
     quick = web_scans._profile_stages("quick")
-    assert disabled(boxes) == set(web_scans.STAGE_ORDER) - set(quick)
+    assert disabled(boxes) == shown - set(quick)
     assert all("checked" in boxes[s] for s in quick)
     assert NARROW_HELP in unescape(resp.text)
 
@@ -454,8 +455,28 @@ def test_get_with_a_profile_shows_that_profiles_stages(tmp_path, monkeypatch):
     assert re.search(r'<option value="standard"\s+selected>', resp.text)
     boxes = stage_boxes(resp.text)
     standard = web_scans._profile_stages("standard")
-    assert disabled(boxes) == set(web_scans.STAGE_ORDER) - set(standard)
+    assert "fragile" not in standard                             # MF-2: the profile's fragile stage is not offered
+    assert disabled(boxes) == set(web_scans.STAGE_ORDER) - {"fragile"} - set(standard)
     assert all("checked" in boxes[s] for s in standard)
+
+
+def test_the_form_shows_no_fragile_box_while_tiers_are_off(tmp_path, monkeypatch):
+    """NEXT 343 T8 review r0 MF-2 (spec v6 §5.4): in shadow mode there is no fragile stage, so the standard form offers
+    no box for it and the profile's own stage list, as the form reads it, leaves it out."""
+    app, _, client = build(tmp_path, monkeypatch)
+    resp = client.get("/scans/new", params={"site": SITE, "profile": "standard"})
+    assert resp.status_code == 200
+    assert "fragile" not in stage_boxes(resp.text)
+    assert "fragile" not in web_scans._profile_stages("standard")
+
+
+def test_a_stale_post_naming_fragile_while_tiers_are_off_launches_no_fragile_stage(tmp_path, monkeypatch):
+    """A page rendered before the stage was withdrawn can still post `fragile`; in shadow mode it is planned as no stage,
+    so the engine command line never names it (the CLI drops a profile's entry and refuses a hand-written one)."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    resp = post(client, app, profile="standard", stages=["ports", "fragile"])
+    assert resp.status_code == 303
+    assert flag(launcher.argvs[0], "--stages") == "ports"
 
 
 def test_get_with_a_profile_the_engagement_does_not_approve_opens_on_its_first(tmp_path, monkeypatch):
@@ -465,7 +486,7 @@ def test_get_with_a_profile_the_engagement_does_not_approve_opens_on_its_first(t
     resp = client.get("/scans/new", params={"site": SITE, "profile": "full"})
     assert resp.status_code == 200
     assert "full" not in option_values(resp.text)
-    assert disabled(stage_boxes(resp.text)) == (set(web_scans.STAGE_ORDER)
+    assert disabled(stage_boxes(resp.text)) == (set(web_scans.STAGE_ORDER) - {"fragile"}
                                                 - set(web_scans._profile_stages("quick")))
 
 

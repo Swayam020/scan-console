@@ -204,7 +204,8 @@ from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.authority import effective_time_budget
 from scanengine.grammar import Ctx
-from scanengine.guard import MODES as FRAGILE_MODES, TIERPLAN, Guard, HvSources, TierSources, scrub_nuclei_jsonl
+from scanengine.guard import (MODES as FRAGILE_MODES, TIERPLAN, Guard, HvSources, TierSources, tiers_on,
+                              scrub_nuclei_jsonl)
 from scanengine.text import plural
 from scanengine import hostnet, samehost, sitecover, sitekey
 from scanengine.intensity import (DEFAULT_INTENSITY, resolve_intensity, tls_parallel_source)
@@ -440,10 +441,18 @@ def cmd_run(args) -> int:
     # own handler prints it): never a traceback from the ports stage half way through a scan
     profiles = engagement.load_profiles(CONFIG / "profiles.yml")
     profile = profiles[args.profile]
-    selected = args.stages.split(",") if args.stages else profile["stages"]
+    selected = args.stages.split(",") if args.stages else list(profile["stages"])
     unknown = sorted(set(selected) - set(STAGE_ORDER))
     if unknown:
         return _refused(f"unknown stage {unknown[0]!r}; choose from {', '.join(STAGE_ORDER)}")
+    # NEXT 343 T8 review r0 MF-2 (spec v6 §5.4, I5): while the fragile tiers are off there is no `fragile` stage at all, so
+    # a profile that names it plans no StageState for it (no run.json row, so the report and the console page stay the ones a
+    # run without the stage has). A run that asks for it by hand is refused, never silently narrowed; the pipeline drops a
+    # caller-built row too.
+    if not tiers_on():
+        if args.stages is not None and "fragile" in selected:
+            return _refused("fragile tiers are off (shadow mode): no fragile stage")
+        selected = [s for s in selected if s != "fragile"]
     # SAFE1: the approval names a profile, so the profile's own stages are all it approves. A run
     # may narrow them (`--stages ports,web` under standard), never add one: a quick approval is not
     # an approval for `versions`. One line per stage, before the gate and the run folder; the same

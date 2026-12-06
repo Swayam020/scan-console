@@ -51,7 +51,6 @@ import time
 
 from scanengine import tierselect
 from scanengine.grammar import Refused
-from scanengine.lightjudge import cert_facts
 from scanengine.guard import Stopped, WindowEnded
 from scanengine.intensity import slots_of
 from scanengine.stages import StageResult
@@ -428,7 +427,7 @@ def _counts(guard, devices: list, ph: _Phase, minutes: int) -> dict:
         if not d.reads:
             skipped.append({"step": "every probe", "target": None, "reason": why})
         out.append({"ips": list(d.ips), "tier": tier, "why": why, "steps_run": list(d.names), "steps_skipped": skipped,
-                    "step_log": d.run, "reads": [_read(key, a) for key, a in d.answers.items()]})
+                    "step_log": d.run, "reads": [_read(guard, key, a) for key, a in d.answers.items()]})
     steps = [s for d in devices for s in d.run]
     counts = {"devices": len(devices), "tiered": sum(1 for d in devices if d.reads),
               "light_reads": sum(1 for s in steps if s["step"] == LIGHT),
@@ -449,9 +448,9 @@ def _text(value) -> str | None:
     return value[:TEXT_CAP] if isinstance(value, str) else None
 
 
-def _read(key: tuple, answer) -> dict:
+def _read(guard, key: tuple, answer) -> dict:
     """One light read as the record keeps it (T10's finding rules read it): {ip, port, kind, ok}, with an ssh read's banner,
-    a web read's Server header, a tls read's certificate facts (lightjudge.cert_facts, the parser the guard's judge uses:
+    a web read's Server header, a tls read's certificate facts (parsed by the guard's own accessor, Guard.light_facts:
     not_after as ISO 8601, key_type, key_bits). Anything it cannot read is left out; never raises."""
     ip, port, kind = key
     out = {"ip": ip, "port": port, "kind": kind, "ok": False}
@@ -461,7 +460,7 @@ def _read(key: tuple, answer) -> dict:
             out["banner"] = banner
         elif kind == "http" and (server := _text(getattr(answer, "server", None))):
             out["server"] = server
-        elif kind == "tls" and (facts := cert_facts(getattr(answer, "cert_der", None))) is not None:
+        elif kind == "tls" and (facts := guard.light_facts(getattr(answer, "cert_der", None))) is not None:
             bits = facts.key_bits if facts.key_type == "rsa" else EC_BITS.get(facts.curve)
             out["cert"] = {"not_after": facts.not_after.isoformat(), "key_type": facts.key_type, "key_bits": bits}
     except Exception:
