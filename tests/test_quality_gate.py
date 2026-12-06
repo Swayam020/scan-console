@@ -94,11 +94,14 @@ def _warn_if_mypy_lowerable(stdout):
 
 
 def _kill_group(proc):
-    """Kill the process group `proc` leads, then reap it."""
+    """Kill the process group `proc` leads, then reap it (SIGKILL is not signalable through the
+    group on some platforms; fall back to the leader)."""
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
+    except OSError:
+        proc.kill()
     try:
         proc.communicate(timeout=5)
     except subprocess.TimeoutExpired:
@@ -113,21 +116,24 @@ GRACE_S = 5.0
 def _terminate_group(proc, grace_s=GRACE_S):
     """SIGTERM the group `proc` leads, let the tool clean up, then SIGKILL whatever is left.
 
+    The SIGKILL is unconditional (never gated on the leader being alive): a same-group descendant
+    can outlive a tool that exits on SIGTERM, and a descendant that ignores SIGTERM must still die.
+    A live member keeps the group id reserved, so the id cannot be reused while the group exists.
     The finally also covers a second Ctrl-C during the grace wait: the group is killed before the
     interrupt propagates, so nothing is left running."""
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    except OSError:
-        proc.kill()
+    if proc.returncode is None:                  # communicate may already have reaped the leader
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            proc.kill()
     try:
         proc.communicate(timeout=grace_s)
     except subprocess.TimeoutExpired:
         pass
     finally:
-        if proc.poll() is None:
-            _kill_group(proc)
+        _kill_group(proc)
 
 
 def _run_gate(argv, cwd, timeout_s):
@@ -248,8 +254,9 @@ def test_interrupting_the_gate_terminates_the_tool_then_kills(tmp_path):
 
 
 def test_interrupting_the_gate_kills_a_tool_that_ignores_sigterm(tmp_path):
-    """The grace is bounded: a tool that ignores SIGTERM (and its child in the same session) is
-    SIGKILLed once GRACE_S passes. GRACE_S is patched to 1 s in the driver so the test is quick."""
+    """The grace is bounded: a tool that ignores SIGTERM (and its same-group child, which also
+    ignores SIGTERM) is SIGKILLed once GRACE_S passes. GRACE_S is patched to 1 s in the driver so
+    the test is quick."""
     pids = tmp_path / "pids"
     pids.mkdir()
     stubborn = tmp_path / "stubborn.py"
@@ -257,7 +264,8 @@ def test_interrupting_the_gate_kills_a_tool_that_ignores_sigterm(tmp_path):
         "import os, pathlib, signal, subprocess, sys, time\n"
         "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
         f"d = pathlib.Path({str(pids)!r})\n"
-        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "child = subprocess.Popen([sys.executable, '-c', "
+        "'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'])\n"
         "(d / 'child.pid').write_text(str(child.pid))\n"
         "(d / 'parent.pid').write_text(str(os.getpid()))\n"
         "time.sleep(60)\n")
@@ -286,6 +294,91 @@ def test_interrupting_the_gate_kills_a_tool_that_ignores_sigterm(tmp_path):
     child = int((pids / "child.pid").read_text())
     assert _wait_pid_gone(parent)
     assert _wait_pid_gone(child)
+
+
+def test_a_tool_that_exits_on_sigterm_leaves_no_stubborn_descendant(tmp_path):
+    """Finding 4 (review of 41c84109): the tool's leader can exit on SIGTERM while a same-group
+    descendant ignores it. The finally must SIGKILL the whole group unconditionally (never gated on
+    the leader being alive), or the descendant survives. The child holds the tool's pipe open, so
+    the grace wait times out even after the leader dies; the descendant is then SIGKILLed."""
+    pids = tmp_path / "pids"
+    pids.mkdir()
+    tool = tmp_path / "exiting.py"
+    tool.write_text(
+        "import os, pathlib, subprocess, sys, time\n"
+        f"d = pathlib.Path({str(pids)!r})\n"
+        "child = subprocess.Popen([sys.executable, '-c', "
+        "'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'])\n"
+        "(d / 'child.pid').write_text(str(child.pid))\n"
+        "(d / 'parent.pid').write_text(str(os.getpid()))\n"
+        "time.sleep(60)\n")
+    here = Path(__file__).resolve()
+    driver = tmp_path / "driver.py"
+    driver.write_text(
+        "import importlib.util, sys\n"
+        "spec = importlib.util.spec_from_file_location('qg', " + repr(str(here)) + ")\n"
+        "m = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(m)\n"
+        "m.GRACE_S = 1.0\n"
+        "m._run_gate([sys.argv[1], sys.argv[2]], sys.argv[3], 120)\n")
+    proc = subprocess.Popen([sys.executable, str(driver), sys.executable, str(tool),
+                             str(tmp_path)], cwd=str(tmp_path), stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+    try:
+        assert _wait_file(pids / "child.pid"), "the exiting tool never started"
+        time.sleep(0.3)
+        proc.send_signal(signal.SIGINT)
+        proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    parent = int((pids / "parent.pid").read_text())
+    child = int((pids / "child.pid").read_text())
+    assert _wait_pid_gone(parent)
+    assert _wait_pid_gone(child)
+
+
+def test_kill_group_falls_back_to_the_leader_when_the_group_cannot_be_signalled(monkeypatch):
+    """Finding 5: a killpg OSError that is not ProcessLookupError falls back to proc.kill()."""
+    calls = []
+
+    class FakeProc:
+        pid = 4242
+
+        def kill(self):
+            calls.append("kill")
+
+        def communicate(self, timeout):
+            calls.append(("communicate", timeout))
+
+    def _raise(pid, sig):
+        raise OSError("EPERM")
+
+    monkeypatch.setattr(os, "killpg", _raise)
+    _kill_group(FakeProc())
+    assert calls[0] == "kill"
+
+
+def test_terminate_group_skips_sigterm_for_a_reaped_leader_but_still_kills_the_group(monkeypatch):
+    """Findings 4+5: never SIGTERM a pid communicate may have reaped, but always SIGKILL the group
+    afterwards (a reaped leader can still have a live same-group descendant)."""
+    sent = []
+
+    class FakeProc:
+        pid = 4243
+        returncode = 0
+
+        def kill(self):
+            sent.append(("kill",))
+
+        def communicate(self, timeout):
+            return ("", "")
+
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: sent.append((pid, sig)))
+    _terminate_group(FakeProc(), grace_s=0.01)
+    assert (4243, signal.SIGTERM) not in sent
+    assert (4243, signal.SIGKILL) in sent
+    assert ("kill",) not in sent
 
 
 def test_lowerable_entries_become_a_warning():

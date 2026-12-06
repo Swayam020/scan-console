@@ -310,6 +310,43 @@ def test_inline_mypy_config_in_a_target_is_refused(tmp_path, capsys, case, conte
     assert "refusing" in capsys.readouterr().out, case
 
 
+def test_a_utf8_bom_before_a_module_ignore_is_refused(tmp_path, capsys):
+    """Finding 1 (review of 41c84109): a UTF-8 BOM is stripped by mypy's own decode, so
+    `# type: ignore` on BOM'd line 1 still drops the whole module. The file is read as bytes, so
+    ast.parse strips the BOM; a text read would raise and silently allow the ignore."""
+    root = _tree(tmp_path, {"app/a.py": "x = 1\n"})
+    (root / "app" / "a.py").write_bytes(b"\xef\xbb\xbf# type: ignore\n" + ASSIGNMENT.encode())
+    baseline = root / "mypy-baseline.json"
+    _write_baseline(root, ["app/a.py"])
+    assert mc.main(["--root", str(root), "--baseline", str(baseline),
+                    "--targets", "app/a.py"]) == 2
+    out = capsys.readouterr().out
+    assert "# type: ignore" in out and "refusing" in out
+
+
+def test_a_utf8_bom_before_a_plain_comment_is_allowed(tmp_path, capsys):
+    """The BOM handling must not over-refuse: a BOM'd file with an ordinary comment and no
+    module-wide ignore is measured, never refused."""
+    root = _tree(tmp_path, {"app/a.py": "x = 1\n"})
+    (root / "app" / "a.py").write_bytes(b"\xef\xbb\xbf# an ordinary comment\nx = 1\n")
+    baseline = root / "mypy-baseline.json"
+    _write_baseline(root, ["app/a.py"])
+    assert mc.main(["--root", str(root), "--baseline", str(baseline),
+                    "--targets", "app/a.py"]) == 0
+    assert "mypy_check: ok" in capsys.readouterr().out
+
+
+def test_a_type_ignore_inside_a_docstring_is_not_a_module_ignore(tmp_path, capsys):
+    """Finding 2: `# type: ignore` inside a string before the first statement is not a type-ignore
+    comment to the tokenizer, so it is measured, not refused (the text test would over-refuse)."""
+    root = _tree(tmp_path, {"app/a.py": '"""# type: ignore"""\nx = 1\n'})
+    baseline = root / "mypy-baseline.json"
+    _write_baseline(root, ["app/a.py"])
+    assert mc.main(["--root", str(root), "--baseline", str(baseline),
+                    "--targets", "app/a.py"]) == 0
+    assert "mypy_check: ok" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("case, target, via_files", [
     ("C20 an option as a target (pyproject files)", "--disable-error-code=assignment", True),
     ("dot-slash path", "./app/a.py", False),
@@ -407,14 +444,27 @@ def test_pyi_stub_in_the_tree_is_refused(tmp_path, capsys, stub):
     assert stub in out and "refusing" in out
 
 
-def test_a_tree_that_cannot_be_scanned_for_stubs_is_refused():
+def test_pyi_stubs_in_unresolvable_directories_are_ignored(tmp_path, capsys):
+    """Finding 3: a stub in a dot-directory (an in-repo .venv), node_modules or __pycache__ is not
+    resolved by mypy, so it is ignored; every other .pyi under the root is still refused (see
+    test_pyi_stub_in_the_tree_is_refused)."""
+    root = _tree(tmp_path, {"scanengine/__init__.py": "", "scanengine/text.py": "x = 1\n"})
+    for rel in (".venv/lib/python3.13/site-packages/thing.pyi",
+                "node_modules/pkg/thing.pyi",
+                "scanengine/__pycache__/thing.pyi"):
+        stub = root / rel
+        stub.parent.mkdir(parents=True, exist_ok=True)
+        stub.write_text("x: int\n")
+    baseline = root / "mypy-baseline.json"
+    _write_baseline(root, ["scanengine/text.py"])
+    assert mc.main(["--root", str(root), "--baseline", str(baseline),
+                    "--targets", "scanengine/text.py"]) == 0
+    assert "mypy_check: ok" in capsys.readouterr().out
+
+
+def test_a_tree_that_cannot_be_scanned_for_stubs_is_refused(tmp_path):
     """A scan failure must refuse, never pass as "no stubs found" (fail closed)."""
-
-    class _UnreadableRoot:
-        def rglob(self, pattern):
-            raise OSError("boom")
-
-    reasons = mc._stub_reasons(_UnreadableRoot())
+    reasons = mc._stub_reasons(tmp_path / "does-not-exist")
     assert len(reasons) == 1 and "cannot scan" in reasons[0] and "refusing" in reasons[0]
 
 
