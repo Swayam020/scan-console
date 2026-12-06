@@ -195,7 +195,6 @@ def test_inventory_records_the_version_of_a_found_tool_only(tmp_path, monkeypatc
     assert infos["nuclei"].version is None       # not found: probed never, version never
 
 
-@pytest.mark.xfail(strict=True, reason="Task 6: the stage that calls winreg-inv lands in Task 7")
 def test_stage_tools_is_exactly_what_the_stages_call():
     # the dashboard warns only about these; a stage gaining a tool must update the set
     called = set()

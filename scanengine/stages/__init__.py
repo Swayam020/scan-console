@@ -4,6 +4,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from scanengine.creds import SiteCreds
+from scanengine.engagement import Engagement
 from scanengine.intensity import DEFAULT_INTENSITY, Intensity
 from scanengine.scope import Scope
 from scanengine.tools import ToolInfo
@@ -87,6 +89,11 @@ class StageContext:
     # NEXT 409 (CAM-DEFLOGIN-1N): the site's `default_login_read: true` (Site.default_login_read);
     # False = the site did not turn the vendor default-login read on, and the stage skips (stages/login.py)
     login_read: bool = False
+    # M6b-win: the site's `cred:` block (Site.creds), and the engagement whose `credentialed:`
+    # clause approves the hosts the winreg stage may log into; both None outside a run that
+    # carries them, and the stage skips itself then (stages/winreg.py)
+    creds: SiteCreds | None = None
+    engagement: Engagement | None = None
 
     @property
     def label(self) -> str:
