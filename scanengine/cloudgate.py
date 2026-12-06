@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from scanengine.creds import CredError, read_secret_file
+from scanengine.creds import CredError, key_name, read_secret_file
 
 ACCOUNT_RE = re.compile(r"[0-9]{12}")
 REGION_RE = re.compile(r"[a-z]{2}(?:-[a-z]+)+-[0-9]+")
@@ -45,12 +45,6 @@ CREDENTIAL_SETTING_NAMES = frozenset(CREDENTIAL_KEYS) | frozenset({
     "sso_start_url", "sso_region", "sso_account_id", "sso_role_name", "sso_session",
     "endpoint_url", "ca_bundle", "region", "output", "max_attempts", "retry_mode",
 })
-# A key's text is quoted only when it looks like a plain lower-case setting name; anything else
-# (an access key id used as a key, a pasted value) is "an unknown key" (NEXT 464a m8).
-KEY_NAME_RE = re.compile(r"[a-z_][a-z0-9_]{0,39}")
-UNKNOWN_KEY = "an unknown key"
-
-
 class CloudRefusal(Exception):
     """A named refusal: `.code` is stable and safe to show; the message adds a short fixed reason or
     a field name, never a value. `detail` is None unless the caller gave fixed text."""
@@ -91,13 +85,6 @@ class AwsCredentials:
     access_key_id: str
     secret_access_key: str = field(repr=False)
     session_token: str | None = field(default=None, repr=False)
-
-
-def key_name(key) -> str:
-    """A key's own text when it is a plain lower-case setting name, else a fixed phrase: a value
-    pasted where a key belongs is never echoed (NEXT 464a m8)."""
-    text = str(key)
-    return text if KEY_NAME_RE.fullmatch(text) else UNKNOWN_KEY
 
 
 def _account(value, field_name: str) -> str:

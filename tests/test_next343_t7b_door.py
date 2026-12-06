@@ -128,8 +128,9 @@ def g(tmp_path, wire):
     guard = make(tmp_path)
     guard.runs = []
 
-    def fake_run(tool, args, argv, log_name, timeout, left, on_start=None):
-        guard.runs.append({"tool": tool, "argv": list(argv), "timeout": timeout, "left": left, "log": log_name})
+    def fake_run(tool, args, argv, log_name, timeout, left, on_start=None, env_extra=None):
+        guard.runs.append({"tool": tool, "argv": list(argv), "timeout": timeout, "left": left,
+                           "log": log_name, "env_extra": env_extra})
         if on_start is not None:
             on_start()
         hook = getattr(guard, "during", None)
@@ -754,7 +755,7 @@ def test_no_deep_step_when_the_call_never_started(g, wire, monkeypatch):
 def test_a_nonzero_exit_still_ends_the_deep_step(g, wire):
     ready(g, PAN)
 
-    def fail_run(tool, args, argv, log_name, timeout, left, on_start=None):
+    def fail_run(tool, args, argv, log_name, timeout, left, on_start=None, env_extra=None):
         g.runs.append({"tool": tool, "argv": list(argv)})
         if on_start is not None:
             on_start()
@@ -1178,7 +1179,10 @@ def test_vet_and_call_never_reach_the_tier_path():
     for name in ("vet", "call", "_vet_args"):
         assert not _calls_with_tier(fns[name]), name
         assert not any(isinstance(n, ast.Attribute) and n.attr in ("_tier_vet", "tiernuclei") for n in ast.walk(fns[name]))
-    assert fns["call"].args.kwonlyargs and [a.arg for a in fns["call"].args.kwonlyargs] == ["exclusive"]
+    # `env_extra` (NEXT 623a t3) is the stage's route for a secret's environment, never a tier one:
+    # the door's own `wall_s`/`tier` stay on `_call` alone.
+    assert fns["call"].args.kwonlyargs and [a.arg for a in fns["call"].args.kwonlyargs] == [
+        "exclusive", "env_extra"]
 
 
 def test_only_the_tier_path_calls_the_tier_vet():

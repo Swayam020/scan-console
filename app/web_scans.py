@@ -176,6 +176,7 @@ def _engagements(site: Site, now: datetime) -> list[dict]:
             out.append({"id": f.stem, "selectable": False, "profiles": [], "ranges": [],
                         "hosts": [], "problems": [_engagement_reason(f.stem, exc)]})
             continue
+        # no needs_credentialed: a profile never names `winreg` explicitly, the stage skips itself
         problems = engagement_check(eng, site, None, eng.profiles[0], now=now)
         out.append({"id": eng.id, "selectable": not problems, "profiles": list(eng.profiles),
                     "ranges": list(eng.ranges), "hosts": list(eng.hosts), "problems": problems})
@@ -429,6 +430,7 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
     if not range and not names:                             # a run has to have a target
         errors.append("give a range or at least one hostname")
     if eng is not None:
+        # no needs_credentialed: a profile never names `winreg` explicitly, the stage skips itself
         errors.extend(_target_problems(eng, chosen, range, profile, now, names))
         profiles = list(eng.profiles)
     else:

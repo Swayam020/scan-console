@@ -1,8 +1,9 @@
 """sites/<site>/: one organisation's SIEM, timezone, scope, templates and report strings.
 
 A site folder is gitignored (client ranges never enter the product repo) except sites/example/;
-SCAN_SITES_DIR overrides where sites live. site.yml holds no secrets: the SIEM credential file
-must resolve outside the repo. Every refusal is a SiteError naming the offending file.
+SCAN_SITES_DIR overrides where sites live. site.yml holds no secrets: the SIEM credential file and
+the `cred:` secret file must both resolve outside the repo. Every refusal is a SiteError naming the
+offending file.
 
 A site that excludes nothing says so with a `no_deny_list: "<reason>"` key: `scope.deny` stays a
 required file, so an empty one is a choice the doctor warns about until the key answers for it
@@ -23,7 +24,7 @@ import yaml
 from scanengine.cloudgate import (CloudCred, CloudRefusal, key_name, parse_site_cloud_cred,
                                   parse_site_cloud_deny)
 from scanengine.coverage import CoverageConfig, parse_coverage
-from scanengine.creds import CredError, check_secret_file
+from scanengine.creds import CredError, SiteCreds, check_secret_file, parse_cred
 from scanengine.hostscope import HOSTS_FILE, MAX_LABEL, MAX_NAME, HostPattern, load_host_patterns
 from scanengine.intensity import DEFAULT_INTENSITY, Intensity, parse_intensity
 from scanengine.scope import Scope
@@ -305,6 +306,9 @@ class Site:
     cloud_deny: frozenset[str] = frozenset()
     # site.yml `cloud_cred:`: where the read-only key is, an optional audit role + external id file
     cloud_cred: CloudCred | None = None
+    # site.yml `cred:` (the account a credentialed check logs in as, and its one-line secret file);
+    # None when the site has no `cred:` block. The bytes are never loaded here: see scanengine.creds.
+    creds: SiteCreds | None = None
     # site.yml `retention:` (how long this site's run files are kept); the product policy when absent.
     # Kept last because test_site_retention pins it (new fields go above it).
     retention: Retention = DEFAULT_RETENTION
@@ -442,6 +446,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
         if resolved == REPO_ROOT or REPO_ROOT in resolved.parents:
             raise SiteError("credential_file must live outside the repository")
         _credential_owner_only(credential_file, f)
+    creds = _cred(cfg.get("cred"), f)            # the other secret file, same outside-the-repo rule
 
     baseline_file = None
     if cfg.get("baseline_file") is not None:
@@ -526,7 +531,8 @@ def load_site(name: str, root: Path | None = None) -> Site:
                 notices=notices, coverage=coverage, retention=retention,
                 extra_ports=extra_ports, no_deny_list=no_deny_list, hypervisor_read=hypervisor_read,
                 default_login_read=default_login_read,
-                time_budget_s=time_budget_s, cloud_deny=cloud_deny, cloud_cred=cloud_cred)
+                time_budget_s=time_budget_s, cloud_deny=cloud_deny, cloud_cred=cloud_cred,
+                creds=creds)
 
 
 def _runs_root() -> Path:
@@ -564,6 +570,31 @@ def _check_cloud_secret_files(cred: CloudCred, site_yml: Path) -> None:
             check_secret_file(path, where)
         except CredError as exc:
             raise SiteError(str(exc)) from None
+
+
+def _cred(block, site_yml: Path) -> SiteCreds | None:
+    """site.yml `cred:`: parse_cred's shape rules (a CredError becomes a SiteError, like
+    coverage:/retention:), then the one rule only the loader can apply — the secret file sits in
+    none of the roots `_forbidden_secret_roots` names, the repo and the runs root among them — and
+    then creds.check_secret_file, which only ever stats it. The site keeps the expanded path; the
+    bytes stay in that file until a stage wants them."""
+    if block is None:
+        return None
+    try:
+        parsed = parse_cred(block, str(site_yml))
+    except ValueError as exc:
+        raise SiteError(str(exc)) from exc
+    path = _expanded(parsed.secret_file)
+    resolved = path.resolve()                    # symlinks too: a link into the repo is in the repo
+    for root in _forbidden_secret_roots():
+        if _inside(resolved, root):
+            raise SiteError(f"{site_yml}: cred.secret_file must live outside {root}, which holds "
+                            f"source, captured network data or backups")
+    try:
+        check_secret_file(path, str(site_yml))
+    except CredError as exc:
+        raise SiteError(str(exc)) from None
+    return SiteCreds(user=parsed.user, domain=parsed.domain, secret_file=path)
 
 
 TIME_BUDGET_MIN, TIME_BUDGET_MAX = 15, 1440          # minutes: below 15 not even discover + ports on a /24; 1440 one day
