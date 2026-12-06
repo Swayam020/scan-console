@@ -552,6 +552,15 @@ def test_a_netbios_announcement_whose_data_offset_is_inside_the_header_is_presen
     assert out.facts[0].browser_flags is None
 
 
+def test_a_netbios_announcement_with_a_too_short_word_count_is_presence_only():
+    """MS-CIFS 2.2.4.33.1: a Transaction request has WordCount >= 14 before its DataOffset word can be trusted."""
+    body = bytearray(host_announcement(SRC)[14:])
+    body[2 * 34 + 32] = 13                     # WordCount 13: fewer words than the DataOffset field needs
+    out = decode([udp_frame(SRC, 138, 138, nb138(SRC, bytes(body)), dst_ip="192.0.2.255",
+                            dst_mac=BROADCAST)])
+    assert out.facts[0].browser_flags is None
+
+
 def test_a_netbios_announcement_with_a_wrong_browser_command_is_presence_only():
     """Mc4: the byte at DataOffset must be the browser command 0x01."""
     out = decode([udp_frame(SRC, 138, 138, host_announcement(SRC, command=0x0F),
