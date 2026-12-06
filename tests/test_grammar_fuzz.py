@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from helpers import make_scope
-from scanengine.grammar import GRAMMARS, Ctx, Refused
+from scanengine.grammar import GRAMMARS, WINREG_INV_SCRIPT, Ctx, Refused
 
 DANGEROUS = ["-iL", "-iR", "-T5", "-T4", "-Tinsane", "--min-rate", "--script", "vuln", "exploit",
              "-oN", "-oG", "-oA", "/etc/passwd", "../x", "-l", "-list", "-rl", "9999", "-c",
@@ -27,7 +27,7 @@ BANNED = {"-iL", "-iR", "-T4", "-T5", "-Tinsane", "--min-rate", "-oN", "-oG", "-
           "-list", "-code", "-H", "-M", "--shares", "-x", "--exec-method", "-A", "--privileged",
           "-e", "-iserver", "-headless", "-tags", "--localnet", "-path", "vuln", "exploit",
           "--file", "--mx", "--add-ca", "all", "off", "-per-host-rate-limit"}
-OUTPUT_FLAGS = {"-oX", "-jle", "-o", "--jsonfile"}
+OUTPUT_FLAGS = {"-oX", "-jle", "-o", "--jsonfile", "--out"}
 RATE_FLAGS = {"-rl", "-rate", "-c", "-t"}
 
 
@@ -100,6 +100,40 @@ def test_fuzz_zero_unsafe_allows(ctx):
         allowed += 1
         assert_safe(tool, final, targets, ctx)
     assert allowed > 0   # the fuzzer does reach the allow path
+
+
+WINREG_TOKENS = ["192.0.2.20", "192.0.2.21", "192.0.2.250", "198.51.100.7", "win01.example.com",
+                 "scan-svc", "CORP", "a b", "SCAN_WINREG_PASSWORD", "OTHER", "--password",
+                 "--user", "--domain", "--target", "--timeout", "--out", "--password-env",
+                 "60", "5", "301", "../x.json", "winreg/x.json", "-p", "x"]
+
+
+def test_fuzz_winreg_inv_mutations_stay_on_approved_hosts(ctx):
+    """Task 6: start from the one legal call and mutate one token. Every allowed call must still
+    name exactly one approved credentialed host (scope, deny and fragile all applied), one python
+    per flag, an out path in the run folder, and the reader's script before everything else."""
+    rng = random.Random(20261206)
+    cred_ctx = Ctx(ctx.scope, ctx.run_dir, ctx.templates_dir,
+                   cred_hosts=frozenset({"192.0.2.5", "192.0.2.6", "192.0.2.1"}))
+    legal = ["--target", "192.0.2.5", "--user", "scan-svc", "--password-env",
+             "SCAN_WINREG_PASSWORD", "--timeout", "60", "--out", "winreg/x.json"]
+    allowed = 0
+    for _ in range(3000):
+        args = list(legal)
+        args[rng.randrange(len(args))] = rng.choice(WINREG_TOKENS)
+        try:
+            final, targets = GRAMMARS["winreg-inv"].vet(args, cred_ctx)
+        except Refused:
+            continue
+        allowed += 1
+        assert final[0] == str(WINREG_INV_SCRIPT), final
+        assert len(targets) == 1 and targets[0] in cred_ctx.cred_hosts, (args, targets)
+        assert cred_ctx.scope.allows(targets[0]) and not cred_ctx.scope.is_fragile(targets[0])
+        out = Path(final[final.index("--out") + 1]).resolve()
+        assert out.is_relative_to(ctx.run_dir.resolve()), final
+        assert final.count("--user") == 1 and final.count("--target") == 1, final
+        assert_safe("winreg-inv", final, targets, ctx)
+    assert allowed > 0
 
 
 def test_fuzz_nxc_after_its_lead(ctx):

@@ -30,6 +30,9 @@ class Ctx:
     run_dir: Path
     templates_dir: Path
     names: NameMap = NameMap()      # what this run's name targets resolved to; empty = no names
+    # the hosts this run's engagement approved for a credentialed method (cred_hosts at run time:
+    # scope.allow minus deny, minus fragile): a credentialed tool's target must be one of these
+    cred_hosts: frozenset[str] = frozenset()
 
 
 Validator = Callable[[str, Ctx], str]
@@ -38,6 +41,34 @@ Validator = Callable[[str, Ctx], str]
 def target_ip(value: str, ctx: Ctx) -> str:
     if not ctx.scope.allows(value):
         raise Refused(f"target {value!r} is not an in-scope literal IPv4")
+    return value
+
+
+def cred_target(value: str, ctx: Ctx) -> str:
+    """A credentialed tool's target: in scope (deny wins) AND one of the hosts the engagement's
+    clause approved. Fragile is refused by name, since it is the one refusal an operator is most
+    likely to have meant to work around."""
+    target_ip(value, ctx)
+    if ctx.scope.is_fragile(value):
+        raise Refused(f"{value} is fragile: never logged into")
+    if value not in ctx.cred_hosts:
+        raise Refused(f"{value} is not an approved credentialed host")
+    return value
+
+
+CRED_USER = re.compile(r"[A-Za-z0-9._-]{1,64}")
+CRED_DOMAIN = re.compile(r"[A-Za-z0-9.-]{1,64}")
+
+
+def cred_user(value: str, ctx: Ctx) -> str:
+    if CRED_USER.fullmatch(value) is None:
+        raise Refused(f"user {value!r} must be 1 to 64 of A-Z a-z 0-9 . _ -")
+    return value
+
+
+def cred_domain(value: str, ctx: Ctx) -> str:
+    if CRED_DOMAIN.fullmatch(value) is None:
+        raise Refused(f"domain {value!r} must be 1 to 64 of A-Z a-z 0-9 . -")
     return value
 
 
@@ -649,6 +680,40 @@ def read_testssl_targets(value: str, ctx: Ctx) -> tuple[bytes, list[str]]:
     if len(set(targets)) != len(targets):
         raise Refused("targets file: a target appears twice")
     return data, targets
+
+
+# The reader is a script, not a binary: the guard execs it under the interpreter
+# tools.find_impacket_python found, and `forced_before` puts this path first so every caller does
+# not have to (and `lead` would make the stage's own calls refuse without it).
+WINREG_INV_SCRIPT = Path(__file__).parent / "readers" / "winreg_inv.py"
+
+
+@dataclass(frozen=True)
+class CredGrammar(Grammar):
+    """`winreg-inv`: the reader's call must carry everything its command line needs — --user,
+    --password-env (the ONE variable name; the value never rides argv), --timeout and --out — and
+    exactly one --target. A missing one would be a call the reader's own CLI refuses inside the
+    guard's log, after the guard already decided the call was fine."""
+
+    required: tuple[str, ...] = ("--user", "--password-env", "--timeout", "--out")
+
+    def vet(self, args: list[str], ctx: Ctx) -> tuple[list[str], list[str]]:
+        args = list(args)
+        for flag in self.required:
+            if args.count(flag) != 1:
+                raise Refused(f"{flag} is required, once")
+        if args.count("--target") != 1:
+            raise Refused("--target is required, once")
+        return super().vet(args, ctx)
+
+
+GRAMMARS["winreg-inv"] = CredGrammar(
+    forced_before=(str(WINREG_INV_SCRIPT),),
+    valued={"--target": cred_target, "--user": cred_user, "--domain": cred_domain,
+            "--password-env": one_of("SCAN_WINREG_PASSWORD"), "--timeout": int_between(10, 300),
+            "--out": out_path},
+    target_flags=frozenset({"--target"}),
+    required_any=frozenset({"--target"}))
 
 
 @dataclass(frozen=True)

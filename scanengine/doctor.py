@@ -171,6 +171,7 @@ FIX_INDENT = " " * (len(MARKS["miss"]) + 1)        # mark plus its space, so the
 #   tls       testssl.sh, or the stage skips (stages/tls.py:281-282)
 #   ssh       ssh-audit, or the stage skips (stages/ssh.py:32-33)
 #   wazuh     no tool at all: the SIEM answers over its own API, so nothing here blocks it
+#   winreg    no tool of its own either: the reader is a script the stage skips without (Task 6, F1)
 STAGE_REQUIRED: dict[str, frozenset[str]] = {
     "discover": frozenset({"nmap"}),
     "ports": frozenset({"naabu", "nmap"}),
@@ -180,6 +181,9 @@ STAGE_REQUIRED: dict[str, frozenset[str]] = {
     "tls": frozenset({"testssl"}),
     "ssh": frozenset({"ssh-audit"}),
     "wazuh": frozenset(),
+    # the reader is a script under NetExec's python, and a site with no cred: block cannot use it:
+    # a missing one is the stage's own skip with a reason (review F1), never a refused standard run
+    "winreg": frozenset(),
 }
 
 

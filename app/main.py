@@ -95,9 +95,12 @@ def site_board(c: Console, site: str) -> dict | None:
 
 def missing_tools() -> list[str]:
     """The tools some stage calls that this machine does not have, as the dashboard's one warning
-    line names them. Reached through the module, as everywhere the inventory is read."""
+    line names them. The credentialed tools are left out (Task 6): a site with no `cred:` block must
+    not warn about a reader it can never use. Reached through the module, as everywhere the
+    inventory is read."""
     return sorted(name for name, info in tools.inventory().items()
-                  if not info.path and name in tools.STAGE_TOOLS)
+                  if not info.path and name in tools.STAGE_TOOLS
+                  and name not in tools.CREDENTIALED_TOOLS)
 
 
 def mib(n: int) -> str:
