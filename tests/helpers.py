@@ -2,6 +2,7 @@
 (what a purge or a run listing reads). No real network."""
 import ipaddress
 import json
+import os
 import shutil
 import threading
 import time
@@ -26,6 +27,18 @@ def carries_env(pid: int, name: str, value: str) -> bool:
         except OSError:
             return False
     return False
+
+
+def env_carriers(name: str, value: str) -> list[int]:
+    """The live processes, this one aside, whose environment holds `name`=`value` (carries_env): the
+    one /proc marker scan the tests share (NEXT 631 nit 4). A pid it returns is only a candidate —
+    the scans cost tens of ms and a kill comes later, so read carries_env again right before a
+    signal (a pid the kernel has reused is a stranger's)."""
+    if not Path("/proc").is_dir():
+        return []
+    me = os.getpid()
+    return [pid for pid in (int(d.name) for d in Path("/proc").iterdir() if d.name.isdigit())
+            if pid != me and carries_env(pid, name, value)]
 
 
 # a real binary a Guard can run as a stand-in tool: /usr/bin/echo on Linux, /bin/echo on macOS

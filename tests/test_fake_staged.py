@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 import live_fixture
-from helpers import carries_env
+from helpers import carries_env, env_carriers
 
 REPO = Path(__file__).resolve().parents[1]
 FAKE = REPO / "tests" / "fake_engine.py"
@@ -35,12 +35,9 @@ def wait_until(predicate, timeout=WAIT) -> bool:
 
 
 def _carriers(runs: Path) -> list[int]:
-    """The live processes, this one aside, whose environment holds FAKE_RUNS=<runs> (helpers.carries_env)."""
-    if not Path("/proc").is_dir():
-        return []
-    me = os.getpid()
-    return [pid for pid in (int(d.name) for d in Path("/proc").iterdir() if d.name.isdigit())
-            if pid != me and carries_env(pid, "FAKE_RUNS", str(runs))]
+    """The live processes, this one aside, whose environment holds FAKE_RUNS=<runs>: the one shared
+    /proc marker scan (helpers.env_carriers, NEXT 631 nit 4)."""
+    return env_carriers("FAKE_RUNS", str(runs))
 
 
 class Run:
@@ -76,8 +73,9 @@ class Run:
         """NEXT 631: nothing of the run outlives the test. SIGINT first, as the engine's own stop is,
         and a bounded wait: its handler kills the `sleep 300` it started, which a SIGKILL never lets
         it do (the first two tests here leaked exactly that on every suite run). Then anything left
-        is SIGKILLed, and the marker check proves the run is gone; a survivor fails the test here,
-        never leaks quietly."""
+        carrying this run's marker is SIGKILLed (the scan's list is re-checked right before each
+        signal), and the marker check proves the run is gone; a survivor fails the test here, never
+        leaks quietly."""
         if self.proc.poll() is None:
             self.proc.send_signal(signal.SIGINT)
             try:
@@ -86,6 +84,8 @@ class Run:
                 self.proc.kill()
         self.proc.wait(timeout=WAIT)
         for pid in _carriers(self.runs):
+            if not carries_env(pid, "FAKE_RUNS", str(self.runs)):
+                continue                 # one scan saw it; a stranger's pid by the signal (nit 3)
             try:
                 if os.getpgid(pid) == pid:
                     os.killpg(pid, signal.SIGKILL)
@@ -129,7 +129,42 @@ def test_close_leaves_no_tool_of_the_run_alive(tmp_path):
     assert wait_until(lambda: run.running("discover"))
     assert wait_until(live_tool, WAIT), "the tool never started"
     run.close()
+    assert run.state()["state"] == "stopped", \
+        "Run.close did not let the engine write its own stop (a SIGKILL leaves it running)"
     assert _carriers(run.runs) == []
+
+
+def test_close_never_signals_a_pid_that_does_not_carry_its_marker(tmp_path, monkeypatch):
+    """NEXT 631 nit 3 (the review's probe C): close() takes its carrier list from one /proc scan and
+    signals later, so a pid that scan saw may be a stranger's by then (a reused number). Here
+    _carriers returns the real carriers plus a live stranger on its first call; close() reads
+    carries_env again right before each signal and leaves the stranger alone."""
+    run = Run(tmp_path, "discover,ports,versions")
+    assert wait_until(lambda: run.running("discover"))
+    assert wait_until(lambda: [p for p in _carriers(run.runs) if p != run.proc.pid], WAIT), \
+        "the tool never started"
+    stranger = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+    real, calls = _carriers, [0]
+
+    def carriers(runs):                               # the scan saw the marker on a stranger's pid
+        calls[0] += 1
+        return real(runs) + ([stranger.pid] if calls[0] == 1 else [])
+    monkeypatch.setattr(sys.modules[__name__], "_carriers", carriers)
+    try:
+        run.close()
+        assert not wait_until(lambda: stranger.poll() is not None, 2), \
+            "Run.close signalled a pid that does not carry its FAKE_RUNS marker"
+    finally:
+        try:
+            os.killpg(stranger.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            stranger.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            stranger.kill()
 
 
 def test_a_full_gated_run_ends_as_the_pipeline_does(tmp_path):
