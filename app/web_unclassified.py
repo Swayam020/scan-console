@@ -1,11 +1,10 @@
 """The unclassified-device page: the devices one run gave no role to, and what to write for each.
 
 The page reads the run through app/rundata.py and works its rows out on every request, so it cannot
-fall out of step with the hosts table beside it. Which devices appear is that table's own
-`role=unknown` answer — `scanengine/unclassified.py` and this page both ask
+fall out of step with /ui Devices. Which devices appear is the no-role answer — `scanengine/unclassified.py` and this page both ask
 `scanengine/roles.py`: `role`, one rule rather than two restatements of it — and every address,
 hardware address, vendor, name and open port on a row is the same field of the same
-`inventory.json` the device's own page prints. Nothing here writes, launches
+`inventory.json` /ui Devices prints. Nothing here writes, launches
 or caches: a suggestion is a candidate for a person to paste, never a role the console acts on, and
 no product file is ever opened for writing.
 
@@ -79,13 +78,13 @@ def _str_list(item: dict, key: str) -> list[str]:
 
 def _devices(rd: rundata.RunData) -> list[dict]:
     """The run's devices in the order the inventory holds them, minus anything that is not a device
-    with an address — the same list the hosts table builds its rows from."""
+    with an address — the same list /ui Devices builds its rows from."""
     return [d for d in rd.devices if isinstance(d, dict) and isinstance(d.get("id"), str)]
 
 
 def _names(device: dict) -> list[str]:
     """Every name this run has for the device, netbios first, then rdp, then the TLS names: the
-    order, and the fields, the device's own page shows them in."""
+    order, and the fields, the feed reads them in."""
     names = device.get("names")
     if not isinstance(names, dict):
         return []
@@ -95,7 +94,7 @@ def _names(device: dict) -> list[str]:
 
 
 def _macs(device: dict) -> list[str]:
-    """Hardware addresses, lower-cased, as the device's own page prints them: a device is not a
+    """Hardware addresses, lower-cased, as the feed reads them: a device is not a
     different device because a tool printed capitals."""
     return [m.lower() for m in _str_list(device, "macs")]
 
@@ -141,13 +140,14 @@ def _block(device: dict, roles: list[rules.RoleRule], auto: frozenset = frozense
 def unclassified_page(request: Request, site: str, run_id: str):
     """One block per device this run gave no role to, in inventory order, each with its own
     suggestions beside it; a run whose every device has a role says so and prints no table. The
-    devices listed are the ones a `role=unknown` filter keeps on the hosts page, chosen off the same
-    inventory by the same rule, so the two pages cannot give a reader two answers about one run."""
+    devices listed are the ones /ui Devices shows with no role, chosen off the same inventory by the
+    same rule (scanengine/roles.py), so the two cannot give a reader two answers about one run."""
     c = console(request)
     rd = _run(c, site, run_id)
-    from app.web_hosts import _versions_held, held_page
-    if _versions_held(c, site, run_id, rd):         # NEXT 255 r5 MUST: the notice in place of the blocks
-        return held_page(c, request, site, run_id, rd, "Unknowns")
+    from app.web_runs import HELD_NOTICE, versions_held      # the one shared check (review 2f6613f0 r4 SHOULD-2)
+    if versions_held(c, site, run_id, rd.state, rd.dir):     # NEXT 255 r5 MUST: the notice in place of the blocks
+        return c.render(request, "held.html", {"site": site, "run_id": run_id, "run": rd.state, "what": "Unknowns",
+                                               "notice": HELD_NOTICE})
     devices = _devices(rd)
     role_list = _roles(c, site)
     auto = _auto(c, site, rd.state)

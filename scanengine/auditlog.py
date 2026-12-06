@@ -7,8 +7,8 @@ has always done — make the parent, then one `json.dumps(record)` line in appen
 here changes no record and no byte.
 
 `rotate` moves an over-large log aside and leaves one handover line naming it, so a site's
-`retention: audit_max_bytes:` cap (scanengine/site.py:144-149) bounds the file the scope page reads
-without losing a line. The order is the design: rename, then hash, then append, never truncate. A
+`retention: audit_max_bytes:` cap (scanengine/site.py:144-149) bounds the audit log without losing a
+line. The order is the design: rename, then hash, then append, never truncate. A
 guard opens the log per line, so a guard writing while a purge rotates either gets its line into the
 renamed file before the hash (the hash counts it) or into the new file, above or below the handover
 line. Renaming first is what makes a torn line impossible, and a rotated file is never opened for

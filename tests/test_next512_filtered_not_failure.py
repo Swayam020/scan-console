@@ -12,8 +12,7 @@ answered (replies were being dropped), so a filtered port may be open. Only the 
   the analyst Changes page says "no longer answers (filtered)" only when there is one.
 
 Fix round r3: the LAN fold applies only to a row that has filtered ports and survives mixed
-str/int port values; the analyst Changes page and the History compare page carry the report's
-filtered caveat; the changes tile agrees for one port; filtered.json keeps only the fields its
+str/int port values; the analyst Changes page carries the report's filtered caveat; the changes tile agrees for one port; filtered.json keeps only the fields its
 readers use.
 
 Synthetic RFC 5737 addresses only."""
@@ -266,11 +265,14 @@ def test_report_filtered_sentence_agrees_for_one_port(tmp_path):
 
 
 def test_the_console_does_not_invent_a_filtered_count():
-    """R1 removed the not_rechecked count key entirely, so the run page shows no such count."""
+    """R1 removed the not_rechecked count key entirely, so no reader shows such a count (the run page
+    went with NEXT 458a); the CLI's stage line is the console's remaining reader here."""
     from app import views
+    from scanengine import cli
+    from scanengine.run import StageState
     assert not hasattr(views, "COUNT_WORDS") or "not_rechecked" not in views.COUNT_WORDS
-    assert "not_rechecked" not in views.counts_text({"gave_up": 0})
-    assert "not rechecked" not in views.counts_text({"gave_up": 0})
+    line = cli.stage_line("ports", StageState("done", counts={"gave_up": 0}))
+    assert "not_rechecked" not in line and "not rechecked" not in line
 
 
 # --- purge ----------------------------------------------------------------------------------------
@@ -389,8 +391,7 @@ def test_filtered_json_keeps_only_the_fields_its_readers_use(tmp_path):
     """r3 NIT 2: no scripts/cert/tunnel in filtered.json (reviewer P5: +0.23 ms/host for full rows).
 
     Readers: inventory._filtered_ports (port, service, product, version, proto, cpes),
-    samehost._ports (port, proto), diff._filtered_keys (port, proto), web_compare._for_diff
-    (port, proto, product)."""
+    samehost._ports (port, proto), diff._filtered_keys (port, proto)."""
     cert = ('<script id="ssl-cert" output="..."><table><elem key="sha1">AA:BB</elem></table>'
             '</script>')
     (tmp_path / "ports.xml").write_text(nmap_xml(xhost(
@@ -408,38 +409,6 @@ def test_filtered_json_keeps_only_the_fields_its_readers_use(tmp_path):
     from helpers import make_scope
     dev, = inventory.build(tmp_path, {}, make_scope(["192.0.2.0/24"]))
     assert [p["port"] for p in dev["filtered_ports"]] == [80]
-
-
-# --- the History compare page (MINOR 2: the report's hedge) -----------------------------------------
-
-def test_compare_page_carries_the_filtered_caveat(tmp_path):
-    import test_web_compare as twc
-    prev = [dict(twc.PREV_SRV, ports=[{"port": 22, "proto": "tcp", "service": "ssh",
-                                       "product": "OpenSSH 8.2"},
-                                      {"port": 80, "proto": "tcp", "service": "http",
-                                       "product": "Example"}])]
-    cur = [dict(prev[0], ports=[{"port": 22, "proto": "tcp", "service": "ssh",
-                                 "product": "OpenSSH 8.2"}],
-                filtered_ports=[{"port": 80, "proto": "tcp", "service": "http",
-                                 "product": "Example"}])]
-    runs_root, made = twc.build(tmp_path)
-    twc.plant(runs_root, twc.PREV_ID, devices=prev)
-    twc.plant(runs_root, twc.CUR_ID, devices=cur)
-    body = twc.diff_body(made)
-    row = twc.device_row(body, "change", "192.0.2.20")
-    assert twc.marked_ports(row, "data-filtered") == [80]
-    assert twc.marked_ports(row, "data-closed") == []
-    assert "No longer answers (filtered)" in row
-    assert CAVEAT in body
-
-
-def test_compare_page_without_filtered_has_no_caveat(tmp_path):
-    import test_web_compare as twc
-    runs_root, made = twc.build(tmp_path)
-    twc.pair(runs_root)
-    body = twc.diff_body(made)
-    assert CAVEAT not in body
-    assert "No longer answers (filtered)" not in body
 
 
 # --- changes.js in node: no false zero, no crash ---------------------------------------------------

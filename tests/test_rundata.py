@@ -1,9 +1,5 @@
-"""The M3 run-file loader (Task 1): one read of a run folder, in one place.
-
-Every M3 page shows a run that has already finished, so `app/rundata.py` is the only code that
-opens a run's `inventory.json`, `findings.json`, `diff.json` and `wazuh.json`: pages get plain
-dicts and lists, and the KPIs a page shows are the loader's, computed from those files at request
-time rather than remembered from the last one.
+"""The run-file loader (M3 Task 1): one read of a run folder, in one place. Since the old console pages went (NEXT 458a) its
+reader is the unknowns page (app/web_unclassified.py); the KPI, compare and device-finding helpers went with their pages.
 
 The data is planted the way the engine writes it (scanengine.analyse): an inventory as a list of
 device records, findings as `{"findings": [...], "rule_errors": [...]}`, `wazuh.json` as the
@@ -21,12 +17,9 @@ gets no exceptions. A site file's problem goes to `exception_problems`, never to
 names the artefacts THIS run wrote, and an exception annotates: `findings.json` is never rewritten
 and never re-sorted by any of this.
 
-M7 (Task 17) adds one more count to the KPIs, `unknown_role`: how many devices this run gave no role
-to, however the inventory words that. It is a KPI, so it is counted here and read by both pages that
-show it — the report's devices tile and the dashboard's line under the coverage bar — out of one read
-of these files.
-A name run's `run.json` also carries `targets` and `targets_refused` (scanengine.resolve): the
-loader hands both over as they stand, and reads them as `None` for every run that has no such key.
+A name run's `run.json` also carries `targets` and `targets_refused` (scanengine.resolve). No product
+code reads them through this loader: the console's Targets panel and the report read the run state
+directly (NEXT 467), so the loader does not hand them over (NO-STALE-3D, NEXT 467 r1).
 """
 import hashlib
 import json
@@ -37,20 +30,32 @@ from pathlib import Path
 import pytest
 import yaml
 
-from app.rundata import accepted, comparable_runs, device_findings, kpis, load_run
+from app.rundata import load_run
 from scanengine.coverage import RULE_IN
+from scanengine import exceptions as site_exceptions
 from scanengine.exceptions import EXCEPTIONS_FILE, NOT_PARSEABLE
 from scanengine.run import RunState, StageState
 
 SITE = "lab"
-OTHER = "other"                             # a second site, for comparable_runs
+
+
+def accepted(rd, finding, today):
+    """The engine's rule (scanengine/exceptions.py: accepted) over what load_run read: the console's rundata.accepted
+    wrapper went with the old pages (NEXT 458a), and the report calls the engine's rule the same way."""
+    return site_exceptions.accepted(rd.exceptions, finding, today)
+
+
+def accepted_count(rd, today=None):
+    """How many findings the site has accepted in full (a partial acceptance counts as none)."""
+    got = [accepted(rd, f, today or date.today()) for f in rd.findings]
+    return sum(1 for a in got if a is not None and not a["partial"])
 RANGE = "192.0.2.0/29"
 PROFILE = "standard"
 RUN_ID = "20261112_140000"
 STARTED = "2026-11-12T13:58:00+05:30"
 FINISHED = "2026-11-12T14:05:00+05:30"
 
-# Two devices, three addresses, one of them with an agent: the numbers kpis() must report.
+# Two devices, three addresses, one of them with an agent.
 DEVICE_1 = {"id": "192.0.2.5", "ips": ["192.0.2.5", "192.0.2.6"],
             "macs": ["aa:00:00:00:00:01"], "vendor": "Apple, Inc.", "role": "printer",
             "fragile": False, "wazuh": {"id": "3", "name": "PRINTER01", "os": "Linux"},
@@ -119,12 +124,10 @@ def runs_root(tmp_path: Path) -> Path:
 
 def plant(runs_root: Path, run_id: str, *, site: str = SITE, rng: str = RANGE,
           profile: str = PROFILE, state: str = "done", artefacts: dict | None = None,
-          run_json: str | None = None, targets: list | None = None,
-          targets_refused: list | None = None) -> Path:
+          run_json: str | None = None) -> Path:
     """One run folder as the engine leaves it: run.json, plus every artefact the test names.
     An artefact value is dumped to JSON unless it is already text, so a test can plant junk;
-    leaving one out is an old run that never wrote it. `run_json` replaces run.json's body, and
-    `targets`/`targets_refused` plant the two name-target keys a name run writes."""
+    leaving one out is an old run that never wrote it. `run_json` replaces run.json's body."""
     run_dir = runs_root / site / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
     RunState(id=run_id, range=rng, profile=profile, started=STARTED, scanner_ip="192.0.2.6",
@@ -132,7 +135,7 @@ def plant(runs_root: Path, run_id: str, *, site: str = SITE, rng: str = RANGE,
              stages={"analyse": StageState(state="done", counts={"devices": 2, "findings": 3,
                                                                   "rule_errors": 1})},
              state=state, finished=None if state == "running" else FINISHED,
-             site=site, targets=targets, targets_refused=targets_refused).save(run_dir)
+             site=site).save(run_dir)
     if run_json is not None:
         (run_dir / "run.json").write_text(run_json, encoding="utf-8")
     for name, value in (artefacts or {}).items():
@@ -254,111 +257,6 @@ def test_names_that_cannot_be_a_site_or_a_run_id_are_no_run(runs_root, site, run
     assert load_run(runs_root, site, run_id) is None
 
 
-def test_device_findings_returns_the_findings_that_name_the_device(runs_root):
-    plant(runs_root, RUN_ID, artefacts=FULL)
-    rd = load_run(runs_root, SITE, RUN_ID)
-    on_5 = device_findings(rd, "192.0.2.5")
-    assert [f["rule"] for f in on_5] == ["smb-unsigned", "web-panel"]     # run order kept
-    assert [f["rule"] for f in device_findings(rd, "192.0.2.7")] == ["no-agent", "web-panel"]
-    assert device_findings(rd, "192.0.2.9") == []          # a device this run did not see
-
-
-def test_kpis_are_the_run_files_counted(runs_root):
-    plant(runs_root, RUN_ID, artefacts=FULL)
-    got = kpis(load_run(runs_root, SITE, RUN_ID))
-    assert got["devices"] == 2                             # records, after merging
-    assert got["addresses"] == 3                           # addresses behind them
-    assert got["agents_checked"] is True
-    assert got["agented_devices"] == 1                     # the one device holding an agent
-    assert got["findings_by_severity"] == {"critical": 0, "high": 1, "medium": 1,
-                                          "low": 0, "info": 1}
-    assert got["alerts_from_scan"] == 7                    # wazuh.json's own total
-    assert got["unknown_role"] == 1                        # DEVICE_2's own word for itself
-
-
-def test_kpis_zero_fill_every_severity_a_run_never_reported(runs_root):
-    """All five keys always, so a page can loop over severities without asking first."""
-    plant(runs_root, RUN_ID, artefacts={**FULL, "findings.json": {
-        "findings": [dict(FINDINGS[2])], "rule_errors": []}})
-    got = kpis(load_run(runs_root, SITE, RUN_ID))
-    assert got["findings_by_severity"] == {"critical": 0, "high": 0, "medium": 0,
-                                          "low": 0, "info": 1}
-
-
-def test_kpis_of_a_run_that_found_nothing_are_all_zero(runs_root):
-    plant(runs_root, RUN_ID)                               # run.json only
-    got = kpis(load_run(runs_root, SITE, RUN_ID))
-    assert got["devices"] == 0 and got["addresses"] == 0 and got["agented_devices"] == 0
-    assert got["findings_by_severity"] == {"critical": 0, "high": 0, "medium": 0,
-                                          "low": 0, "info": 0}
-    assert got["alerts_from_scan"] is None                 # no wazuh.json: not zero, unknown
-    assert got["agents_checked"] is False                  # no devices: coverage not checked
-    assert got["unknown_role"] == 0                        # nothing to have left unlabelled
-
-
-def test_kpis_report_agent_coverage_as_not_checked_when_a_device_says_so(runs_root):
-    """A skipped or failed wazuh stage leaves every device saying it was not checked; the pages
-    must then read "not checked", not "no agent" on every row."""
-    unchecked = [dict(d, wazuh_checked=False) for d in DEVICES]
-    plant(runs_root, RUN_ID, artefacts={**FULL, "inventory.json": unchecked})
-    assert kpis(load_run(runs_root, SITE, RUN_ID))["agents_checked"] is False
-
-
-def test_kpis_report_agent_coverage_as_not_checked_for_a_run_that_never_had_the_key(runs_root):
-    """An inventory written before `wazuh_checked` existed proves nothing either: absence of the
-    key is "not available", not "checked"."""
-    legacy = [{k: v for k, v in d.items() if k != "wazuh_checked"} for d in DEVICES]
-    plant(runs_root, RUN_ID, artefacts={**FULL, "inventory.json": legacy})
-    assert kpis(load_run(runs_root, SITE, RUN_ID))["agents_checked"] is False
-
-
-def test_kpis_count_every_way_an_inventory_can_say_it_learnt_nothing(runs_root):
-    """M7 Task 17: `unknown_role` is ONE number for every way a device can carry no role — the word
-    `unknown`, a null, an empty string, no key at all — which is the same rule the hosts table
-    filters on (`app/web_hosts.py:147-150`), so the KPI and that page's `role=unknown` filter can
-    never be counting different devices. The one printer is not in it."""
-    no_key = {k: v for k, v in DEVICE_2.items() if k != "role"}
-    plant(runs_root, RUN_ID, artefacts={**FULL, "inventory.json": [
-        DEVICE_1, DEVICE_2,
-        {**DEVICE_2, "id": "192.0.2.9", "ips": ["192.0.2.9"], "role": None},
-        {**DEVICE_2, "id": "192.0.2.10", "ips": ["192.0.2.10"], "role": ""},
-        dict(no_key, id="192.0.2.11", ips=["192.0.2.11"])]})
-    assert kpis(load_run(runs_root, SITE, RUN_ID))["unknown_role"] == 4
-
-
-def test_kpis_count_no_unknown_roles_for_a_run_that_labelled_every_device(runs_root):
-    """A run that gave every host a role prints nought, not a missing key: the count the report's
-    caption and the dashboard's quiet line show is always there to fall."""
-    plant(runs_root, RUN_ID, artefacts={**FULL, "inventory.json": [
-        DEVICE_1, dict(DEVICE_2, role="linux")]})
-    assert kpis(load_run(runs_root, SITE, RUN_ID))["unknown_role"] == 0
-
-
-def test_comparable_runs_are_finished_runs_of_the_same_range_and_profile_newest_first(runs_root):
-    """What the Compare page offers: runs of this site's own range and profile that finished, so
-    a difference means something. Every candidate holds an inventory — a run worth comparing to
-    has one — and only range, profile and state set the answer."""
-    plant(runs_root, "20261109_100000", artefacts=INV)
-    plant(runs_root, "20261110_100000", artefacts=INV)
-    plant(runs_root, "20261111_100000", rng="198.51.100.0/29", artefacts=INV)  # another range
-    plant(runs_root, "20261111_110000", profile="quick", artefacts=INV)        # another profile
-    plant(runs_root, "20261111_120000", state="running", artefacts=INV)        # still going
-    plant(runs_root, "20261111_130000", state="stopped", artefacts=INV)        # never analysed
-    plant(runs_root, "20261111_140000", site=OTHER, artefacts=INV)             # another site
-    plant(runs_root, RUN_ID, artefacts=INV)                                    # the run itself
-    assert comparable_runs(runs_root, SITE, RUN_ID) == ["20261110_100000", "20261109_100000"]
-
-
-def test_comparable_runs_ignore_junk_and_a_run_json_we_cannot_read(runs_root):
-    good = plant(runs_root, "20261110_100000", artefacts=INV)
-    (good.parent / "audit.jsonl").write_text("{}\n", encoding="utf-8")   # a file, not a run
-    (good.parent / "notes").mkdir()                                # a folder that is not a run id
-    corrupt = plant(runs_root, "20261109_100000", run_json="{ truncated")
-    corrupt.joinpath("inventory.json").write_text("[]", encoding="utf-8")
-    plant(runs_root, RUN_ID)
-    assert comparable_runs(runs_root, SITE, RUN_ID) == ["20261110_100000"]
-
-
 def with_schema(run_dir: Path, version) -> Path:
     """Rewrite a planted run.json with this schema_version, as another engine would have saved it."""
     raw = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
@@ -373,7 +271,6 @@ def test_a_run_of_a_newer_major_or_a_malformed_schema_is_no_run(runs_root, versi
     wrote (or one whose version is not MAJOR.MINOR) is not loaded as if its keys meant today's."""
     with_schema(plant(runs_root, RUN_ID, artefacts=FULL), version)
     assert load_run(runs_root, SITE, RUN_ID) is None
-    assert comparable_runs(runs_root, SITE, RUN_ID) == []
 
 
 @pytest.mark.parametrize("version", ["1.0", "1.8", "0.9"])
@@ -381,30 +278,6 @@ def test_a_run_of_this_major_or_an_older_one_still_loads(runs_root, version):
     """A newer minor adds keys this console ignores; an older or equal major reads as before."""
     with_schema(plant(runs_root, RUN_ID, artefacts=FULL), version)
     assert load_run(runs_root, SITE, RUN_ID) is not None
-
-
-def test_comparable_runs_leave_out_a_run_of_a_newer_major(runs_root):
-    plant(runs_root, "20261110_100000", artefacts=INV)
-    with_schema(plant(runs_root, "20261109_100000", artefacts=INV), "2.0")
-    plant(runs_root, RUN_ID, artefacts=INV)
-    assert comparable_runs(runs_root, SITE, RUN_ID) == ["20261110_100000"]
-
-
-def test_comparable_runs_of_a_run_that_is_not_there_is_empty(runs_root):
-    plant(runs_root, RUN_ID, artefacts=FULL)
-    assert comparable_runs(runs_root, SITE, "20261112_160000") == []   # valid id, no folder
-    assert comparable_runs(runs_root, "..", RUN_ID) == []              # not a site name
-    assert comparable_runs(runs_root, SITE, "..") == []                # not a run id
-
-
-def test_comparable_runs_include_an_imported_run_on_the_same_range(runs_root):
-    """An imported harness run does not share the live profile name, but it is still a look
-    at the same range: the compare page offers it and warns, rather than failing silently."""
-    plant(runs_root, "20261110_100000", profile="imported", artefacts=INV)
-    plant(runs_root, "20261111_110000", profile="quick", artefacts=INV)   # still not comparable
-    plant(runs_root, "20261111_100000", rng="198.51.100.0/29", profile="imported", artefacts=INV)
-    plant(runs_root, RUN_ID, artefacts=INV)                               # standard, same range
-    assert comparable_runs(runs_root, SITE, RUN_ID) == ["20261110_100000"]
 
 
 # ------------------------------------------------------------------------------------------
@@ -417,7 +290,7 @@ def test_a_three_argument_call_still_loads_a_run_with_no_exceptions(runs_root):
     rd = load_run(runs_root, SITE, RUN_ID)
     assert rd is not None and rd.findings == FINDINGS and rd.unreadable == []
     assert rd.exceptions == [] and rd.exception_problems == []
-    assert kpis(rd)["accepted"] == 0
+    assert accepted_count(rd) == 0
 
 
 def test_a_site_that_has_written_no_exceptions_yet_loads_as_no_exceptions(runs_root, sites_root):
@@ -428,7 +301,7 @@ def test_a_site_that_has_written_no_exceptions_yet_loads_as_no_exceptions(runs_r
     rd = load_run(runs_root, SITE, RUN_ID, sites_root=sites_root)
     assert rd.exceptions == [] and rd.exception_problems == []
     assert rd.findings == FINDINGS
-    assert kpis(rd)["accepted"] == 0
+    assert accepted_count(rd) == 0
 
 
 def test_a_run_of_a_deleted_site_still_renders(runs_root, sites_root):
@@ -455,7 +328,7 @@ def test_every_device_excepted_accepts_the_finding_and_the_kpi_says_so(runs_root
     assert accepted(rd, rd.findings[0], TODAY) == {
         "decision": "accepted-risk", "until": UNTIL, "approver": "A. Reviewer", "partial": False}
     assert accepted(rd, rd.findings[1], TODAY) is None    # nothing excepted for that rule
-    assert kpis(rd)["accepted"] == 1
+    assert accepted_count(rd) == 1
     assert rd.findings == EX_FINDINGS               # annotated: never rewritten, never re-sorted
 
 
@@ -468,7 +341,7 @@ def test_a_two_device_finding_is_accepted_only_when_both_devices_are(runs_root, 
     rd = load_run(runs_root, SITE, RUN_ID, sites_root=sites_root)
     got = accepted(rd, rd.findings[1], TODAY)
     assert got is not None and got["partial"] is False
-    assert kpis(rd)["accepted"] == 1                # the other two findings hold nothing accepted
+    assert accepted_count(rd) == 1                # the other two findings hold nothing accepted
 
 
 def test_one_device_of_two_excepted_is_a_partial_acceptance(runs_root, sites_root):
@@ -480,7 +353,7 @@ def test_one_device_of_two_excepted_is_a_partial_acceptance(runs_root, sites_roo
     got = accepted(rd, rd.findings[1], TODAY)
     assert got is not None and got["partial"] is True
     assert accepted(rd, rd.findings[0], TODAY) is None      # that item speaks of another rule
-    assert kpis(rd)["accepted"] == 0
+    assert accepted_count(rd) == 0
 
 
 def test_an_expired_exception_loads_but_accepts_nothing(runs_root, sites_root):
@@ -491,7 +364,7 @@ def test_an_expired_exception_loads_but_accepts_nothing(runs_root, sites_root):
     rd = load_run(runs_root, SITE, RUN_ID, sites_root=sites_root)
     assert len(rd.exceptions) == 1 and rd.exception_problems == []
     assert accepted(rd, rd.findings[0], TODAY) is None
-    assert kpis(rd)["accepted"] == 0
+    assert accepted_count(rd) == 0
 
 
 def test_a_fleet_finding_with_no_devices_is_never_accepted(runs_root, sites_root):
@@ -506,7 +379,7 @@ def test_a_fleet_finding_with_no_devices_is_never_accepted(runs_root, sites_root
     assert len(rd.exception_problems) == 1 and "agents" in rd.exception_problems[0]
     assert rd.unreadable == []
     assert accepted(rd, rd.findings[2], TODAY) is None
-    assert kpis(rd)["accepted"] == 0
+    assert accepted_count(rd) == 0
 
 
 def test_a_finding_that_names_no_devices_is_accepted_by_nothing_however_the_file_reads(
@@ -520,7 +393,7 @@ def test_a_finding_that_names_no_devices_is_accepted_by_nothing_however_the_file
     rd = load_run(runs_root, SITE, RUN_ID, sites_root=sites_root)
     assert [i.rule for i in rd.exceptions] == [EX_RULE] and rd.exception_problems == []
     assert accepted(rd, rd.findings[0], TODAY) is None
-    assert kpis(rd)["accepted"] == 0
+    assert accepted_count(rd) == 0
 
 
 def test_a_file_that_is_not_YAML_is_a_site_problem_and_moves_no_count(runs_root, sites_root):
@@ -535,9 +408,7 @@ def test_a_file_that_is_not_YAML_is_a_site_problem_and_moves_no_count(runs_root,
     assert NOT_PARSEABLE in rd.exception_problems[0]
     assert rd.unreadable == []
     assert rd.findings == FINDINGS and rd.rule_errors == RULE_ERRORS
-    assert kpis(rd)["accepted"] == 0
-    assert kpis(rd)["findings_by_severity"] == {"critical": 0, "high": 1, "medium": 1,
-                                               "low": 0, "info": 1}
+    assert accepted_count(rd) == 0
 
 
 def test_reading_the_site_s_exceptions_touches_no_file_of_the_run(runs_root, sites_root):
@@ -555,44 +426,5 @@ def test_reading_the_site_s_exceptions_touches_no_file_of_the_run(runs_root, sit
     before = digest()
     assert "findings.json" in before                # the file the point is about was really there
     rd = load_run(runs_root, SITE, RUN_ID, sites_root=sites_root)
-    assert kpis(rd)["accepted"] == 2                # both device findings, the fleet one still in
+    assert accepted_count(rd) == 2                # both device findings, the fleet one still in
     assert digest() == before
-# --- the name targets a run records (Task 11) ----------------------------------------------------
-
-# run.json:targets and :targets_refused exactly as scanengine.resolve writes them: two names with
-# something to scan, one of them missing an address the site's scope.deny took, the other admitted
-# by a wildcard, and one name that got nothing at all.
-RESOLVED = "2026-11-16T09:00:00+05:30"          # the run's own resolution time, at run start
-TARGET_APP = {"name": "app.example.com", "addresses": ["192.0.2.3"], "resolved_at": RESOLVED,
-              "refused": [], "matched": "app.example.com"}
-TARGET_SHOP = {"name": "shop.example.com", "addresses": ["198.51.100.77"],
-               "resolved_at": RESOLVED,
-               "refused": [{"address": "192.0.2.250", "reason": "scope.deny"},
-                           {"address": "2001:db8::1", "reason": "IPv6 not scanned"}],
-               "matched": "*.example.com"}
-TARGETS = [TARGET_APP, TARGET_SHOP]
-REFUSED_NAMES = [{"name": "gone.example.com", "reason": "no IPv4 A record"}]
-
-
-def test_load_run_reads_the_targets_and_the_refusals(runs_root):
-    """The pages get run.json's own words about the run's name targets — what each name resolved to,
-    which addresses the run refused and why, the `scope.hosts` entry that admitted the name, and the
-    names that got no scan — read straight out of run.json, the way every other run key is read."""
-    plant(runs_root, RUN_ID, artefacts=FULL, targets=TARGETS, targets_refused=REFUSED_NAMES)
-    rd = load_run(runs_root, SITE, RUN_ID)
-    assert rd.targets == TARGETS                             # the list, in run.json's own order
-    assert rd.targets_refused == REFUSED_NAMES
-    assert rd.state["targets"] == TARGETS                    # run.json as it stands, keys and all
-    assert rd.targets[0]["addresses"] == ["192.0.2.3"]       # what the name is worth to this run
-    assert rd.targets[1]["refused"] == [
-        {"address": "192.0.2.250", "reason": "scope.deny"},  # taken before the run started
-        {"address": "2001:db8::1", "reason": "IPv6 not scanned"}]      # recorded, never probed
-    assert rd.targets[1]["matched"] == "*.example.com"       # why an unseen subdomain was accepted
-
-
-def test_a_run_file_without_targets_reads_as_none(runs_root):
-    """A range-only run, and every run written before names existed, has no `targets` key: that is
-    nothing to show, which is `None` and not an empty list of targets."""
-    plant(runs_root, RUN_ID, artefacts=FULL)
-    rd = load_run(runs_root, SITE, RUN_ID)
-    assert rd.targets is None and rd.targets_refused is None

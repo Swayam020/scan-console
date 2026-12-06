@@ -454,8 +454,8 @@ function stoppingScreen(word) {
 function stopFailedScreen(st) {
   return `<section class="panel sc-msg sc-bad" data-testid="stop-failed"><div class="panel-b"><h2>Stop not confirmed: the scan may still be running</h2><p>${esc(upFirst(st.stop_note) || 'The scan did not confirm it stopped: stop it by hand')}</p><p class="steel">No new scan starts until it is gone. ${byHand(st)}</p></div></section>`;
 }
-// item 6 (pen 00:2x): the new menu has no Runs entry. The by-hand step itself, in the run page's and the Stop's own words
-// (run.html, uistop.js), with a direct link to that run's page when the state names the run; else the words alone
+// item 6 (pen 00:2x): the new menu has no Runs entry. The by-hand step itself, in the Stop's own words
+// (uistop.js), with a direct link to that run's live page when the state names the run; else the words alone
 // item 6 b (review NIT): the path and the link only for a site name and a run id the server itself makes (scanengine/site.py
 // NAME_RE, scanengine/run.py RUN_ID_RE + RUN_ID_MAX; the Advanced form holds the same two): never ".", "..", a slash or a non-string
 // (strings, not regex literals: the page's escaping walker reads `/` as division)
@@ -464,7 +464,7 @@ function byHand(st) {
   const site = typeof st.site === 'string' && SITE_NAME.test(st.site) ? st.site : null;
   const id = typeof st.run_id === 'string' && st.run_id.length <= RUN_MAX && RUN_NAME.test(st.run_id) ? st.run_id : null;
   if (!site || !id) return 'Stop it by hand: <code>kill -INT</code> the pid in that run\'s <code>engine.pid</code>, in its folder under <code>runs/</code>.';
-  return `Stop it by hand: <code>kill -INT</code> the pid in <code>runs/${esc(site)}/${esc(id)}/engine.pid</code>. <a href="/runs/${esc(encodeURIComponent(site))}/${esc(encodeURIComponent(id))}">Its run page</a> says the same.`;
+  return `Stop it by hand: <code>kill -INT</code> the pid in <code>runs/${esc(site)}/${esc(id)}/engine.pid</code>.`;
 }
 // "nothing scanned yet": no site on this console has a run folder (ctx.sites, /api/sites); never guessed from one site
 // review SHOULD-2: PAGE_CTX.sites is read once, at load; a scan seen running or ran in this load is a run too, so the first-run

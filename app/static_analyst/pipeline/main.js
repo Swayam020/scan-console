@@ -705,8 +705,8 @@ export function mount(host, feed, ctx) {
   }
   function sec(title, body, n = '') { return `<section class="ap-card"><div class="ap-sec-h"><h3>${title}</h3>${n ? `<span>${n}</span>` : ''}</div>${body}</section>`; }
   // NEXT 466(a): one stage's counts as its panel shows them: every key the engine wrote but the ones scanengine/run.py
-  // COUNTS_NOT_SHOWN names (hiddenCounts: the feed's meta.counts_not_shown, never a copy here), as the run page and the
-  // report leave them out. All-hidden is said as that, never as "no counts": the engine did write some.
+  // COUNTS_NOT_SHOWN names (hiddenCounts: the feed's meta.counts_not_shown, never a copy here), as the report leaves them
+  // out. All-hidden is said as that, never as "no counts": the engine did write some.
   function countsList(c, state, byAnalyst) {
     c = c || {};
     const all = Object.keys(c), keys = all.filter((k) => !hiddenCounts.has(k));

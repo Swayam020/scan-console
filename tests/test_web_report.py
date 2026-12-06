@@ -39,16 +39,17 @@ def test_generate_on_the_running_scan_is_409(tmp_path, monkeypatch):
     assert not (run_dir / "report.html").exists()
 
 
-def test_generate_writes_both_files_and_returns_to_the_run_page(tmp_path, monkeypatch):
+def test_generate_writes_both_files_and_answers_204(tmp_path, monkeypatch):
+    """NEXT 458a (pen Q3): 204 and no redirect (the run page it went back to is gone); /ui Reports reads the
+    feed's `run.report` to show the two links."""
     app, _l, client = build(tmp_path, monkeypatch)
     run_dir = plant_run(tmp_path / "runs", DONE_ID, files=ANALYSED)
     fake_print(monkeypatch)
     resp = post(client, app)
-    assert resp.status_code == 303 and resp.headers["location"] == f"/runs/{SITE}/{DONE_ID}"
+    assert resp.status_code == 204 and "location" not in resp.headers
     assert (run_dir / "report.html").is_file() and (run_dir / "report.pdf").is_file()
-    page = client.get(f"/runs/{SITE}/{DONE_ID}").text
-    assert f'href="/runs/{SITE}/{DONE_ID}/report"' in page
-    assert f'href="/runs/{SITE}/{DONE_ID}/report.pdf"' in page
+    feed = client.get(f"/api/runs/{SITE}/{DONE_ID}/feed").json()
+    assert feed["run"]["report"] == {"html": True, "pdf": True}
 
 
 def test_the_report_and_pdf_are_404_until_generated_then_served(tmp_path, monkeypatch):
@@ -68,21 +69,20 @@ def test_the_report_and_pdf_are_404_until_generated_then_served(tmp_path, monkey
     assert pdf.content.startswith(b"%PDF")
 
 
-def test_a_run_never_analysed_is_a_409_notice_on_the_run_page(tmp_path, monkeypatch):
+def test_a_run_never_analysed_is_a_409_with_the_reason_as_its_detail(tmp_path, monkeypatch):
     app, _l, client = build(tmp_path, monkeypatch)
     plant_run(tmp_path / "runs", DONE_ID)
     fake_print(monkeypatch)
     resp = post(client, app)
-    assert resp.status_code == 409
-    assert "run analysis first" in resp.text and 'id="report-error"' in resp.text
+    assert resp.status_code == 409 and "run analysis first" in resp.json()["detail"]
 
 
-def test_no_chrome_is_a_503_notice_and_the_page_is_still_written(tmp_path, monkeypatch):
+def test_no_chrome_is_a_503_detail_and_the_page_is_still_written(tmp_path, monkeypatch):
     app, _l, client = build(tmp_path, monkeypatch)
     run_dir = plant_run(tmp_path / "runs", DONE_ID, files=ANALYSED)
     fake_print(monkeypatch, fail=report.NO_CHROME)
     resp = post(client, app)
-    assert resp.status_code == 503 and "no Chrome found" in resp.text
+    assert resp.status_code == 503 and "no Chrome found" in resp.json()["detail"]
     assert (run_dir / "report.html").is_file() and not (run_dir / "report.pdf").exists()
 
 
@@ -117,7 +117,7 @@ def test_a_second_print_while_one_runs_is_a_409_and_does_not_touch_the_run_folde
     monkeypatch.setattr(report, "generate", counting_generate)
     monkeypatch.setattr(report, "render_pdf", fake)
     first = post(client, app)
-    assert first.status_code == 303 and (run_dir / "report.pdf").is_file()
+    assert first.status_code == 204 and (run_dir / "report.pdf").is_file()
     second = inner["resp"]
     assert second.status_code == 409 and second.headers["content-type"].startswith("application/json")
     assert second.json()["detail"].startswith("a report is being made")      # the page's net.js matches this prefix
@@ -130,11 +130,11 @@ def test_the_print_lock_is_released_whichever_way_the_print_went(tmp_path, monke
     fake_print(monkeypatch, fail=report.NO_CHROME)
     assert post(client, app).status_code == 503
     fake_print(monkeypatch)
-    assert post(client, app).status_code == 303          # not stuck on "a report is being made"
-    assert post(client, app).status_code == 303
+    assert post(client, app).status_code == 204          # not stuck on "a report is being made"
+    assert post(client, app).status_code == 204
 
 
-def test_a_purge_holding_the_site_is_409_and_the_next_print_after_it_releases_is_303(tmp_path, monkeypatch):
+def test_a_purge_holding_the_site_is_409_and_the_next_print_after_it_releases_is_204(tmp_path, monkeypatch):
     """NEXT 101 M2: the refused print gives its per-run key back (it never ran), so it is not stuck on 'being made'."""
     from scanengine.sitelock import acquire
     app, _l, client = build(tmp_path, monkeypatch)
@@ -146,7 +146,7 @@ def test_a_purge_holding_the_site_is_409_and_the_next_print_after_it_releases_is
     finally:
         holder.release()
     assert busy.status_code == 409 and "purge" in busy.text and "being made" not in busy.text
-    assert post(client, app).status_code == 303
+    assert post(client, app).status_code == 204
 
 
 def test_an_oserror_from_the_site_lock_does_not_strand_the_print_key(tmp_path, monkeypatch):
@@ -167,7 +167,7 @@ def test_an_oserror_from_the_site_lock_does_not_strand_the_print_key(tmp_path, m
         pass                                              # the test client re-raises the server error
     monkeypatch.setattr(web_runs, "acquire", real)
     resp = post(client, app)
-    assert resp.status_code == 303, resp.text
+    assert resp.status_code == 204, resp.text
 
 
 def test_a_raising_lock_release_does_not_strand_the_print_key(tmp_path, monkeypatch):
@@ -190,7 +190,7 @@ def test_a_raising_lock_release_does_not_strand_the_print_key(tmp_path, monkeypa
     except OSError:
         pass
     monkeypatch.setattr(web_runs, "acquire", real)
-    assert post(client, app).status_code == 303
+    assert post(client, app).status_code == 204
 
 
 def test_a_purge_and_another_print_both_holding_gives_the_purges_409(tmp_path, monkeypatch):

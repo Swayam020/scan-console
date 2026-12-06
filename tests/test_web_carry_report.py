@@ -84,14 +84,6 @@ def test_analyst_gap_says_what_was_carried(tmp_path, site):  # noqa: F811
     assert "5 finding(s) were carried forward" in text
 
 
-def test_host_page_detail_marks_carried(tmp_path):
-    from app.web_hosts import _detail
-    dev = dict(DEVICES[0], web=["apache-verify"], web_carried={"apache-verify": TAG,
-                                                              "bad": "x", 5: TAG})
-    assert _detail(dev)["web_carried"] == {"apache-verify": TAG}
-    assert _detail(dict(DEVICES[0]))["web_carried"] == {}
-
-
 def test_item8_analyst_gap_counts_web_and_non_web_carried_findings_apart(tmp_path, site):  # noqa: F811
     """A port-22 line carried by the Pass B host rule is not a 'web finding'."""
     run_dir = _carried_run(tmp_path, split={"carried_web_findings": 3, "carried_other_findings": 2})

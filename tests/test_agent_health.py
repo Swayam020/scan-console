@@ -262,28 +262,7 @@ def test_the_analyst_sees_each_device_s_agent_status_and_the_fleet(tmp_path, lab
                                                        "not_active": 2, "seen_online": 1}
 
 
-# --- console --------------------------------------------------------------------------------------
-
-def test_console_kpis_count_active_agents_and_the_silent_ones_apart():
-    from app.rundata import RunData, kpis
-    devices = [dev("windows", SILENT), dev("windows", dict(SILENT, status="active")),
-               dev("windows", None)]
-    rd = RunData(site="lab", run_id="20261112_140000", dir=Path("."), state={}, devices=devices)
-    k = kpis(rd)
-    assert k["agented_devices"] == 1 and k["agent_not_reporting"] == 1
-
-
-def test_device_page_shows_the_agent_status_and_last_keepalive(tmp_path):
-    from test_web_hosts import DEVICE_B, RUN_ID, SITE, build as build_hosts, plant as plant_hosts
-    runs_root, client = build_hosts(tmp_path)
-    silent = dict(DEVICE_B, wazuh=dict(SILENT, os="Linux", other_agents=[]))
-    plant_hosts(runs_root, RUN_ID, devices=[silent])
-    body = client.get(f"/runs/{SITE}/{RUN_ID}/hosts/192.0.2.20").text
-    assert "installed, not reporting" in body and "disconnected" in body
-    assert "2026-11-1" in body                           # the keepalive as a date, not an epoch
-    assert "SIEM agent" in body
-    table = client.get(f"/runs/{SITE}/{RUN_ID}/hosts", params={"agent": "not-reporting"}).text
-    assert "192.0.2.20" in table
+# --- the agent counts in the diff ----------------------------------------------------------------
 
 
 def test_diff_and_cli_summary_count_active_agents_only():
@@ -431,15 +410,3 @@ def test_the_report_page_says_the_address_was_last_used_by_that_agent(tmp_path, 
     section6 = html[html.index('id="changes"'):html.index('id="method"')]
     assert "address last used by agent old-cam" in section6
     assert 'id="previous-agents"' in section6
-
-
-def test_the_device_page_shows_the_agent_that_last_used_the_address(tmp_path):
-    from test_web_hosts import DEVICE_B, RUN_ID, SITE, build as build_hosts, plant as plant_hosts
-    runs_root, client = build_hosts(tmp_path)
-    camera = dict(DEVICE_B, wazuh=None, previous_agents=[
-        {"id": "7", "name": "old-cam", "status": "disconnected", "last_keepalive": KEEP_OLD}])
-    plant_hosts(runs_root, RUN_ID, devices=[camera])
-    body = client.get(f"/runs/{SITE}/{RUN_ID}/hosts/192.0.2.20").text
-    assert "address last used by agent old-cam (last seen 2026-11-1" in body
-    table = client.get(f"/runs/{SITE}/{RUN_ID}/hosts", params={"agent": "no"}).text
-    assert "192.0.2.20" in table                     # the device reads as having no agent

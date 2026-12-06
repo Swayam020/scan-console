@@ -296,8 +296,8 @@ def over_twice(estimate_s, actual_s) -> bool:
 
 
 def duration_text(seconds) -> str:
-    """Whole seconds as the run page says them: "40 s", "2 min", "1 h 5 min" (rounded to the minute
-    from a minute up). app.js `durationText` and app/views.py `counts_text` says the same words."""
+    """Whole seconds in words, as the CLI and the engine print them: "40 s", "2 min", "1 h 5 min" (rounded to the minute
+    from a minute up)."""
     seconds = int(seconds)
     if seconds < 60:
         return f"{seconds} s"

@@ -18,7 +18,7 @@
 {% macro counts_cell(counts, stage=none) -%}
 {# estimate_s / actual_s are in the Stage times table; counts_not_shown = scanengine.run.COUNTS_NOT_SHOWN
    NEXT 335: a raw count whose grouped one is there too (run.GROUPED_COUNTS: the web stage's result lines, `findings`, give way to
-   `checks`) is left out, as run.client_counts does for the run page; the annex keeps both.
+   `checks`) is left out, as run.client_counts does for the AI report's stage facts; the annex keeps both.
    NEXT 507 (D4): the client reads "<n> <client words>" (report.count_cell), never the run.json key; a count with no true
    client label is left out here rather than given invented words, and the line under the table points to Appendix J's
    full key=value record. Values are still fail-closed through count_word: a hash or a tool's own text is only
@@ -426,6 +426,12 @@ annotated is unknown:</p>
 <p class="quiet">Scope, exactly as the site folder holds it: allow {{ method.site_scope.allow | join(", ") }}; deny {{ method.site_scope.deny | join(", ") or "nothing" }}; fragile{% if method.site_scope.fragile %} {{ method.site_scope.fragile | join(", ") }}{% else %}: none listed by the site{% if af and af.n_auto %} (the {{ af.n_auto }} host(s) the scanner judged fragile itself are counted above{% if kpis.partly %}; a device with only some fragile addresses is named there{% endif %}){% elif af and kpis.partly %} (a device with only some fragile addresses is named above){% endif %}{% endif %}. Deny beats allow: for an address target, anything outside allow was never sent a packet. A target name is the exception: the approved name is the bound for that run, so any IPv4 address it resolves to is in scope for that name and is probed even outside allow, unless the resolver refuses it (scope.deny, a private address outside allow, this scanner's own address, the broadcast or network address of a link this scanner is on, or a loopback, link-local, multicast, 0.0.0.0/8 or 240.0.0.0/4 address, which no name may make a target): a refused address is never probed through that name, the run only looked the name up in DNS, and an IPv6 address a name resolves to is never probed.</p>
 {% else %}
 <p class="quiet">The run's site folder is not available to this report, so it cannot list its allow, deny and fragile scope rules here; the targets scanned are in the run record.</p>
+{% endif %}
+{% if method.targets_refused_line %}
+{# NEXT 467 (REFUSED-NAMES-PORT-3D): the names this run was pointed at that got no scan at all, each with why — a hole in
+   what the run looked at, said where this page says a skipped stage; the console's Targets panel says it too. One prepared
+   sentence (report._refused_targets_line), so this page reads no run-file field; autoescape, never markup. #}
+<p class="quiet" id="targets-refused">{{ method.targets_refused_line }}</p>
 {% endif %}
 <p>This scan is deterministic: the same scope, the same profile and the same tool versions run the
 same stages with the same forced flags, with no judgement calls{% if web_carry %}. One thing is
