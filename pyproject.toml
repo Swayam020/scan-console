@@ -25,6 +25,7 @@ dev = [
     "ruff==0.17.6",
     "mypy==2.4.1",
     "pytest-cov>=6",
+    "botocore==1.44.19",
 ]
 
 [build-system]
