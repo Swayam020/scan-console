@@ -18,6 +18,7 @@ import hashlib
 import inspect
 import io
 import json
+import logging
 import os
 import socket
 import subprocess
@@ -25,6 +26,7 @@ import sys
 import traceback
 import urllib.parse
 from datetime import date, datetime, timezone
+from pathlib import Path
 
 import botocore.httpsession
 import botocore.loaders
@@ -34,7 +36,7 @@ import yaml
 from botocore.stub import Stubber
 
 from scanengine import cloudgate, cloudgate_helper as helper
-from scanengine.engagement import checksum as doc_checksum
+from scanengine.engagement import EngagementError, checksum as doc_checksum
 from scanengine.engagement import load_engagement
 from scanengine.site import SiteError, load_site, scope_sha256
 
@@ -55,6 +57,7 @@ SOURCE_SECRET = "fake-464b-source-secret-value"           # pragma: allowlist se
 SESSION_KEY = "ASIASESSIONKEYID0001"                      # pragma: allowlist secret
 SESSION_SECRET = "fake-464b-session-secret-value"         # pragma: allowlist secret
 SESSION_TOKEN = "fake-464b-session-token-value"           # pragma: allowlist secret
+SOURCE_TOKEN = "fake-464c-source-session-token"           # pragma: allowlist secret
 EXTERNAL_ID = "external-id-464b-value"                    # pragma: allowlist secret
 SECRETS = (SOURCE_KEY, SOURCE_SECRET, SESSION_KEY, SESSION_SECRET, SESSION_TOKEN, EXTERNAL_ID)
 
@@ -856,7 +859,10 @@ def test_more_than_ten_groups_is_a_policy_error_before_any_group_call():
 
 def test_user_session_token_iam_denial_names_the_way_out():
     """§4 l.76-78 (r2 d): a GetSessionToken session cannot call the IAM list APIs; that denial refuses with a
-    named code that tells the operator to use role_arn or the user's long-lived key."""
+    named code that tells the operator to use role_arn or the user's long-lived key.
+
+    464c r2 nit 4: the step that actually sends the token is pinned too: every client the helper makes
+    carries the source's aws_session_token (mutant c2-helper-client-no-token)."""
     log = []
     session, stubs = user_clients(log)
     source = {"access_key_id": SOURCE_KEY, "secret_access_key": SOURCE_SECRET,
@@ -866,6 +872,9 @@ def test_user_session_token_iam_denial_names_the_way_out():
                                   http_status_code=403, expected_params={"UserName": USER_NAME})
     activate(*stubs.values())
     assert_refused("iam_session_denied", helper.run, wire(role_arn=None, source=source), session=session)
+    assert session.calls and all(kwargs.get("aws_session_token") == SESSION_TOKEN
+                                 for _, _, kwargs in session.calls), \
+        "every client the helper creates must carry the source session token"
     assert "role_arn" in cloudgate.HELPER_REFUSAL_DETAILS["iam_session_denied"]
     no_pending(*stubs.values())
 
@@ -1215,8 +1224,14 @@ def test_gate_user_path_returns_the_file_credentials(tmp_path, monkeypatch):
 def test_gate_carries_the_source_session_token_through_every_step(tmp_path, monkeypatch, caplog):
     """464b r3 nit 2: a GetSessionToken source's aws_session_token is carried into the request the runner
     gets, the wire JSON and the user path's result (a rebuilt request that dropped it makes real STS refuse:
-    mutant r3-source-token-dropped). It is never in a repr or a log."""
-    session_token = SESSION_TOKEN
+    mutant r3-source-token-dropped). It is never in a repr or a log.
+
+    464c r2 nit 2: the role leg's source token is a DISTINCT constant, so the assumed session's own
+    token cannot stand in for the source's (mutant c2-role-result-source-token). 464c r2 nit 3: the
+    log check runs at DEBUG, so an INFO-level wire log cannot slip under the default WARNING level
+    (mutant c2-log-info-wire)."""
+    caplog.set_level(logging.DEBUG)
+    session_token = SOURCE_TOKEN
 
     def with_token(root, **kwargs):
         site, eng = approved(root, monkeypatch, **kwargs)
@@ -1238,9 +1253,9 @@ def test_gate_carries_the_source_session_token_through_every_step(tmp_path, monk
     role_request = role_calls[0][0]
     assert role_request.source.session_token == session_token
     assert json.loads(role_request.wire_json())["source"]["session_token"] == session_token
-    assert role_result.credentials.session_token == SESSION_TOKEN   # the assumed session's own token
+    assert role_result.credentials.session_token == SESSION_TOKEN != SOURCE_TOKEN   # the assumed session's own
     assert_no_leak([repr(role_request), str(role_request), repr(role_result), caplog.text],
-                   session_token)
+                   session_token, SOURCE_SECRET)
 
 
 def test_gate_refuses_before_the_helper(tmp_path, monkeypatch):
@@ -1427,12 +1442,56 @@ def test_a_runners_own_refusal_passes_through_without_its_chain(tmp_path, monkey
     assert exc.__cause__ is None
     assert_no_leak(leak_texts(exc), SOURCE_SECRET, SESSION_SECRET, SESSION_TOKEN)
 
-    def bare(request, seconds):      # the other detail shape: None
+    def bare(request, seconds):      # no detail: the table supplies the fixed one
         raise cloudgate.CloudRefusal("helper_timeout")
 
     bare_exc = assert_refused("helper_timeout", cloudgate.run_account_gate, site, eng, NOW, bare)
-    assert cloudgate.refusal_text(bare_exc) == "helper_timeout"
+    assert cloudgate.refusal_text(bare_exc) == "helper_timeout: the helper did not answer in time"
     assert bare_exc.__context__ is None and bare_exc.__cause__ is None
+
+
+def test_a_runner_refusal_keeps_only_the_fixed_text(tmp_path, monkeypatch):
+    """464c r2 minor 1: the seam passes through only a code RUNNER_REFUSAL_DETAILS names, and then
+    only that table's fixed detail. A runner's own detail (it may hold the helper's line, session
+    secret on it), an unknown or non-string code, and a subclass that never set .code are all
+    helper_failed with its fixed detail; no runner text and no runner chain survives."""
+    site, eng = approved(tmp_path / "site", monkeypatch, role_arn=ROLE_ARN)
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+
+    def chatty(request, seconds):
+        try:
+            raise TimeoutError(ok_line())
+        except TimeoutError:
+            raise cloudgate.CloudRefusal("helper_timeout", "no answer; partial output: " + ok_line())
+
+    exc = assert_refused("helper_timeout", cloudgate.run_account_gate, site, eng, NOW, chatty)
+    assert cloudgate.refusal_text(exc) == "helper_timeout: the helper did not answer in time"
+    assert_no_leak(leak_texts(exc) + [cloudgate.refusal_text(exc)], SESSION_SECRET)
+    assert exc.__context__ is None and exc.__cause__ is None
+
+    for unknown in ("ok", "pass", "", None, 123):        # no code RUNNER_REFUSAL_DETAILS names
+        def refusal(request, seconds, unknown=unknown):
+            raise cloudgate.CloudRefusal(unknown, SESSION_SECRET)
+
+        caught = assert_refused("helper_failed", cloudgate.run_account_gate, site, eng, NOW, refusal)
+        assert cloudgate.refusal_text(caught) == f"helper_failed: {cloudgate.HELPER_FAILED_DETAIL}"
+        assert_no_leak(leak_texts(caught) + [cloudgate.refusal_text(caught)], SESSION_SECRET)
+        assert caught.__context__ is None and caught.__cause__ is None
+
+    class NoCode(cloudgate.CloudRefusal):
+        def __init__(self, message):          # a subclass that never sets .code
+            Exception.__init__(self, message)
+
+    def broken(request, seconds):
+        try:
+            raise TimeoutError(ok_line())
+        except TimeoutError:
+            raise NoCode(SESSION_SECRET)
+
+    caught = assert_refused("helper_failed", cloudgate.run_account_gate, site, eng, NOW, broken)
+    assert cloudgate.refusal_text(caught) == f"helper_failed: {cloudgate.HELPER_FAILED_DETAIL}"
+    assert_no_leak(leak_texts(caught) + [cloudgate.refusal_text(caught)], SESSION_SECRET)
+    assert caught.__context__ is None and caught.__cause__ is None
 
 
 def user_line(**overrides):
@@ -1610,3 +1669,142 @@ def test_a_site_cloud_refusal_reaches_the_loader_as_its_message_only(tmp_path, m
              f"scan: {caught.value}", "".join(traceback.format_exception(caught.value))]
     assert_no_leak(texts, SOURCE_SECRET)
     assert cloudgate.refusal_text(refusal) == refusal.args[0]
+    # 464c r2 nit 6: the `from None` is pinned, not assumed: dropping it (or `from exc`) would make
+    # the CloudRefusal an unsuppressed context / a cause a reporter walks (mutants c4-site-*).
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__ is True
+
+
+def test_the_check_time_deny_reader_suppresses_its_refusal(tmp_path, monkeypatch):
+    """464c r2 nit 6: site.py's check-time reader (`_cloud_deny_for_hash`, used by scope_sha256)
+    turns the deny parser's CloudRefusal into SiteError with `from None` too; the pasted value sits
+    in the parser's frame, so the refusal must not become an unsuppressed context."""
+    site_dir, _ = make_site(tmp_path / "site", monkeypatch)
+    (site_dir / "site.yml").write_text(
+        (site_dir / "site.yml").read_text(encoding="utf-8")
+        + f'cloud_deny:\n  aws: ["{SOURCE_SECRET}"]\n', encoding="utf-8")
+    with pytest.raises(SiteError) as caught:
+        scope_sha256(site_dir)
+    refusal = caught.value.__context__
+    assert isinstance(refusal, cloudgate.CloudRefusal), "the reader converts, it does not swallow"
+    armed_traceback(refusal, SOURCE_SECRET)      # the parser's frame holds the pasted value
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__ is True
+    assert_no_leak([str(caught.value), repr(caught.value),
+                    "".join(traceback.format_exception(caught.value))], SOURCE_SECRET)
+
+
+def test_the_engagement_loader_suppresses_its_refusal(tmp_path, monkeypatch):
+    """464c r2 nit 6: engagement.py turns a CloudRefusal into EngagementError with `from None`; the
+    refusal is a suppressed context, never a cause (mutant c4-eng-no-from-none). The refusal names
+    the field, never a value."""
+    site, _ = approved(tmp_path / "site", monkeypatch)
+    document = {"id": EID, "site": "lab",
+                "approver": {"name": "Ada Ray", "role": "CISO", "email": "ada@example.com"},
+                "approved_on": date(2026, 12, 1),
+                "window": {"start": "2026-12-01T09:00:00+05:30",
+                           "end": "2026-12-31T19:00:00+05:30"},
+                "ranges": ["192.0.2.0/25"], "profiles": ["quick"],
+                "scope_sha256": scope_sha256(site.dir),
+                "cloud": {"aws": {"accounts": ["not-an-account"], "regions": ["ap-south-1"]}},
+                "checksum": "0" * 64}          # the cloud block is refused before the checksum compares
+    (site.dir / "engagements" / f"{EID}.yml").write_text(
+        yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    with pytest.raises(EngagementError) as caught:
+        load_engagement(site, EID)
+    refusal = caught.value.__context__
+    assert isinstance(refusal, cloudgate.CloudRefusal), "the loader converts, it does not swallow"
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__ is True
+    assert "not-an-account" not in str(caught.value) and "not-an-account" not in repr(caught.value)
+
+
+# --- the one renderer, at the source (464c r2 nit 7) ----------------------------------------------------------------
+
+_PRODUCT_DIRS = ("scanengine", "app")
+_LOCAL_CAPTURING_RENDERERS = {"capture_locals", "show_locals", "stackprinter", "better_exceptions"}
+_BANNED_MODULES = {"rich.traceback", "stackprinter", "better_exceptions"}
+
+
+def _dotted(node):
+    """`rich.traceback.install` from its Attribute chain (a Name is handed back as itself)."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
+def _import_problem(node):
+    """The line of an import of a locals-capturing renderer, or None."""
+    if isinstance(node, ast.ImportFrom):
+        if node.module in _BANNED_MODULES or (node.module == "rich" and any(
+                alias.name == "traceback" for alias in node.names)):
+            return node.lineno
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            if alias.name in _BANNED_MODULES or alias.name.startswith("rich.traceback."):
+                return node.lineno
+    return None
+
+
+def _handler_is_cloud_refusal(handler):
+    return any(isinstance(part, (ast.Name, ast.Attribute))
+               and (getattr(part, "id", None) or getattr(part, "attr", None)) == "CloudRefusal"
+               for part in ast.walk(handler.type))
+
+
+def _renderer_problems(rel, tree):
+    """Banned renderers anywhere in the module; a CloudRefusal handler that uses its refusal off
+    `refusal_text` (the fixed `code` is the one allowed read)."""
+    problems = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.keyword) and node.arg in _LOCAL_CAPTURING_RENDERERS:
+            problems.append(f"{rel}:{node.value.lineno}: a renderer keyword {node.arg}")
+        elif isinstance(node, ast.Name) and node.id in _LOCAL_CAPTURING_RENDERERS:
+            problems.append(f"{rel}:{node.lineno}: uses {node.id}")
+        elif isinstance(node, ast.Attribute) and (
+                _dotted(node) == "rich.traceback" or _dotted(node).startswith("rich.traceback.")):
+            problems.append(f"{rel}:{node.lineno}: uses {_dotted(node)}")
+        else:
+            line = _import_problem(node)
+            if line:
+                problems.append(f"{rel}:{line}: imports a locals-capturing renderer")
+    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    for handler in ast.walk(tree):
+        if not isinstance(handler, ast.ExceptHandler) or handler.type is None \
+                or handler.name is None or not _handler_is_cloud_refusal(handler):
+            continue
+        for node in ast.walk(handler):
+            if not (isinstance(node, ast.Name) and node.id == handler.name
+                    and isinstance(node.ctx, ast.Load)):
+                continue
+            parent = parents.get(node)
+            through_renderer = (isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name)
+                                and parent.func.id == "refusal_text" and node in parent.args)
+            code_only = (isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name)
+                         and parent.func.id == "getattr" and len(parent.args) > 1
+                         and parent.args[0] is node and isinstance(parent.args[1], ast.Constant)
+                         and parent.args[1].value == "code")
+            code_attr = (isinstance(parent, ast.Attribute) and parent.attr == "code"
+                         and parent.value is node)
+            if not (through_renderer or code_only or code_attr):
+                problems.append(f"{rel}:{node.lineno}: the refusal is used off refusal_text")
+    return problems
+
+
+def test_no_product_code_renders_a_gate_refusal_off_the_one_renderer():
+    """464c r2 nit 7: the runner round adds the first consumers of a gate refusal (audit.log, the
+    run page), so the rule is pinned at the source. No scanengine/ or app/ module carries a
+    locals-capturing renderer (capture_locals, show_locals, rich.traceback, stackprinter,
+    better_exceptions), and inside every `except CloudRefusal` handler the exception may be used
+    only through `refusal_text`, or read for its fixed `code`; str/repr/args/a traceback/`exc_info`
+    on it fails."""
+    root = Path(__file__).resolve().parents[1]
+    files = sorted(path for base in _PRODUCT_DIRS for path in (root / base).rglob("*.py"))
+    assert files, "the source scan found no product files"
+    problems = []
+    for path in files:
+        rel = path.relative_to(root).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        problems += _renderer_problems(rel, tree)
+    assert not problems, "\n".join(problems)
