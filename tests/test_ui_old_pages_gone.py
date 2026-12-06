@@ -24,7 +24,7 @@ APP = ROOT / "app"
 RUN = f"/runs/{SITE}/{DONE_ID}"
 
 # The whole loopback route table: (methods, path). Nothing new, no kept route lost.
-# Merge fallout: main's NEXT 466b turned the openapi route off (openapi_url=None), so /openapi.json is no longer there.
+# (`/openapi.json` is not here: main's NEXT 466b set openapi_url=None, so the schema route is gone by design; merged 6 Dec.)
 KEEP = {
     (("GET", "HEAD"), "/"),
     (("GET",), "/ui"),

@@ -157,7 +157,7 @@ def test_the_web_stage_counts_checks(tmp_path):
     assert counts["findings"] == 3 and counts["checks"] == 2
 
 
-# The run-page counts cell, its app.js twin and the host page went with those pages (NEXT 458a).
+# ---- (the old run page and host page, and their app.js twin, went with NEXT 458a) ----
 
 
 def test_the_role_pass_strips_it_until_web_is_done():

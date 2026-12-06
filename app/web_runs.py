@@ -23,8 +23,7 @@ from scanengine.site import SiteError, load_site
 from scanengine.sitelock import LockHeld, acquire, acquire_print
 
 router = APIRouter()
-LOG = logging.getLogger("scan-console.runs")           # main's record_remade warning below (merge fallout: its definition
-                                                      # sat in the old run page, which NEXT 458a deleted)
+LOG = logging.getLogger("scan-console.runs")   # the report route's audit line when run.json cannot be updated (NEXT 438)
 
 # What /files may serve, in the order /ui Reports lists them (loopback only). Everything else a run folder holds —
 # audit.jsonl, the stage logs, run.json.tmp, the rule-stats.json.tmp its atomic write renames —
@@ -181,12 +180,12 @@ def make_report(request: Request, site: str, run_id: str, token: str = Form(defa
         lock = acquire(run_dir.parent, shared=True)         # the run's own site, the purge's territory
     except LockHeld:
         raise HTTPException(status_code=409,
-                            detail=f"site {site} is busy: a purge holds {run_dir.parent}")
+                            detail=f"site {site} is busy: a purge holds {run_dir.parent}") from None
     try:                                           # whatever happens below gives the site lock back
         try:                                       # exclusive, non-blocking, per run folder, across processes (NEXT 104)
             printing = acquire_print(run_dir)
         except LockHeld as held:
-            raise HTTPException(status_code=409, detail=str(held))
+            raise HTTPException(status_code=409, detail=str(held)) from None
         try:
             report.generate(run_dir, loaded, datetime.now().astimezone())
             try:                                   # NEXT 438: as `scan report` does, after a print that made the PDFs

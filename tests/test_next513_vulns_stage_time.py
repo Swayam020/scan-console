@@ -354,10 +354,12 @@ def test_authorisation_screen_never_asks_for_vulns(tmp_path, monkeypatch):
 # --- what the reader sees -------------------------------------------------------------------------------
 
 def test_the_split_counts_are_internal_and_not_printed():
-    # the console's count words (views.counts_text) went with the run page (NEXT 458a); the CLI's stage line is left
+    # the run page's twin (views.counts_text) went with that page (NEXT 458a); the CLI's stage line and the
+    # report's stage table read the same engine counts
     counts = {"inventory_build_s": 12, "lookup_s": 5, "matches": 2, "actual_s": 17, "estimate_s": 20}
     line = cli.stage_line("vulns", StageState("done", counts=counts))
     assert "inventory_build_s" not in line and "lookup_s" not in line
+    assert "estimate_s" in line and "actual_s" in line and "matches" in line
 
 
 def test_the_stage_times_reader_gets_a_vulns_row():

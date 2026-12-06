@@ -48,21 +48,21 @@ def frozen_stop_clock():
 
 
 def stop_from_the_console(kind, rig_of, sent, *, knobs=None, phase=None):  # noqa: F811
-    """Start a run of `kind`, read Stop's source the way /ui does (the state route's stop fields, P2b
-    item 5), and POST the stop with the run id the state route names. `knobs` go to the fake's start.
-    `phase` is where the console must end: `answered` (a quickstart whose child printed its honest
-    `ran` on the SIGINT) or `idle` (a quickstart that printed nothing; a classic run idles either
-    way). Every click runs in a thread joined on WAIT, so a stop that never returns fails closed with
-    the state it was in, never hanging the suite (NEXT 563). Only `answered` freezes the manager's
-    clock (frozen_stop_clock): it ends on the child's own exit; `no-answer` is the console's own
-    forced stop, on the real clock, and its click pins the SIGKILL that is its only end."""
+    """Start a run of `kind`, read Stop's source the way /ui does (the state route's stop fields), and POST the stop with
+    the run id the state route names. `knobs` go to the fake's start. `phase` is where the console must end: `answered`
+    (a quickstart whose child printed its honest `ran` on the SIGINT) or `idle` (a quickstart that printed nothing; a
+    classic run idles either way). Every click runs in a thread joined on WAIT, so a stop that never returns fails closed
+    with the state it was in, never hanging the suite (NEXT 563). Only `answered` freezes the manager's clock
+    (frozen_stop_clock): it ends on the child's own exit; `no-answer` is the console's own forced stop, on the real clock,
+    and its click pins the SIGKILL that is its only end."""
     rig = rig_of(kind)
     run = rig.start(knobs)
     own = own_of(rig)
     assert set(own) == STOP_FIELDS
     assert own["kind"] == kind and own["stoppable"] is True
     assert own["stopping"] is False and own["stop_failed"] is False
-    assert (rig.state()["site"], rig.state()["run_id"]) == (run.site, run.run_id)   # the id /ui's Stop posts
+    assert (rig.state()["site"], rig.state()["run_id"]) == (run.site, run.run_id)
+    # every click posts the id the state route named
     if phase == "answered":
         with frozen_stop_clock():
             t, out = in_thread(lambda: rig.post(action="stop", run=run.run_id))
@@ -116,14 +116,14 @@ def test_stop_a_classic_run_from_the_console(rig_of, sent):  # noqa: F811
     ({"FAKE_IGNORE_SIGINT": "1"}, "idle"),               # it prints nothing: the console's forced stop
 ], ids=["answer-held", "no-answer"])
 def test_stop_a_quickstart_run_from_the_console(knobs, phase, rig_of, sent):  # noqa: F811
-    """A quickstart run stopped from /ui, at both ends spec S10 allows, each proved
-    deterministically: the child's own answer to the SIGINT is held (`answered`, `ran`, the run
-    `stopped`; S10, R4), or the call printed nothing and the console ends idle, not answered - the
-    stop recorded in run.json either way. `answer-held` freezes the manager's clock for the stop
-    (NEXT 563), so stop_grace never force-kills a child the loaded machine did not schedule inside
-    it; `no-answer` is the forced stop itself: FAKE_IGNORE_SIGINT makes the fake ignore the SIGINT,
-    so only the console's own SIGKILL after stop_grace ends it, independent of load (asserted at
-    the sender)."""
+    """A quickstart run stopped from the console (/ui's Stop reading the state route), at both ends
+    spec S10 allows, each proved deterministically: the child's own answer to the SIGINT is held
+    (`answered`, `ran`, the run `stopped`; S10, R4), or the call printed nothing and the console
+    ends idle, not answered - the stop recorded in run.json either way. `answer-held` freezes the
+    manager's clock for the stop (NEXT 563), so stop_grace never force-kills a child the loaded
+    machine did not schedule inside it; `no-answer` is the forced stop itself: FAKE_IGNORE_SIGINT
+    makes the fake ignore the SIGINT, so only the console's own SIGKILL after stop_grace ends it,
+    independent of load (asserted at the sender)."""
     stop_from_the_console("quickstart", rig_of, sent, knobs=knobs, phase=phase)
 
 
