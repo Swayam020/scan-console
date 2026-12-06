@@ -79,6 +79,16 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 {% else %}
 <p class="empty">Nothing was found: this run's inventory is empty.</p>
 {% endif %}
+{# NEXT 495c (§9.3): the devices heard only by listening, by address and class, with the spec's fixed phrase. They are not
+   devices of this scan: nothing was sent to them, and they are in no count. #}
+{% if seen_only %}
+<h3 id="annex-seen-only">Seen only by listening</h3>
+<p class="quiet">These devices announced themselves on the network but did not answer the scan; they were not tested.</p>
+<table class="grid" id="seen-only-table">
+<thead><tr><th>Address</th><th>Class</th><th>Result</th></tr></thead>
+<tbody>{% for r in seen_only.rows %}<tr><td class="mono">{{ r.ip }}</td><td>{{ r.kind }}</td><td>{{ seen_only.only }}</td></tr>{% endfor %}</tbody>
+</table>
+{% endif %}
 {% if likely_role_errors %}<p class="note" id="annex-guess-gaps">Entries of the device type table (config/likely-roles.yml) that could not be read, so they gave no type:</p><ul>{% for e in likely_role_errors[:20] %}<li>{{ e }}</li>{% endfor %}{% if likely_role_errors | length > 20 %}<li>… and {{ likely_role_errors | length - 20 }} more</li>{% endif %}</ul>{% endif %}
 {# NEXT 507 (D7): the main report caps its new-device line at 8 and points here; the full list, and the rest of the
    changes, are the annex's. Every address, no cap: this is the technical record. #}

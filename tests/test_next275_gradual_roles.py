@@ -680,9 +680,13 @@ def _base_sha(s, root):
             # NEXT 496: drop the fixed unknown reason, so the pin stays a pin of everything else
             if "unknown_why" in e["patch"]:
                 del e["patch"]["unknown_why"]
+            # NEXT 495c: the listener's seen hint is None on every run without a listener, dropped here the same way
+            if "seen" in e["patch"]:
+                del e["patch"]["seen"]
     for e in s["events"]:
         if e.get("type") == "device":
             e["record"].pop("unknown_why", None)          # the device record's copy too
+            e["record"].pop("seen", None)                 # NEXT 495c: the record's copy of the hint too
     return hashlib.sha256(json.dumps(s, sort_keys=True).encode()).hexdigest()
 
 
@@ -705,7 +709,7 @@ def test_red10_lan_gets_no_hint_event_and_its_output_is_as_without_hints(tmp_pat
 def test_red10_pin_the_lan_lists():
     assert feedview.LAN_UPDATE_WHAT == ("ports", "services", "smb", "web", "tls", "ssh", "agent", "role")
     assert feedview.LAN_PATCH == ("role", "role_provisional", "unknown_why", "ports", "names", "smb", "smb_signing", "http", "web",
-                                  "tls_issues", "ssh", "wazuh", "wazuh_checked")
+                                  "tls_issues", "ssh", "wazuh", "wazuh_checked", "seen")
     assert feedview.LAN_EVENTS["update"] == ("t", "type", "id", "what", "port", "patch")
 
 

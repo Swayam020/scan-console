@@ -152,6 +152,8 @@ def test_item_5b_lan_with_no_update_time_prints_no_stamp_never_the_clock():
 
 
 # RED list item 6: nothing new reaches LAN. The lists as they stood at 889d1fe5, and lan_view's output of the full fixture.
+# NEXT 495c adds `seen` to LAN_PATCH and to the device record on purpose (the console's host page shows it); the value is
+# None on every run without a listener, and the output pin below drops the key before hashing, as it does for unknown_why.
 LISTS_889 = {
     "LAN_TOP": ("id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external",
                 "duration", "events", "totals", "coverage", "shape", "progress", "stop_unconfirmed",
@@ -161,7 +163,7 @@ LISTS_889 = {
                    "vuln": ("t", "type", "row"), "finding": ("t", "type", "finding"), "diff": ("t", "type", "diff"),
                    "done": ("t", "type")},
     "LAN_PATCH": ("role", "role_provisional", "unknown_why", "ports", "names", "smb", "smb_signing", "http", "web", "tls_issues",
-                  "ssh", "wazuh", "wazuh_checked"),
+                  "ssh", "wazuh", "wazuh_checked", "seen"),
     "LAN_PORT": ("port", "proto", "service", "product", "version"),
     "LAN_COVERAGE_AREAS": ("devices", "ports", "services", "smb", "web", "tls", "ssh", "agent", "vulns", "findings"),
     "LAN_COVERAGE": ("word", "reason"),
@@ -181,9 +183,11 @@ def test_item_6_lan_views_output_is_unchanged(tmp_path):
     # and on the role patch (its own tests pin the wording and the allow-lists)
     for e in view["events"]:
         if e.get("type") == "device":
-            e["record"].pop("unknown_why", None)
+            e["record"].pop("unknown_why", None)       # NEXT 496: the fixed unknown reason, as its own tests pin it
+            e["record"].pop("seen", None)               # NEXT 495c: the listener's hint (None on this fixture)
         elif e.get("type") == "update":
             e.get("patch", {}).pop("unknown_why", None)
+            e.get("patch", {}).pop("seen", None)
     out = json.dumps(view, sort_keys=True)
     assert hashlib.sha256(out.encode()).hexdigest() == LAN_SHA_889, out[:400]
 

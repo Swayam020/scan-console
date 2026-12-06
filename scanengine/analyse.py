@@ -5,7 +5,7 @@ from pathlib import Path
 
 from scanengine import coverage as cov
 from scanengine import cdn, certs, devicewords, earlier_roles, eol, hvwords, inventory, likely_roles, loginread, rulestats, rules, \
-    samehost, sharedkey, vulns, webfind, webkev
+    samehost, seenview, sharedkey, vulns, webfind, webkev
 from scanengine.diff import baseline_gap, diff, failed_version_hosts, previous_run, versions_left_out
 from scanengine.oui import FIX
 from scanengine.run import check_schema
@@ -87,6 +87,16 @@ def _devices_and_rules(run_dir: Path, config_dir: Path, scope: Scope, devices, s
                 d.pop(k, None)
                 if v is not None:
                     d[k] = v
+    # NEXT 495c (spec §9.2): the listener's hint as `device["seen"] = {class, rule}`, a display label only, in a step
+    # after devicewords. Only an unknown device with no likely role takes one, and only from listen.json through
+    # seenview (the one analyse loader). Nothing else is written: role, role_likely, names and hosts.json are untouched,
+    # and findings.json is identical with and without the file. A failure strips the key rather than fail analyse.
+    try:
+        seenview.attach(devices, seenview.load(run_dir))
+    except Exception:  # noqa: BLE001  # broad: hints are display only; a failure leaves every device as it was
+        for d in devices:
+            if isinstance(d, dict):
+                d.pop("seen", None)
     return devices, ruleset, likely_errors, record
 
 

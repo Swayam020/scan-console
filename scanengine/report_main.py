@@ -336,6 +336,115 @@ GUESS_NAMES = (("Personal device", "Personal devices", "Personal device"),
                ("Apple device", "Apple devices", "Apple device"),
                ("Phone or TV", "Phones or TVs", "Phone or TV"))
 
+# NEXT 495c (spec §9.1): "Seen" is a proof word of its own, defined once here and mirrored in app/static/ui/model.js
+# (SEEN, SEEN_MEANS, SEEN_CLASS_WORDS; a node test pins them equal). It means only that the device announced this about
+# itself: the listener read a group-addressed frame, and the label never sends the device a packet. No name is kept or
+# shown, and the hint never changes a role, a count or a finding (§9.2, §9.4).
+SEEN = "Seen"
+SEEN_MEANS = "the device announced this about itself; nothing was checked"
+# §8.4's closed class vocabulary, each as (one, many) client words; "tablet" reads as the phone/tablet pair, and a hint
+# with no class (or an unknown one) reads as "device". Twin of model.js SEEN_CLASS_WORDS.
+SEEN_CLASS_WORDS = {
+    "phone": ("phone or tablet", "phones or tablets"),
+    "tablet": ("phone or tablet", "phones or tablets"),
+    "computer": ("computer", "computers"),
+    "printer": ("printer", "printers"),
+    "camera": ("camera", "cameras"),
+    "tv": ("TV", "TVs"),
+    "speaker": ("speaker", "speakers"),
+    "network": ("network device", "network devices"),
+    "appliance": ("appliance", "appliances"),
+    "other": ("device", "devices"),
+}
+_SEEN_CLASS_ORDER = ("phone", "computer", "printer", "camera", "tv", "speaker", "network", "appliance", "other")
+SEEN_ONLY_WORD = "seen only by listening, not tested"      # §9.3's annex phrase, verbatim
+
+
+def _a(noun: str) -> str:
+    return f"an {noun}" if noun[:1].lower() in "aeiou" else f"a {noun}"
+
+
+def seen_words(cls) -> str:
+    """§9.1: the console and report cell's words for a hint, e.g. "announces a printer service (seen, not checked)"."""
+    return f"announces {_a(SEEN_CLASS_WORDS.get(cls, SEEN_CLASS_WORDS['other'])[0])} service (seen, not checked)"
+
+
+def seen_class_word(cls) -> str:
+    """One hint's class as the annex's class column says it: a singular class word, or "not identified" with no class."""
+    return SEEN_CLASS_WORDS[cls][0] if cls in SEEN_CLASS_WORDS else "not identified"
+
+
+def seen_class_list(classes) -> str:
+    """§9.3: the client line's classes, e.g. "2 phones or tablets, 1 printer": one count per class word (phone and tablet
+    together), in a fixed order, a classless hint counted as "device"."""
+    counts = Counter("phone" if cls == "tablet" else (cls if cls in SEEN_CLASS_WORDS else "other") for cls in classes)
+    parts = []
+    for cls in _SEEN_CLASS_ORDER:
+        if counts[cls]:
+            one, many = SEEN_CLASS_WORDS[cls]
+            parts.append(f"{counts[cls]} {one if counts[cls] == 1 else many}")
+    return ", ".join(parts)
+
+
+def seen_only_sentence(rows) -> str:
+    """§9.3's one client line, the reviewer's default wording: "3 more devices announced themselves on the network but
+    did not answer the scan; they were not tested (2 phones or tablets, 1 printer)"."""
+    n = len(rows)
+    one = n == 1
+    lead = (f"{n} more {'device' if one else 'devices'} announced {'itself' if one else 'themselves'} on the network "
+            f"but did not answer the scan; {'it was' if one else 'they were'} not tested")
+    classes = seen_class_list([row.get("class") for row in rows])
+    return f"{lead} ({classes})" if classes else lead
+
+
+def seen_only_block(rows) -> dict | None:
+    """Page 6's one line and Appendix A's rows for the devices heard only by listening (§9.3), or None when there are
+    none. The rows carry an address and a class word only: there is no name to carry."""
+    rows = [row for row in rows or [] if isinstance(row, dict) and isinstance(row.get("ip"), str)]
+    if not rows:
+        return None
+    return {"count": len(rows), "sentence": seen_only_sentence(rows), "only": SEEN_ONLY_WORD,
+            "rows": [{"ip": row["ip"], "kind": seen_class_word(row.get("class"))} for row in rows]}
+
+
+# §9.5: the client method note prints fixed words chosen by reason id, never a §5.2 reason text and never a tool name.
+LISTEN_USED = f"Listening for devices was used this time. {SEEN}: {SEEN_MEANS}"
+_LISTEN_SKIP = {
+    "no-rights": "the scanner did not have permission to read the network",
+    "tools": "its capture tools were not usable",
+    "no-link": "the scan link is not an Ethernet network",
+    "no-target": "no target was on the scanner's own network segment",
+    "blocks": "the targets covered too many separate network ranges",
+    "filter": "the listener's filter check failed",
+    "window": "too little of the scan window was left",
+    "hints": "the table that reads device announcements could not be loaded",
+    "internal-error": "an internal error",
+}
+_LISTEN_END = {
+    "window": "the scan window ended", "stop": "the scan was stopped",
+    "packet-storm": "the network was too busy to read safely", "refused": "its capture was refused",
+    "capture-failed": "the capture ended", "join-timeout": "it did not stop in time",
+    "internal-error": "an internal error",
+}
+
+
+def listener_note(summary) -> str | None:
+    """§9.5: run.json's short listen summary as the client method note, in fixed words only — the reason id picks the
+    sentence and its `text` is never read. None for a run with no listener (listen off, an older run) and for a reason
+    this file does not know (fail closed: less is shown)."""
+    if not isinstance(summary, dict) or summary.get("setting") is not True:
+        return None
+    state, rid = summary.get("state"), summary.get("reason")
+    if state in ("listening", "done"):
+        return f"{LISTEN_USED}."
+    if state == "paused":
+        return "Listening for devices paused while the scan used the network."
+    why = (_LISTEN_SKIP if state == "skipped" else _LISTEN_END).get(rid) if isinstance(rid, str) else None
+    if why is None:
+        return None
+    return f"Listening for devices was not used this time: {why}." if state == "skipped" \
+        else f"Listening for devices stopped early: {why}."
+
 
 GUESS_LABEL_MAX = 120     # r2c (review e173e520 MINOR-1): a label is cut before any pattern reads it, so its cost stays linear
 

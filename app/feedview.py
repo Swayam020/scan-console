@@ -37,7 +37,7 @@ from app import livestep
 from app.manager import STAGE_LOGS, STOP_MARKER, web_log_lines
 from app.rundata import PRODUCT_RULES, run_dir_for
 from app.web_runs import RUN_FILES
-from scanengine import acktext, inventory, likely_roles, oui, samehost
+from scanengine import acktext, inventory, likely_roles, oui, samehost, seenview
 from scanengine import roles as role_rules
 from scanengine.area_words import (AREA_FILE, AREA_STAGE, BEING, CHECKED, LIVE, NOT_CHECKED,  # noqa: F401 (re-exported)
                                    PARTLY, PLAIN_REASON, RECORDED, TABLE_STATES, WAITING, _FILE_REASONS,
@@ -1038,6 +1038,10 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             # NEXT 275 (RED 8): always carried, None when analyse gave none, so the record clears a mid-scan hint
             ("role", "analyse", bool(d.get("role")),
              {"role": d.get("role"), "role_provisional": False, "role_likely": likely_role(d),
+              # NEXT 495c (§9.1, §9.2): what the listener heard, a display label only: analyse's `seen` step writes it
+              # from listen.json, and seenview guarantees it only sits on an unknown device with no likely role. A class
+              # word and a rule id only, validated again here; None clears it.
+              "seen": _seen_fact(d.get("seen")),
               # NEXT 496: the fixed reason the role is unknown (None for a named role); LAN may show it
               "unknown_why": unknown_reason(d, ports_checked),
               # NEXT 395/406 (report/UI batch): devicewords' display words, analyst view only (LAN_PATCH lists neither)
@@ -1209,9 +1213,9 @@ LAN_EVENTS = {"run": ("t", "type", "state", "finished"), "sweep": ("t", "type", 
               "device": ("t", "type", "id", "record"), "update": ("t", "type", "id", "what", "port", "patch"),
               "vuln": ("t", "type", "row"), "finding": ("t", "type", "finding"), "diff": ("t", "type", "diff"),
               "done": ("t", "type")}
-LAN_RECORD = ("id", "ips", "macs", "vendor", "seen_by", "fragile", "service", "unknown_why")
+LAN_RECORD = ("id", "ips", "macs", "vendor", "seen_by", "fragile", "service", "unknown_why", "seen")
 LAN_PATCH = ("role", "role_provisional", "unknown_why", "ports", "names", "smb", "smb_signing", "http", "web",
-             "tls_issues", "ssh", "wazuh", "wazuh_checked")
+             "tls_issues", "ssh", "wazuh", "wazuh_checked", "seen")
 # NEXT 275 (spec R-3): the update events LAN keeps, by `what`, an allow-list (exact str match, no folding): the `what` values
 # of the base (snapshot `wanted`); any other (role_hint, a future analyst-only update, a near-miss) never reaches LAN
 LAN_UPDATE_WHAT = ("ports", "services", "smb", "web", "tls", "ssh", "agent", "role")
@@ -1261,6 +1265,8 @@ def _lan_text(s: str) -> str:
 # template ids, and every id, state and word) is SCALAR / STRINGS, through client_text. Every
 # string, either kind, is capped at LAN_TEXT_MAX.
 SCALAR, STRINGS, BOOL, SEEN, INT, CIDRS = "scalar", "strings", "bool", "seen_by", "int", "cidrs"
+SEEN_FACT = "seen_fact"           # NEXT 495c: the listener's {class, rule}, a closed class word and a rule id only
+_SEEN_RULE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 STEP_WORD, STEP_PCT = "step_word", "step_pct"     # LAN progress (LAN-LIVE-26N)
 STEP_WORDS = frozenset(entry["plain"] for entry in STAGE_CATALOG.values())
 STEP_PCT_MAX = 95                                 # app/scanprogress.py CAP: a live step never reads more
@@ -1286,9 +1292,9 @@ _LAN_EVENT_SHAPES = {
     "run": _obj(LAN_EVENTS["run"], finished=TEXT),     # a stamp: a string or None, as run.finished
     "sweep": _obj(LAN_EVENTS["sweep"]),
     "device": _obj(LAN_EVENTS["device"], record=_obj(
-        LAN_RECORD, ips=STRINGS, macs=STRINGS, seen_by=SEEN, fragile=BOOL, vendor=RAW)),
+        LAN_RECORD, ips=STRINGS, macs=STRINGS, seen_by=SEEN, seen=SEEN_FACT, fragile=BOOL, vendor=RAW)),
     "update": _obj(LAN_EVENTS["update"], port=INT, patch=_obj(
-        LAN_PATCH,
+        LAN_PATCH, seen=SEEN_FACT,
         ports=_list(_obj(LAN_PORT, port=INT, service=RAW, product=RAW, version=RAW)),
         names=_obj(LAN_NAMES, netbios=RAW, rdp=RAW, tls=RAW_STRINGS),
         smb=_obj(LAN_SMB, **dict.fromkeys(LAN_SMB, RAW)),
@@ -1352,6 +1358,20 @@ def _scalar(value, raw: bool = False):
     return value if value is None or isinstance(value, (bool, int, float)) else None
 
 
+def _seen_fact(value) -> dict | None:
+    """NEXT 495c: the listener's hint as a page may show it — {"class", "rule"} only, the class of the closed §8.4
+    vocabulary (scanengine.seenview) and the rule a plain id — else None. Both the live record's role patch and the LAN
+    copy pass through here, so a hand-built or torn `seen` can never carry another key or another word to a page."""
+    if not isinstance(value, dict):
+        return None
+    cls, rule = value.get("class"), value.get("rule")
+    if not isinstance(cls, str) or cls not in seenview.SEEN_CLASSES:
+        return None
+    if not isinstance(rule, str) or not _SEEN_RULE.fullmatch(rule):
+        return None
+    return {"class": cls, "rule": rule}
+
+
 def _copy(value, shape):
     """A new object holding only what `shape` names, every string in client words."""
     if shape in (SCALAR, RAW):
@@ -1362,6 +1382,8 @@ def _copy(value, shape):
         return value is True
     if shape == SEEN:
         return value if value in SEEN_BY else None
+    if shape == SEEN_FACT:
+        return _seen_fact(value)
     if shape == SEVERITY:
         return _severity(value)
     if shape == STEP_WORD:

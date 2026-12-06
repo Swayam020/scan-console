@@ -55,7 +55,7 @@ from scanengine.sitelock import print_lock_fd
 from scanengine.tools import scrubbed_environ
 from scanengine.text import plural
 from scanengine.webcarry import TEMPLATES_MAX_AGE_DAYS, TEMPLATES_VERSION_RE
-from scanengine import report_main, report_plan, webgroup
+from scanengine import report_main, report_plan, seenview, webgroup
 from scanengine.client_words import client_text
 from scanengine.area_words import CONFIGURED_OFF, _not_checked_reason, configured_off
 
@@ -1493,6 +1493,12 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
                                  + [p for p in [report_vulns.summary_point(vctx)] if p])
         from scanengine import ai_cited          # here: ai_cited -> analyst -> report would be an import cycle at the top
         ctx["ai_cited"] = ai_cited.for_report(run_dir, ctx, site)   # NEXT 168 R6: None unless a note survives the checks
+        # NEXT 495c (§9.3, §9.5): the devices heard only by listening (a line and annex rows, never a device in the
+        # counts) and the method note's fixed words by reason id. Both read listen.json through seenview and run.json's
+        # listen summary; a run with no listener gives None for both, and neither ever fails the report.
+        ctx["seen_only"] = report_main.seen_only_block(
+            seenview.seen_only(seenview.load(run_dir), devices))
+        ctx["method"]["listener"] = report_main.listener_note(run.listen)
         return ctx
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         # a hand-edited or imported folder: refuse naming the run, as for a corrupt file
