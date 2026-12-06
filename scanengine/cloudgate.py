@@ -265,15 +265,23 @@ def read_aws_credentials(path: Path) -> AwsCredentials:
     key, a duplicate, a missing key or any other line is a refusal naming the field (a key from the
     fixed AWS setting list) or the line's number, never quoting file text."""
     where = "cloud_cred.aws.credentials_file"
+    problem = None
     try:
         data = read_secret_file(Path(path), where)
     except CredError as exc:
         # the kind check's own words name the field and the path, never a byte it read
-        raise CloudRefusal("credentials_file", f"{exc}") from None
+        problem = str(exc)
+    if problem is not None:
+        # raised outside the except: holding the string, not the exception, keeps __context__ empty (r2 minor 1).
+        raise CloudRefusal("credentials_file", problem)
+    text = None
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
-        raise CloudRefusal("credentials_shape", "credentials file must be UTF-8 text") from None
+        pass
+    if text is None:
+        # outside the except as well: a UnicodeDecodeError carries the whole file in `.object` (r2 minor 1).
+        raise CloudRefusal("credentials_shape", "credentials file must be UTF-8 text")
     profile = None
     values: dict[str, str] = {}
     for number, raw in enumerate(text.splitlines(), start=1):
@@ -299,7 +307,16 @@ def local_check(site, eng, now) -> CloudPass:
     """Spec §4 step 1, in order, each step failing closed: the approval is live (its window holds
     and the site's scope hash still matches), then scope (a non-empty allowed set, and a role_arn in
     partition `aws` whose account is allowed), THEN the credentials file. Scope refusals therefore
-    happen before the credentials file is read, and nothing here touches the network."""
+    happen before the credentials file is read, and nothing here touches the network. The pass record
+    carries no credential value; `_local_check` hands the credentials to `run_account_gate` so the
+    file is read once (r2 nit 6)."""
+    passed, _ = _local_check(site, eng, now)
+    return passed
+
+
+def _local_check(site, eng, now) -> tuple[CloudPass, AwsCredentials]:
+    """`local_check`'s body plus the credentials it read once, for `run_account_gate` (r2 nit 6): the second
+    reader would be a second chance for the file to change and a second parse of the secret."""
     from scanengine.site import SiteError, scope_sha256_with_deny
     if not eng.start <= now <= eng.end:
         raise CloudRefusal("approval_window", "the engagement window does not cover now")
@@ -326,8 +343,8 @@ def local_check(site, eng, now) -> CloudPass:
             raise CloudRefusal("role_partition", "role_arn must be an arn:aws:iam role ARN")
         if parsed.group("account") not in accounts:
             raise CloudRefusal("role_account", "role_arn names an account outside the allowed set")
-    read_aws_credentials(cred.credentials_file)
-    return CloudPass(accounts=accounts)
+    source = read_aws_credentials(cred.credentials_file)
+    return CloudPass(accounts=accounts), source
 
 
 # --- the account gate (spec §4): request, strict output, runner seam -----------------------------------------------
@@ -434,6 +451,10 @@ HELPER_REFUSAL_DETAILS = {
     "iam_session_denied": "this session token cannot call the IAM list APIs; use role_arn or the user's long-lived key",
 }
 HELPER_OUTPUT_DETAIL = "the account gate helper did not answer with one protocol line"
+# An expiry outside (now, now + session + skew] is usually this machine's clock (r2 nit 7): its own detail text,
+# same code, so the operator does not go looking at the helper's protocol.
+HELPER_EXPIRY_DETAIL = ("the assumed session's expiry is outside the expected window "
+                        "(check this machine's clock)")
 HELPER_REFUSED_DETAIL = "the account gate helper refused"
 HELPER_FAILED_DETAIL = "the account gate helper did not answer"
 HELPER_OK_FIELDS = frozenset({
@@ -484,14 +505,22 @@ def read_external_id(path: Path) -> str:
     """The external id file at use time (m6): the credentials-file kind rules, UTF-8, exactly one AWS external id
     (`[\\w+=,.@:/-]{2,1224}`), and no file byte ever echoed."""
     where = "cloud_cred.aws.external_id_file"
+    problem = None
     try:
         data = read_secret_file(Path(path), where)
     except CredError as exc:
-        raise CloudRefusal("external_id_file", f"{exc}") from None
+        problem = str(exc)
+    if problem is not None:
+        raise CloudRefusal("external_id_file", problem)
+    text = None
     try:
         text = data.decode("utf-8").strip()
     except UnicodeDecodeError:
-        raise CloudRefusal("external_id_shape", "the external id file must be UTF-8 text") from None
+        pass
+    if text is None:
+        # the decode failure's `.object` is the whole external id, so the refusal is raised after the block
+        # (r2 minor 1).
+        raise CloudRefusal("external_id_shape", "the external id file must be UTF-8 text")
     if EXTERNAL_ID_RE.fullmatch(text) is None:
         raise CloudRefusal("external_id_shape", "the external id file must hold one AWS external id")
     return text
@@ -618,7 +647,7 @@ def _role_expiration(value, now: datetime) -> datetime:
             parsed = None
     if (parsed is None or parsed.tzinfo is None or parsed.utcoffset() is None
             or not now < parsed <= now + timedelta(seconds=HELPER_SESSION_SECONDS + SESSION_EXPIRY_SKEW_SECONDS)):
-        raise CloudRefusal("helper_output", HELPER_OUTPUT_DETAIL)
+        raise CloudRefusal("helper_output", HELPER_EXPIRY_DETAIL)
     return parsed
 
 
@@ -683,11 +712,10 @@ def run_account_gate(site, eng, now, run_helper) -> GateResult:
     `run_helper(request, timeout_s) -> str` is the seam to §5's guard door (the 464c runner); this part spawns
     nothing. A runner failure is helper_failed with fixed text; a named timeout from the runner passes through.
     The helper's environment and interpreter path belong to the runner, not here."""
-    passed = local_check(site, eng, now)
+    passed, source = _local_check(site, eng, now)
     cred = getattr(site, "cloud_cred", None)
     if cred is None:
         raise CloudRefusal("credentials_missing", "site.yml has no cloud_cred block")
-    source = read_aws_credentials(cred.credentials_file)
     role_arn = cred.role_arn
     if role_arn is not None and _role_name(role_arn) is None:
         raise CloudRefusal("role_shape", "cloud_cred.aws.role_arn must name an IAM role")

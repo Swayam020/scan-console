@@ -350,6 +350,7 @@ def test_aws_credentials_file_is_read_by_a_strict_parser_that_never_echoes_a_val
     for i, (key, value) in enumerate(REFUSED_EXTRA_LINES):
         exc = refused(errors, cloudgate.read_aws_credentials, secret_file(sec, f"x{i}.ini", GOOD_CREDS + f"{key} = {value}\n"))
         assert key in str(exc), f"the refusal must name the field {key}"
+        assert exc.__context__ is None and exc.__cause__ is None, "no file text may ride along as __context__ (r2 m1)"
         texts += leak_texts(exc)
     shapes = [
         GOOD_CREDS + f"\n[second]\naws_access_key_id = {KEY_ID}\naws_secret_access_key = {SECRET}\n",   # two profiles
@@ -360,12 +361,27 @@ def test_aws_credentials_file_is_read_by_a_strict_parser_that_never_echoes_a_val
         f"[audit]\naws_access_key_id = {KEY_ID}\naws_secret_access_key = {SECRET}\n{PLANTED}\n",        # not key = value
     ]
     for i, text in enumerate(shapes):
-        texts += leak_texts(refused(errors, cloudgate.read_aws_credentials, secret_file(sec, f"s{i}.ini", text)))
+        exc = refused(errors, cloudgate.read_aws_credentials, secret_file(sec, f"s{i}.ini", text))
+        assert exc.__context__ is None and exc.__cause__ is None, "no file text may ride along as __context__ (r2 m1)"
+        texts += leak_texts(exc)
+    # r2 minor 1: a non-UTF-8 file. The refusal is raised after the decode block, so the bytes are not __context__.
+    bad_bytes = sec / "bytes.ini"
+    bad_bytes.write_bytes(b"[audit]\naws_access_key_id = " + KEY_ID.encode()
+                          + b"\naws_secret_access_key = " + SECRET.encode() + b"\n\xff\n")
+    os.chmod(bad_bytes, 0o600)
+    exc = refused(errors, cloudgate.read_aws_credentials, bad_bytes)
+    assert getattr(exc, "code", None) == "credentials_shape"
+    assert exc.__context__ is None and exc.__cause__ is None, "the decode failure must not carry the file's bytes"
+    texts += leak_texts(exc)
     # the file it opens is held to the kind rules again (a loose mode, a symlink), as creds.read_one_line does
-    texts += leak_texts(refused(errors, cloudgate.read_aws_credentials, secret_file(sec, "loose.ini", GOOD_CREDS, 0o644)))
+    exc = refused(errors, cloudgate.read_aws_credentials, secret_file(sec, "loose.ini", GOOD_CREDS, 0o644))
+    assert exc.__context__ is None and exc.__cause__ is None, "the CredError must not chain (r2 m1)"
+    texts += leak_texts(exc)
     link = sec / "link.ini"
     link.symlink_to(sec / "ok.ini")
-    texts += leak_texts(refused(errors, cloudgate.read_aws_credentials, link))
+    exc = refused(errors, cloudgate.read_aws_credentials, link)
+    assert exc.__context__ is None and exc.__cause__ is None, "the CredError must not chain (r2 m1)"
+    texts += leak_texts(exc)
 
     out = capsys.readouterr()
     texts += [caplog.text, out.out, out.err]

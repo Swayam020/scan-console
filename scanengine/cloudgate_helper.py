@@ -36,6 +36,9 @@ DEFAULT_REGION = "us-east-1"
 ROLE_SESSION_NAME = "scan-cloud-gate"
 SESSION_DURATION_SECONDS = 3600
 MAX_REQUEST_CHARS = 65536
+# IAM's quota is 10 groups per user. _group_names refuses more: the 27-call time sum assumes it, and an answer with
+# more groups is not the account the proof expects, so the run fails closed.
+MAX_USER_GROUPS = 10
 
 # The only endpoints this helper may prove against (M1): the public STS and IAM endpoints of the DEFAULT_REGION.
 # They are passed explicitly to every create_client, so AWS_ENDPOINT_URL*, AWS_CONFIG_FILE and AWS_USE_FIPS_ENDPOINT
@@ -45,11 +48,15 @@ FIXED_ENDPOINTS = {
     "iam": "https://iam.amazonaws.com",
 }
 
-# The helper's own worst case must fit inside the runner's 60 s kill (the runner itself is 464c). Calls in the
-# deepest path: the user path makes 4 calls, 2 per group for at most 10 groups (the IAM quota), then 3 more:
-# 4 + 2*10 + 3 = 27 calls. With ONE attempt total (total_max_attempts=1; botocore's client-config max_attempts
-# means retries after the initial request) and 1 s connect + 1 s read per call, 27 x 2 s = 54 s, under 60 s.
-# The role path is 7 calls x 2 s = 14 s. A retry would break the budget (27 x 2 attempts x 2 s = 108 s).
+# Calls in the deepest path: the user path makes 4 calls, 2 per group for at most MAX_USER_GROUPS (IAM's quota),
+# then 3 more: 4 + 2*10 + 3 = 27 calls. With ONE attempt total (total_max_attempts=1; botocore's client-config
+# max_attempts means retries after the initial request) and 1 s connect + 1 s read per call, the timeouts sum to
+# 27 x 2 s = 54 s of socket time. That sum is a sum of per-socket-operation timeouts, NOT a wall-clock bound:
+# urllib3's read timeout runs between consecutive reads (a slow multi-read response can exceed it), DNS does not
+# obey it at all, and TLS work is outside it. The hard wall-clock bound is the runner's 60 s process-group kill
+# (464c). The role path is 7 x 2 s = 14 s of socket time. A retry would break the sum
+# (27 x 2 attempts x 2 s = 108 s). Connect is 1 s because one lost SYN (RFC 6298's initial retransmit) must not
+# widen the sum; a refusal on a lossy link is fail closed, and 464c's first live run may widen it.
 CLIENT_CONFIG = botocore.config.Config(
     connect_timeout=1, read_timeout=1,
     retries={"total_max_attempts": 1, "mode": "standard"})
@@ -84,12 +91,6 @@ REQUEST_FIELDS = frozenset({"version", "source", "role_arn", "external_id", "acc
 SOURCE_FIELDS = frozenset({"access_key_id", "secret_access_key", "session_token"})
 DENIED_CODES = frozenset({"AccessDenied", "AccessDeniedException", "UnauthorizedOperation",
                           "UnauthorizedException"})
-DEFAULT_CHAIN_ENV = (
-    "AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
-    "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN",
-    "AWS_ROLE_SESSION_NAME",
-)
 
 REFUSAL_CODES = frozenset({
     "request_shape", "role_arn_shape",
@@ -393,7 +394,12 @@ def _group_names(response: dict) -> list[str]:
         if not isinstance(name, str) or not 1 <= len(name) <= 128:
             raise Refusal("policy_error")
         names.append(name)
-    return sorted(set(names))
+    names = sorted(set(names))
+    if len(names) > MAX_USER_GROUPS:
+        # IAM's quota is 10 groups per user: more is not the account the proof expects, and the call-count budget
+        # assumes it (r2 minor 3). Refuse before reading any group's policies.
+        raise Refusal("policy_error")
+    return names
 
 
 def policy_document(raw):
@@ -538,13 +544,28 @@ def run(wire, session=None) -> dict:
     return _run_user(request, session)
 
 
+def _silence_descriptor(stdout) -> None:
+    """Point stdout's descriptor at the null device, so the interpreter's flush at exit cannot print a traceback
+    about the closed pipe (the Python signal docs' SIGPIPE recipe; nit 2). A StringIO or a test double without a
+    real descriptor is left alone."""
+    try:
+        descriptor = stdout.fileno()
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, descriptor)
+        finally:
+            os.close(null)
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
 def _emit(stdout, payload: dict, status: int) -> int:
-    """One protocol line; a closed stdout is not a reason to print a traceback or a secret (n1)."""
+    """One protocol line; a closed stdout is not a reason to print a traceback or a secret (n1, nit 2)."""
     try:
         stdout.write(json.dumps(payload, separators=(",", ":")) + "\n")
         stdout.flush()
     except OSError:
-        pass
+        _silence_descriptor(stdout)
     return status
 
 

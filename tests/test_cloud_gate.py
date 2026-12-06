@@ -20,12 +20,14 @@ import io
 import json
 import os
 import socket
+import subprocess
 import sys
 import traceback
 import urllib.parse
 from datetime import date, datetime, timezone
 
 import botocore.httpsession
+import botocore.loaders
 import botocore.session
 import pytest
 import yaml
@@ -88,7 +90,10 @@ ADDITIONS_SHA = hashlib.sha256(
 
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch, tmp_path):
-    """No endpoint, no DNS, no socket: every AWS answer is stubbed (spec §8 l.130)."""
+    """No endpoint, no DNS, no socket: every AWS answer is stubbed (spec §8 l.130). A test that hardens must leave
+    the environment as it found it: this one variable is set by harden_environment and was absent before (r2 minor 2)."""
+    assert "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS" not in os.environ, (
+        "a previous test leaked AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: the fixture's unroutable endpoint stops applying")
     empty = tmp_path / "empty-aws"
     empty.write_text("", encoding="utf-8")
     monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(empty))
@@ -112,6 +117,9 @@ def register_hardened_env(monkeypatch):
             monkeypatch.delenv(name, raising=False)
     for name in PROXY_ENV + TLS_CA_ENV:
         monkeypatch.delenv(name, raising=False)
+    # r2 minor 2: harden_environment also sets this one, which is not AWS_* and may have been absent before the
+    # test. setenv on the absent name records that absence, so teardown deletes whatever harden_environment set.
+    monkeypatch.setenv("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "false")
 
 
 def harden_with(monkeypatch, **env):
@@ -388,6 +396,16 @@ def test_harden_environment_strips_endpoints_tls_proxies_and_the_chain(monkeypat
     assert os.environ["AWS_IGNORE_CONFIGURED_ENDPOINT_URLS"] == "true"
     for name in PROXY_ENV + TLS_CA_ENV:
         assert name not in os.environ, f"{name} survived the hardening"
+    assert not hasattr(helper, "DEFAULT_CHAIN_ENV"), "the unused constant has no reader; it must not come back (nit 5)"
+
+
+def test_a_hardening_test_leaves_no_hardened_variable_behind(monkeypatch):
+    """r2 minor 2: after a test that hardens, teardown restores the environment; AWS_IGNORE_CONFIGURED_ENDPOINT_URLS
+    is the one variable harden_environment sets that was absent before, so it must be gone again (P8)."""
+    with monkeypatch.context() as inner:
+        harden_with(inner, AWS_PROFILE="poisoned")
+        assert os.environ["AWS_IGNORE_CONFIGURED_ENDPOINT_URLS"] == "true"
+    assert "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS" not in os.environ
 
 
 def test_a_real_botocore_session_resolves_the_fixed_endpoints_under_a_poisoned_environment(monkeypatch, tmp_path):
@@ -402,6 +420,8 @@ def test_a_real_botocore_session_resolves_the_fixed_endpoints_under_a_poisoned_e
                 AWS_CA_BUNDLE="/nonexistent/ca2.pem", REQUESTS_CA_BUNDLE="/nonexistent/ca3.pem",
                 HTTPS_PROXY="http://192.0.2.14:3128", AWS_USE_FIPS_ENDPOINT="true")
     session = helper.build_session()
+    # nit 1: the loader must search botocore's built-in data only; deleting register_component left this green.
+    assert session.get_component("data_loader").search_paths == [botocore.loaders.Loader.BUILTIN_DATA_PATH]
     credentials = helper.Credentials(SOURCE_KEY, SOURCE_SECRET, None)
     for service, endpoint in (("sts", "https://sts.us-east-1.amazonaws.com"),
                               ("iam", "https://iam.amazonaws.com")):
@@ -413,16 +433,30 @@ def test_a_real_botocore_session_resolves_the_fixed_endpoints_under_a_poisoned_e
 
 def test_the_helpers_worst_case_fits_the_sixty_second_runner_timeout():
     """Pen ruling: the helper's own worst case must fit in 60 s. The user path is deepest: 4 calls + 2 per group for
-    IAM's 10-group quota + 3 = 27 calls; 27 x 1 attempt x (1 s connect + 1 s read) = 54 s < 60 s. The role path is
-    7 calls x 2 s = 14 s. DNS is outside connect_timeout and is bounded by the runner's kill (464c), not here."""
+    IAM's 10-group quota + 3 = 27 calls; 27 x 1 attempt x (1 s connect + 1 s read) = 54 s of socket time. The role
+    path is 7 calls x 2 s = 14 s. This figure is a sum of per-socket-operation timeouts, not a wall-clock bound:
+    urllib3's read timeout runs between consecutive reads (a slow multi-read response can exceed it), DNS does not
+    obey it, and TLS work is outside it; the hard wall-clock bound is the runner's 60 s process-group kill (464c)."""
     config = helper.CLIENT_CONFIG
+    assert config.connect_timeout == 1 and config.read_timeout == 1, "fail closed: 1 s connect, 1 s read"
     per_call_seconds = config.connect_timeout + config.read_timeout
     attempts = config.retries["total_max_attempts"]
-    user_path_calls = 4 + 2 * 10 + 3
+    user_path_calls = 4 + 2 * helper.MAX_USER_GROUPS + 3
     role_path_calls = 7
     assert attempts == 1
+    assert user_path_calls == 27, "the 27-call figure the comment states"
     assert user_path_calls * attempts * per_call_seconds <= 60
     assert role_path_calls * attempts * per_call_seconds <= 60
+
+
+def test_the_time_budget_comment_states_what_the_bound_really_covers():
+    """r2 minor 3 (a): the comment must not present the 54 s sum as a wall-clock bound; it names the per-read
+    timeouts, DNS and TLS as outside it and the runner's 60 s process-group kill as the hard bound. A text pin,
+    because the claim is text."""
+    source = inspect.getsource(helper)
+    for phrase in ("sum of per-socket-operation timeouts", "DNS", "TLS", "hard wall-clock bound",
+                   "process-group kill"):
+        assert phrase in source, f"the time-budget comment must say {phrase!r}"
 
 
 ROLE_IDENTITY_REFUSALS = [
@@ -781,6 +815,28 @@ def test_user_truncated_list_refuses(op):
     no_pending(*stubs.values())
 
 
+def test_more_than_ten_groups_is_a_policy_error_before_any_group_call():
+    """r2 minor 3 (b): IAM's quota is 10 groups per user, and the 27-call time budget assumes it; an answer with
+    more groups is not the account we expect, so it refuses before reading any group's policies."""
+    log = []
+    session, stubs = user_clients(log)
+    stubs["sts"].add_response("get_caller_identity", identity_response(arn=USER_ARN), {})
+    stubs["iam"].add_response("list_attached_user_policies",
+                              attached(SECURITY_AUDIT, VIEW_ONLY, ADDITIONS_ARN), {"UserName": USER_NAME})
+    stubs["iam"].add_response("list_user_policies", {"PolicyNames": [], "IsTruncated": False},
+                              {"UserName": USER_NAME})
+    groups = [{"Path": "/", "GroupName": f"g{index}", "GroupId": f"AGPAEXAMPLEGROUP{index:02d}",
+               "Arn": f"arn:aws:iam::{ACCT}:group/g{index}",
+               "CreateDate": "2026-01-01T00:00:00+00:00"} for index in range(helper.MAX_USER_GROUPS + 1)]
+    stubs["iam"].add_response("list_groups_for_user", {"Groups": groups, "IsTruncated": False},
+                              {"UserName": USER_NAME})
+    activate(*stubs.values())
+    assert_refused("policy_error", helper.run, wire(role_arn=None), session=session)
+    assert log == ["get_caller_identity", "list_attached_user_policies", "list_user_policies",
+                   "list_groups_for_user"]
+    no_pending(*stubs.values())
+
+
 def test_user_session_token_iam_denial_names_the_way_out():
     """§4 l.76-78 (r2 d): a GetSessionToken session cannot call the IAM list APIs; that denial refuses with a
     named code that tells the operator to use role_arn or the user's long-lived key."""
@@ -886,6 +942,37 @@ def test_a_broken_stdout_returns_the_status_instead_of_a_traceback(monkeypatch):
     assert helper.main(stdin=io.StringIO("{}"), stdout=_BrokenStdout()) == 0
 
 
+def test_a_broken_pipe_is_pointed_at_devnull_so_exit_is_quiet(monkeypatch):
+    """nit 2: _emit's OSError handler must redirect the descriptor; otherwise the interpreter's flush at exit prints
+    'Exception ignored ... BrokenPipeError' to stderr (P7). After main returns, the descriptor names the null device."""
+    register_hardened_env(monkeypatch)
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)
+    pipe_out = os.fdopen(write_fd, "w")
+    try:
+        assert helper.main(stdin=io.StringIO("not json"), stdout=pipe_out) == 1
+        after = os.fstat(pipe_out.fileno())
+        null = os.stat(os.devnull)
+        assert (after.st_dev, after.st_ino) == (null.st_dev, null.st_ino), \
+            "the closed pipe must be replaced by the null device before the interpreter flushes"
+    finally:
+        pipe_out.close()
+
+
+def test_the_helper_exits_quietly_when_its_stdout_pipe_is_gone():
+    """nit 2 end to end (P7): a real helper process whose stdout read end is closed exits with the protocol status
+    and writes nothing to stderr, instead of rc 120 and 'Exception ignored ... BrokenPipeError'."""
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)
+    try:
+        completed = subprocess.run([sys.executable, "-I", helper.__file__], input=b"not json\n",
+                                   stdout=write_fd, stderr=subprocess.PIPE, timeout=60)
+    finally:
+        os.close(write_fd)
+    assert completed.returncode == 1, completed.returncode
+    assert completed.stderr == b"", completed.stderr
+
+
 def test_the_gate_and_the_helper_agree_on_the_canonical_policy_hash():
     """The gate pins one hash form; the helper must compute the same form (spec §4 l.80-82). The non-ASCII, nested
     document catches ensure_ascii drift (m7: all-ASCII samples hid h-canon-ensure-ascii-off)."""
@@ -930,9 +1017,22 @@ def _imported_roots(source):
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
             roots.update(alias.name.split(".")[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            roots.add(node.module.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                # nit 3: a relative import has no package under -I, so it is its own root; the subset test fails.
+                roots.add("<relative>")
+            elif node.module:
+                roots.add(node.module.split(".")[0])
     return roots
+
+
+def test_the_import_boundary_check_flags_relative_imports():
+    """nit 3: `from . import cloudgate` in the helper passes a level-0-only scan but fails at import under -I (no
+    package), refusing every run; the scan must name it instead of skipping it."""
+    assert _imported_roots("from . import cloudgate") == {"<relative>"}
+    assert _imported_roots("from ..gate import x") == {"<relative>"}
+    assert _imported_roots("from scanengine import creds") == {"scanengine"}
+    assert "<relative>" not in _imported_roots(inspect.getsource(helper))
 
 
 def test_the_helper_imports_only_stdlib_and_botocore_and_the_gate_imports_no_aws_sdk():
@@ -985,6 +1085,14 @@ def secret_file(dirpath, name, text, mode=0o600):
     dirpath.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = dirpath / name
     path.write_text(text, encoding="utf-8")
+    os.chmod(path, mode)
+    return path
+
+
+def secret_bytes(dirpath, name, data: bytes, mode=0o600):
+    dirpath.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = dirpath / name
+    path.write_bytes(data)
     os.chmod(path, mode)
     return path
 
@@ -1179,6 +1287,7 @@ def test_gate_output_is_parsed_strictly_and_never_echoes(tmp_path, monkeypatch, 
     exc = assert_refused(code, cloudgate.run_account_gate, site, eng, NOW, lambda request, timeout: line)
     assert_no_leak(leak_texts(exc), SOURCE_SECRET, SESSION_SECRET, SESSION_TOKEN)
     assert exc.__context__ is None, "the secret-bearing line must not ride along as __context__"
+    assert exc.__cause__ is None, "no chain of any kind may carry the line"
 
 
 def test_role_expiration_at_the_edge_of_the_window_is_accepted(tmp_path, monkeypatch):
@@ -1188,6 +1297,35 @@ def test_role_expiration_at_the_edge_of_the_window_is_accepted(tmp_path, monkeyp
     result = cloudgate.run_account_gate(
         site, eng, NOW, lambda request, timeout: ok_line(expiration="2026-12-10T13:05:00+00:00"))
     assert result.expiration == datetime(2026, 12, 10, 13, 5, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("expiry", ["2026-12-10T11:00:00+00:00",     # in the past
+                                    "2026-12-10T13:05:01+00:00"])    # beyond now + 3600 + 300
+def test_an_expiry_outside_the_window_points_at_the_clock(tmp_path, monkeypatch, expiry):
+    """r2 nit 7: the refusal's detail names the machine's clock, not 'the helper did not answer with one line',
+    which points away from the cause."""
+    site, eng = approved(tmp_path / "site", monkeypatch, role_arn=ROLE_ARN)
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+    exc = assert_refused("helper_output", cloudgate.run_account_gate, site, eng, NOW,
+                         lambda request, timeout: ok_line(expiration=expiry))
+    assert "clock" in str(exc)
+
+
+def test_run_account_gate_reads_the_credentials_file_once(tmp_path, monkeypatch):
+    """r2 nit 6: local_check reads the file; run_account_gate must use those credentials instead of reading it a
+    second time (the reviewer's _local_check seam)."""
+    site, eng = approved(tmp_path / "site", monkeypatch)
+    real = cloudgate.read_aws_credentials
+    reads = []
+
+    def counting(path):
+        reads.append(path)
+        return real(path)
+
+    monkeypatch.setattr(cloudgate, "read_aws_credentials", counting)
+    result, calls = run_gate_with(site, eng, monkeypatch, user_line())
+    assert len(reads) == 1, reads
+    assert calls[0][0].source == result.credentials
 
 
 def test_gate_maps_a_known_helper_refusal_to_its_code(tmp_path, monkeypatch):
@@ -1270,6 +1408,8 @@ def test_gate_refuses_an_external_id_without_a_role(tmp_path, monkeypatch):
 
 
 def test_gate_external_id_must_be_utf8(tmp_path, monkeypatch):
+    """r2 minor 1: the external id's bytes must not ride along as __context__ (an audit writer that walks the chain
+    would print the whole id). The decode's failure is held in a sentinel and the refusal raised after the block."""
     directory = tmp_path / "external"
     directory.mkdir(mode=0o700)
     external = directory / "external.bin"
@@ -1277,8 +1417,32 @@ def test_gate_external_id_must_be_utf8(tmp_path, monkeypatch):
     os.chmod(external, 0o600)
     site, eng = approved(tmp_path / "site", monkeypatch, role_arn=ROLE_ARN, external_id_file=external)
     monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
-    assert_refused("external_id_shape", cloudgate.run_account_gate, site, eng, NOW,
-                   lambda request, timeout: ok_line())
+    exc = assert_refused("external_id_shape", cloudgate.run_account_gate, site, eng, NOW,
+                         lambda request, timeout: ok_line())
+    assert exc.__context__ is None and exc.__cause__ is None
+
+
+def test_a_non_utf8_credentials_file_is_refused_outside_the_decode_block(tmp_path):
+    """r2 minor 1: the credential reader's refusal must not carry the UnicodeDecodeError, whose .object is the whole
+    file (P4). Checked at the reader and at the gate, whose step 1 calls it."""
+    directory = tmp_path / "secrets"
+    path = secret_bytes(directory, "bad.ini",
+                        b"[audit]\naws_access_key_id = " + SOURCE_KEY.encode() + b"\n"
+                        + b"aws_secret_access_key = " + SOURCE_SECRET.encode() + b"\n\xff\n")
+    exc = assert_refused("credentials_shape", cloudgate.read_aws_credentials, path)
+    assert exc.__context__ is None and exc.__cause__ is None
+
+
+def test_gate_credentials_file_must_be_utf8_and_carries_no_exception(tmp_path, monkeypatch):
+    """r2 minor 1 at use: local_check reads the credentials file, so the same refusal reaches run_account_gate with
+    no __context__/__cause__."""
+    site, eng = approved(tmp_path / "site", monkeypatch)
+    site.cloud_cred.credentials_file.write_bytes(
+        b"[audit]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\n\xff\n")   # pragma: allowlist secret
+    monkeypatch.setattr(cloudgate, "ADDITIONS_POLICY_SHA256", ADDITIONS_SHA)
+    exc = assert_refused("credentials_shape", cloudgate.run_account_gate, site, eng, NOW,
+                         lambda request, timeout: ok_line())
+    assert exc.__context__ is None and exc.__cause__ is None
 
 
 @pytest.mark.parametrize("bad", [None, "", "xyz", "0" * 63, "0" * 65, 42])
