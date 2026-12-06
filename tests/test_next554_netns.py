@@ -122,6 +122,32 @@ def test_on_root_the_child_sits_in_its_own_namespace_with_lo_only():
         proc.wait(timeout=30)
 
 
+class _NoStr(Exception):
+    """An exception whose own __str__ raises (probe N1 of the 495a r2 review)."""
+
+    def __str__(self) -> str:
+        raise RuntimeError("__str__ itself raised")
+
+
+@pytest.mark.parametrize("error, text", [
+    (ValueError("boom"), "ValueError: boom"),
+    (_NoStr("ignored"), "_NoStr"),
+])
+def test_a_raising_veth_child_body_exits_and_fails_the_parent_cleanly(monkeypatch, error, text):
+    """NEXT 495a r3 nit 4: a body that raises in the forked child (even with a __str__ that raises) reports through
+    the pipe and fails the parent with an AssertionError; nothing from the child reaches pytest's own run."""
+    monkeypatch.setattr(os, "unshare", lambda flags: None)         # no namespace needed: only the child's shape is tested
+    monkeypatch.setattr(netns, "make_veth_pair", lambda: None)
+    monkeypatch.setattr(netns.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+
+    def body():
+        raise error
+
+    with pytest.raises(AssertionError) as caught:
+        netns.run_in_veth(body, timeout=30)
+    assert f"the veth child failed: {text}" in str(caught.value)
+
+
 def netdev_names(pid: int) -> list[str]:
     """The interface names of /proc/<pid>/net/dev (two header lines, then `name: counters` per interface)."""
     lines = Path(f"/proc/{pid}/net/dev").read_text().splitlines()
