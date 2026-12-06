@@ -14,6 +14,7 @@ Fakes only: no socket opens, no real nuclei (one test starts a shell script that
 import ast
 import dataclasses
 import functools
+import inspect
 import json
 import os
 import threading
@@ -128,7 +129,8 @@ def g(tmp_path, wire):
     guard = make(tmp_path)
     guard.runs = []
 
-    def fake_run(tool, args, argv, log_name, timeout, left, on_start=None, env_extra=None):
+    def fake_run(tool, args, argv, log_name, timeout, left, on_start=None,
+                 stdout=None, finish=None, env_extra=None):
         guard.runs.append({"tool": tool, "argv": list(argv), "timeout": timeout, "left": left,
                            "log": log_name, "env_extra": env_extra})
         if on_start is not None:
@@ -140,6 +142,20 @@ def g(tmp_path, wire):
     guard._run = fake_run
     guard._exclusion_list = lambda: EXCL
     return guard
+
+
+REAL_RUN_PARAMS = ["tool", "args", "argv", "log_name", "timeout", "left", "on_start", "stdout", "finish", "env_extra"]
+
+
+def test_the_run_fakes_take_exactly_the_real_run_keywords(g):
+    """r3 nit 6: a fake wider (or narrower) than Guard._run can hide a TypeError; pin the real keyword list and the
+    fixture fake's signature to it, kinds and defaults included."""
+    real = inspect.signature(Guard._run).parameters
+    assert list(real) == ["self", *REAL_RUN_PARAMS]
+    fake = inspect.signature(g._run).parameters
+    assert list(fake) == REAL_RUN_PARAMS
+    for name, param in fake.items():
+        assert param.kind == real[name].kind and param.default == real[name].default, name
 
 
 def read_all(g, ip):
@@ -755,7 +771,8 @@ def test_no_deep_step_when_the_call_never_started(g, wire, monkeypatch):
 def test_a_nonzero_exit_still_ends_the_deep_step(g, wire):
     ready(g, PAN)
 
-    def fail_run(tool, args, argv, log_name, timeout, left, on_start=None, env_extra=None):
+    def fail_run(tool, args, argv, log_name, timeout, left, on_start=None,
+                 stdout=None, finish=None, env_extra=None):
         g.runs.append({"tool": tool, "argv": list(argv)})
         if on_start is not None:
             on_start()

@@ -73,41 +73,68 @@ def run(ctx: StageContext) -> StageResult:
     return result
 
 
-def _name_addresses(ctx: StageContext) -> tuple[str, ...]:
+def sweep_addresses(scope, target_range: str, local_ips, links, targets) -> list[str]:
+    """The addresses to sweep: the range's in-scope hosts, plus every address a name resolved to, each once and
+    address-sorted — an edge inside the range too is swept once, not twice. No range (a name-only run) is nothing
+    to expand, not an empty range: scope.hosts("") raises. NEXT 495a moved this body out of `_sweep_list`/
+    `_name_addresses` so the listener's T is this same list, and the two cannot drift (§5.1, R3-n2); fragile
+    hosts are kept, since the listener sends nothing."""
+    named = _name_addresses_in(scope, links, targets)
+    hosts = (set(scope.hosts(target_range, exclude=local_ips, links=links))
+             if target_range else set())
+    # NEXT 434: a name that resolves to a link's broadcast or network address is no host either
+    return sorted((hosts | set(named)) - link_edges(links), key=ip_key)
+
+
+def _name_addresses_in(scope, links, targets) -> tuple[str, ...]:
     """What this run's name targets resolved to and its scope still allows, address-sorted: a name
     that resolved to a denied address was dropped at run start (scanengine.resolve) and scope.allows
     is the same test again here, so a denied address is never swept."""
-    edges = link_edges(ctx.links)       # NEXT 434: never a link's broadcast or network address, swept or always_live
-    return tuple(sorted({a for t in ctx.targets for a in t.addresses if ctx.scope.allows(a) and a not in edges},
+    edges = link_edges(links)       # NEXT 434: never a link's broadcast or network address, swept or always_live
+    return tuple(sorted({a for t in targets for a in t.addresses if scope.allows(a) and a not in edges},
                         key=ip_key))
 
 
+def _name_addresses(ctx: StageContext) -> tuple[str, ...]:
+    """`_name_addresses_in` for this stage's own context (derive's always_live addresses)."""
+    return _name_addresses_in(ctx.scope, ctx.links, ctx.targets)
+
+
 def _sweep_list(ctx: StageContext) -> list[str]:
-    """The addresses to sweep: the range's in-scope hosts, plus every address a name resolved to,
-    each once and address-sorted — an edge inside the range too is swept once, not twice. No range
-    (a name-only run) is nothing to expand, not an empty range: scope.hosts("") raises."""
-    hosts = (set(ctx.scope.hosts(ctx.target_range, exclude=ctx.local_ips, links=ctx.links))
-             if ctx.target_range else set())
-    # NEXT 434: a name that resolves to a link's broadcast or network address is no host either
-    return sorted((hosts | set(_name_addresses(ctx))) - link_edges(ctx.links), key=ip_key)
+    """The stage's sweep list: `sweep_addresses` with this run's own values."""
+    return sweep_addresses(ctx.scope, ctx.target_range, ctx.local_ips, ctx.links, ctx.targets)
 
 
-def _on_link_iface(ctx: StageContext) -> str | None:
-    """The scanner's interface when the whole range sits on that interface's subnet, else None
+def link_of(addrs_text: str, scanner_ip: str | None, target_range: str
+            ) -> tuple[str, ipaddress.IPv4Network] | None:
+    """The scanner's interface and subnet when the whole range sits on that interface's subnet, else None
     (including when the scanner address is on no listed interface: never guess one).
 
     Read strictly, like every other range (ONE-LIST #12): a run refuses a `--range` with host bits
     before a stage starts (`scanengine/cli.py:cmd_run`), so a range arriving here that is not a
-    network address is no range to sit on rather than a block to widen into."""
+    network address is no range to sit on rather than a block to widen into. Shared by `_on_link_iface`
+    and cli (NEXT 495 §5.1): the listener's `link_net` is this entry's subnet."""
     try:
-        target = ipaddress.IPv4Network(ctx.target_range)
+        target = ipaddress.IPv4Network(target_range)
     except ValueError:
         return None        # a name run has no range to sit on: ARP is off-link, so no arp-scan call
-    entry = parse_ip_addr(ctx.read_addrs()).get(ctx.scanner_ip or "")
+    entry = parse_ip_addr(addrs_text).get(scanner_ip or "")
     if entry is None:
         return None
     iface, net = entry
-    return iface if target.subnet_of(net) else None
+    return (iface, net) if target.subnet_of(net) else None
+
+
+def _on_link_iface(ctx: StageContext) -> str | None:
+    """The scanner's interface when the whole range sits on that interface's subnet (link_of's rule).
+    A range that does not parse returns None before the host addresses are read (r2 F12: a name-only
+    run never ran `ip -4 -o addr show`, and a raising read must not escape the stage)."""
+    try:
+        ipaddress.IPv4Network(ctx.target_range)
+    except ValueError:
+        return None        # a name run has no range to sit on: no arp-scan call, nothing to read
+    found = link_of(ctx.read_addrs(), ctx.scanner_ip, ctx.target_range)
+    return found[0] if found is not None else None
 
 
 def _arp_scan(ctx: StageContext, targets: list[str]) -> tuple[str, dict[str, str]]:
