@@ -248,7 +248,8 @@ function oldStopLine(r, run) {
 async function stopEarlier(o) {
   offerOut = true; offerAsk = false;
   let r = null;
-  try { r = await send({ action: 'stop', run: o.run_id }); } finally { offerOut = false; }
+  // r1 n6: the offer's own site goes with it, and the server acts only when its offer names exactly that (site, run)
+  try { r = await send({ action: 'stop', run: o.run_id, site: o.site }); } finally { offerOut = false; }
   if (r === null) return;
   stopSaid = oldStopLine(r, o.run_id);
   if (onStopAsked) { try { onStopAsked(); } catch { /* the top bar reads at its own pace */ } }

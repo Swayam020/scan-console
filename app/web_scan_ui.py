@@ -161,12 +161,15 @@ def _cancel(c: Console, answer: str, **others: str) -> Response:
     return _answer(200, {"cancelled": answer})
 
 
-def _stop(c: Console, run: str, **others: str) -> Response:
+def _stop(c: Console, run: str, *, site: str = "", **others: str) -> Response:
     """The stop click: `run` handed to `stop_own` verbatim (an empty one is stale without a call).
-    Any other click field is a 400 and nothing is called. Whatever `stop_own` raises is logged by its
-    class and answered `not_stopped`: a stop that cannot say it stopped never reads as stopped. On its
-    `stale` answer alone (NEXT 468), `stop_stale_run` cleans a dead engine's run and the answer says
-    what it cleared; a cleanup that raises is answered `not_stopped` by class, never as cleaned."""
+    Any other click field is a 400 and nothing is called; `site` is the one a refused start's
+    offered Stop carries (r1 n6), and the cleanup requires it to match the offer. Whatever `stop_own`
+    raises is logged by its class and answered `not_stopped`: a stop that cannot say it stopped never
+    reads as stopped. On its `stale` answer alone (NEXT 468), `stop_stale_run` cleans a dead engine's
+    run and the answer says what it cleared; a cleanup that raises is answered `not_stopped` by class,
+    never as cleaned. While any stop of this console is already out (`stop_out()` with no names, r1
+    n2: a cleanup from another tab), a second Stop answers `stopping`, not `stale`, and runs none."""
     if any(others.values()):
         return _answer(400, {"error": "fields", "detail": STOP_FIELDS_SENT})
     if not run:
@@ -181,13 +184,17 @@ def _stop(c: Console, run: str, **others: str) -> Response:
     if result in STOPPED:
         return _answer(202, {"stopped": run, "status": result})
     if result == "stale":                   # NEXT 468: the engine is already dead; clear what it left
+        if c.manager.stop_out():            # r1 n2: another tab's cleanup is out: it, not this click, clears the run
+            return _answer(409, {"error": "stopping", "detail": STOP_REFUSED["stopping"]})
         try:
-            report = c.manager.stop_stale_run(run)
-        except Exception as exc:            # noqa: BLE001 — fail closed, the text never shown
+            report = c.manager.stop_stale_run(run, site=site or None)
+        except Exception as exc:            # noqa: BLE001 — fail closed, the text never shown; broad: fail closed: the cleanup's own text is never shown
             LOG.error("dead-engine cleanup of run %r failed (%s)", run, type(exc).__name__, exc_info=True)
             return _answer(409, {"error": "not_stopped", "detail": STOP_REFUSED["not_stopped"]})
         if report is not None:
             return _cleanup_answer(run, report)
+        if c.manager.stop_out():            # r1 n2: a cleanup that started meanwhile is out: not today's stale answer
+            return _answer(409, {"error": "stopping", "detail": STOP_REFUSED["stopping"]})
     return _answer(409, {"error": result if result in STOP_REFUSED else "not_stopped",
                          "detail": STOP_REFUSED.get(result, STOP_REFUSED["not_stopped"])})
 

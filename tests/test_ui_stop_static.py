@@ -70,7 +70,7 @@ def test_one_post_per_click_never_resent():
     assert stop.index("if (pending) return;") < stop.index("pending = true;") < stop.index("postAnswer(")
     assert "yes.disabled = true; keep.disabled = true;" in stop
     assert stop.count("postAnswer(") == 1 and code.count("postAnswer(") == 1
-    assert ("postAnswer('/ui/scan', new URLSearchParams({ action: 'stop', run: runId, token: token || '' }), STOP_WAIT_MS)") in stop
+    assert ("postAnswer('/ui/scan', new URLSearchParams({ action: 'stop', run: runId, site, token: token || '' }), STOP_WAIT_MS)") in stop
     assert "const STOP_WAIT_MS = 150000;" in code
     assert not re.search(r"\b(setTimeout|setInterval|for|while|do)\b", stop), "no timer or loop around the POST"
     assert "fetch" not in code and "postForm" not in code

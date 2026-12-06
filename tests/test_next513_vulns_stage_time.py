@@ -354,11 +354,8 @@ def test_authorisation_screen_never_asks_for_vulns(tmp_path, monkeypatch):
 # --- what the reader sees -------------------------------------------------------------------------------
 
 def test_the_split_counts_are_internal_and_not_printed():
-    from app import views
+    # the console's count words (views.counts_text) went with the run page (NEXT 458a); the CLI's stage line is left
     counts = {"inventory_build_s": 12, "lookup_s": 5, "matches": 2, "actual_s": 17, "estimate_s": 20}
-    text = views.counts_text(counts)
-    assert "inventory build s" not in text and "lookup s" not in text
-    assert "estimate 20 s" in text and "took 17 s" in text and "matches 2" in text
     line = cli.stage_line("vulns", StageState("done", counts=counts))
     assert "inventory_build_s" not in line and "lookup_s" not in line
 

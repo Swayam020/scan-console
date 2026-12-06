@@ -141,7 +141,8 @@ export function mount(before, { site, runId, token, live }) {
     show('stopping');
     let r = false;
     try {
-      r = await postAnswer('/ui/scan', new URLSearchParams({ action: 'stop', run: runId, token: token || '' }), STOP_WAIT_MS);
+      // r1 n6: this bar's site goes too; the dead run's cleanup acts only when its offer names exactly that (site, run)
+      r = await postAnswer('/ui/scan', new URLSearchParams({ action: 'stop', run: runId, site, token: token || '' }), STOP_WAIT_MS);
     } finally {
       pending = false;
       const key = answerKey(r);

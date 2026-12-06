@@ -23,6 +23,8 @@ from scanengine.site import SiteError, load_site
 from scanengine.sitelock import LockHeld, acquire, acquire_print
 
 router = APIRouter()
+LOG = logging.getLogger("scan-console.runs")           # main's record_remade warning below (merge fallout: its definition
+                                                      # sat in the old run page, which NEXT 458a deleted)
 
 # What /files may serve, in the order /ui Reports lists them (loopback only). Everything else a run folder holds —
 # audit.jsonl, the stage logs, run.json.tmp, the rule-stats.json.tmp its atomic write renames —
@@ -192,9 +194,9 @@ def make_report(request: Request, site: str, run_id: str, token: str = Form(defa
             except OSError as exc:
                 LOG.warning("report made, run.json not updated (%s): site %s run %s", type(exc).__name__, site, run_id)
         except report.PrintError as exc:
-            raise HTTPException(status_code=503, detail=str(exc))
+            raise HTTPException(status_code=503, detail=str(exc)) from None
         except report.ReportError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(status_code=409, detail=str(exc)) from None
         finally:
             printing.release()                     # freed whichever way the print went
     finally:

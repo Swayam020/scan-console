@@ -667,6 +667,117 @@ def test_m3_recover_and_status_read_a_recycled_engine_pid_as_no_engine(runs_root
     assert RunState.load(run_dir).state == "interrupted"
 
 
+# -- r1 nits and minor A (critical review 0a36ce73) -----------------------------------------------------------
+
+def _count_engine_pid_reads(monkeypatch):
+    """Every S1 read of an engine.pid this call makes, recorded at the module's one reader."""
+    reads = []
+    real = manager_module._read_small
+
+    def counting(path, cap):
+        if os.path.basename(path) == "engine.pid":
+            reads.append(path)
+        return real(path, cap)
+    monkeypatch.setattr(manager_module, "_read_small", counting)
+    return reads
+
+
+def test_n3_one_read_decides_each_engine_pid_question(runs_root, fake_proc, monkeypatch):
+    """r1 n3: engine.pid is opened once per decision, not once by `_engine_pid_alive` and again by
+    `_engine_pid_unreadable`: the dead-run check, the dead-engine stop and the two wrappers each make one
+    S1 read, so no TOCTOU window sits between them."""
+    run_dir = running_folder(runs_root, tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4411)
+    seen = fake_proc(leaders={4411}, exes={4411: "/usr/bin/nmap"})
+    reads = _count_engine_pid_reads(monkeypatch)
+    m = ScanManager(runs_root)
+    with m._lock:
+        assert m._dead_run_locked(run_dir)[:2] == (True, manager_module.DEAD_RUN_LEFT_RUNNING)
+    assert len(reads) == 1, reads
+    reads.clear()
+    assert m._stop_dead_engine(SITE, RUN_ID) is True and seen.killed == [4411]
+    assert len(reads) == 1, reads
+    reads.clear()
+    assert ScanManager._engine_pid_alive(run_dir) is False
+    assert len(reads) == 1, reads
+    reads.clear()
+    assert manager_module._engine_pid_unreadable(run_dir) is False
+    assert len(reads) == 1, reads
+
+
+def test_n3_an_unreadable_engine_pid_is_read_once_for_the_stale_stop(runs_root, fake_proc, monkeypatch):
+    """r1 n3: the stale cleanup's own unchecked path reads engine.pid once (`_dead_run_locked`'s tri-state
+    read it needs; the separate `_engine_pid_unreadable` open is gone), and kills nothing."""
+    run_dir = running_folder(runs_root, tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4421)
+    seen = fake_proc(leaders={4421}, exes={4421: "/usr/bin/nmap"})
+    pid = _engine_pid_kind(run_dir, "fifo")
+    reads = _count_engine_pid_reads(monkeypatch)
+    try:
+        report = ScanManager(runs_root).stop_stale_run(RUN_ID)
+    finally:
+        _release_fifo(pid)
+    assert report == {"cleared": 0, "already_gone": 0, "left": 0, "junk": 0, "unchecked": True}, report
+    assert len(reads) == 1, reads
+    assert seen.killed == [] and RunState.load(run_dir).state == "running"
+
+
+def test_n2_stop_out_with_no_names_answers_whether_any_stop_is_out(runs_root):
+    """r1 n2: the route asks `stop_out()` with no names: any stop of this console still out (a dead
+    engine's cleanup included) answers `stopping`; the named form is unchanged."""
+    m = ScanManager(runs_root)
+    assert m.stop_out() is False
+    m._stop_running = {"site": SITE, "run_id": RUN_ID, "kind": None}
+    assert m.stop_out() is True
+    assert m.stop_out(SITE, RUN_ID) is True and m.stop_out(OTHER_SITE, RUN_ID) is False
+    m._stop_running = None
+    assert m.stop_out() is False
+
+
+def test_n4_the_unchecked_words_name_engine_pid_too():
+    """r1 n4: DEAD_RUN_UNCHECKED is said for a tool record that cannot be read AND for an engine.pid that
+    cannot be (MF1); the sentence now names both, as the runbook does, and stays inside the page's limit."""
+    words = manager_module.DEAD_RUN_UNCHECKED
+    assert "engine.pid" in words and "tool record" in words and "cannot be read" in words
+    assert len(words) < 200
+
+
+def test_n6_a_site_carrying_stop_cleans_only_the_run_the_offer_names(runs_root, fake_proc):
+    """r1 n6: an offered Stop carries its site, and the cleanup acts only when `_stop_needed` names exactly
+    (site, run id). The same id dead in two sites: the offer's site's run is cleaned, the other folder is not
+    touched; with no offer, a site-carrying stop cleans nothing (never guessed)."""
+    offered = running_folder(runs_root, tools=RUN_TOOLS)
+    plant_pgids(offered, 4431)
+    other = running_folder(runs_root, site=OTHER_SITE, tools=RUN_TOOLS)
+    plant_pgids(other, 4432)
+    seen = fake_proc(leaders={4431, 4432}, exes={4431: "/usr/bin/nmap", 4432: "/usr/bin/nmap"})
+    m = ScanManager(runs_root)
+    assert m.stop_stale_run(RUN_ID, site=OTHER_SITE) is None        # no offer: never guessed
+    m._stop_needed = {"site": SITE, "run_id": RUN_ID}
+    assert m.stop_stale_run(RUN_ID, site=OTHER_SITE) is None        # the offer names another site
+    assert seen.killed == [] and RunState.load(other).state == "running"
+    report = m.stop_stale_run(RUN_ID, site=SITE)
+    assert report == {"cleared": 1, "already_gone": 0, "left": 0, "junk": 0, "unchecked": False}
+    assert seen.killed == [4431]
+    assert RunState.load(offered).state == "stopped" and RunState.load(other).state == "running"
+    assert m.stop_stale_run(RUN_ID, site="../x") is None            # a name that cannot climb
+
+
+def test_minor_a_a_live_pid_whose_argv_cannot_be_read_is_unchecked_never_killed(runs_root, fake_proc):
+    """r1 Minor A (fail closed, as SAFETY NEXT 187's `_engine_gone` reads it): engine.pid names a live pid whose
+    argv cannot be read, so the engine cannot be told from one: never a dead engine on the kill paths. A live
+    recorded group refuses the start as unchecked and offers no Stop; the Stop kills and rewrites nothing."""
+    run_dir = running_folder(runs_root, tools=RUN_TOOLS, pid=os.getpid())
+    plant_pgids(run_dir, 4441)
+    seen = fake_proc(leaders={4441}, exes={4441: "/usr/bin/nmap"}, argvs={})   # a live pid, no argv readable
+    m = ScanManager(runs_root)
+    assert _refusal(m) == ("ToolLeftRunning", manager_module.DEAD_RUN_UNCHECKED, SITE, RUN_ID)
+    assert m.stop_needed() is None
+    assert m.stop_stale_run(RUN_ID) == {"cleared": 0, "already_gone": 0, "left": 0, "junk": 0, "unchecked": True}
+    assert m._stop_dead_engine(SITE, RUN_ID) is False
+    assert seen.killed == [] and RunState.load(run_dir).state == "running"
+
+
 def test_m1_the_runbook_gives_the_same_way_out():
     """The runbook's dead-engine lines say what the refusal says: a tool record that cannot be read gets no Stop; check by
     hand that none of its tools runs, then a console restart clears it."""

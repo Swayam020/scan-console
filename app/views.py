@@ -5,6 +5,8 @@ from app.rundata import COMPLETE
 from scanengine.run import left_out_labels
 from scanengine.text import plural              # re-exported: templates use it as a filter
 
+__all__ = ["plural"]                            # the re-export is this module's public surface (app/console.py's filter)
+
 # A run goes running -> done | partial | stopped | interrupted; failed is the manager's word for an
 # engine that died before it could write a final run.json (Task 3), and unreadable is its word for a
 # run folder whose run.json it cannot parse at all (item 7: listed, never hidden). starting is never

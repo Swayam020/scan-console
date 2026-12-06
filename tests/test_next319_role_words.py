@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+from node_timeout import NODE_TIMEOUT                                  # noqa: E402  (merge fallout: main's hang guard)
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node     # noqa: E402
 from scanengine import report_main                                     # noqa: E402
 

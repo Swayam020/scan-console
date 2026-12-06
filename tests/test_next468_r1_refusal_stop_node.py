@@ -261,7 +261,8 @@ def test_the_refusals_stop_confirms_then_posts_one_stop_for_that_run_and_says_wh
     asked = _at(log, "press data-sc-oldstop")
     assert asked["pageConfirm"] is True and len(asked["posts"]) == 1, asked          # a confirm first: nothing sent yet
     done = _at(log, "press data-sc-oldstop-yes")
-    assert done["posts"][1:] == [{"action": "stop", "run": RID, "token": "tok"}], done   # one POST, that run, no other field
+    # one POST, that run and the offer's own site (r1 n6), and nothing else
+    assert done["posts"][1:] == [{"action": "stop", "run": RID, "site": SITE, "token": "tok"}], done
     assert "The tool processes the earlier scan left behind were stopped." in done["body"], done
     assert done["pageStop"] is False and done["reloads"] == 0
     later = log[-1]                                      # the top bar's Stop reads again (stopAsked) and drops its button

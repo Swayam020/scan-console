@@ -311,25 +311,51 @@ def test_a_forced_stop_kills_exactly_this_runs_groups(kind, qs, runs_root, owned
     The leader check (a recycled pid) is pinned by the unit tests in tests/test_manager.py:485-503
     (`test_a_reused_pid_is_not_killed_and_says_so`, `..._no_longer_leads_its_own_session_...`), not
     here with a `sleep` decoy: the fakes record `sleep` as the run's tool, so correct code kills one
-    (I-3)."""
-    other = plant_own_folder(runs_root, OTHER_ID, site=OTHER_SITE)
-    # NEXT 468 (468-BLOCK-3D): a decoy run.json still `running` with a live recorded group now refuses every start, over a
-    # dead engine (the dead-run refusal) or a live one (r1 m3: the one engine identity check, so a live engine is a running
-    # scan). The decoy is therefore a run that reads stopped: this test asks only that the stop never reads another folder
-    doc = json.loads((other / "run.json").read_text())
-    doc["state"] = "stopped"
-    (other / "run.json").write_text(json.dumps(doc))
-    theirs = owned()
-    (other / "tool-pgids").write_text(f"{theirs.pid}\n")
+    (I-3).
+
+    r1 n5: the decoy run.json stays `running` over a live engine-argv process, planted after this console's own start
+    so it is no refused start. A forced stop that wrote `stopped` into another folder would now be caught (the check
+    the old `stopped` decoy gave up).
+
+    The live engine-argv process is tests/fake_quickstart.py held before it does anything (FAKE_QS_HOLD names a file
+    this test never creates): under P3-C2-25N only a repo fake may be launched with `-m scanengine.cli` in its argv
+    (tests/conftest.py), and is_engine_argv reads the fakes' argv as an engine on purpose. Its cmdline is exactly the
+    engine's, it writes nothing while held, and this test kills it at the end."""
     o = Own(qs, kind, stop_grace=0.5)
     run = o.start({"FAKE_IGNORE_SIGINT": "1"})
-    ours = tool_pgids(run.run_dir)
-    assert o.m.stop_own(run.run_id) == "stopped"
-    assert wait_until(lambda: not any(alive(p) for p in ours)), "a group of this run survived"
-    assert alive(theirs.pid), "a group of another run folder was killed"
-    assert ("killpg", run.proc.pid, signal.SIGKILL) in sent          # the forced path ran
-    assert all(pid != theirs.pid for _, pid, _ in sent)
-    assert run_state(other) == "stopped"                             # its run.json untouched
+    other = plant_own_folder(runs_root, OTHER_ID, site=OTHER_SITE)
+    fake = Path(__file__).resolve().parent / "fake_quickstart.py"
+    decoy_engine = subprocess.Popen([sys.executable, str(fake), "-m", "scanengine.cli", "quickstart",
+                                     "--json", "--site-per-network", "--run-id", OTHER_ID],
+                                    env={**os.environ, "SCAN_RUNS_DIR": str(runs_root),
+                                         "SCAN_SITES_DIR": str(runs_root),
+                                         "FAKE_QS_HOLD": str(other / "never-created")},
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        (other / "engine.pid").write_text(f"{decoy_engine.pid}\n")
+        theirs = owned()
+        (other / "tool-pgids").write_text(f"{theirs.pid}\n")
+        ours = tool_pgids(run.run_dir)
+        assert o.m.stop_own(run.run_id) == "stopped"
+        assert wait_until(lambda: not any(alive(p) for p in ours)), "a group of this run survived"
+        assert alive(theirs.pid), "a group of another run folder was killed"
+        assert alive(decoy_engine.pid), "another run folder's live engine was killed"
+        assert o.m._is_engine(decoy_engine.pid) is True                  # a live engine-argv process
+        assert ("killpg", run.proc.pid, signal.SIGKILL) in sent          # the forced path ran
+        assert all(pid != theirs.pid for _, pid, _ in sent)
+        assert all(pid != decoy_engine.pid for _, pid, _ in sent)
+        assert run_state(other) == "running"                             # its run.json untouched
+    finally:
+        try:
+            REAL_KILLPG(decoy_engine.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            decoy_engine.wait(timeout=WAIT)
+        except subprocess.TimeoutExpired:
+            decoy_engine.kill()
+        decoy_engine.wait(timeout=30)
 
 
 def test_stop_own_kills_a_leaderless_group_before_it_says_stopped(runs_root, forked_group, owned, sent):
@@ -500,6 +526,49 @@ def test_two_stops_send_one_sigint(kind, qs, runs_root, sent):
     assert sorted(results) == ["stopped", "stopping"]
     assert classic == [True]
     assert sigints(sent) == [("send_signal", run.proc.pid, signal.SIGINT)]
+
+
+# --- r1 n1 (critical review 0a36ce73): no stop overwrites another's record ---------------------------
+
+CLEANUP = {"site": OTHER_SITE, "run_id": OTHER_ID, "kind": None}     # a dead-engine cleanup's `_stop_running`
+
+
+@KINDS
+def test_r1_n1_a_stop_of_our_own_run_never_overwrites_a_cleanup_still_out(kind, runs_root, owned, sent):
+    """r1 n1: while a stale cleanup waits (`_stop_running` names it, kind None), stop_own of this console's
+    own run answers `stopping` and sends nothing; the direct stop() answers True without signalling; neither
+    overwrites the cleanup's own record (its finally clears it)."""
+    plant_own_folder(runs_root)
+    sleeper = owned()
+    m = ScanManager(runs_root, clock=CLOCK, stop_grace=0.1)
+    hand_slot(m, kind, StubProc(sleeper.pid, sent, dies_on_sigint=True))
+    m._stop_running = CLEANUP
+    assert m.stop_own(STUB_ID) == "stopping"
+    assert sent == [] and alive(sleeper.pid)
+    assert m._stop_running is CLEANUP
+    assert m.stop(SITE, STUB_ID) is True
+    assert sent == [] and alive(sleeper.pid)
+    assert m._stop_running is CLEANUP
+    assert run_state(runs_root / SITE / STUB_ID) == "running"
+
+
+def test_r1_n1_a_stop_sequence_clears_only_its_own_record(runs_root, owned, sent, monkeypatch):
+    """r1 n1: `_run_stop_sequence` clears `_stop_running` only when it is the record of the slot it stopped; a
+    cleanup's record is left alone, and the failed-stop record it writes is the slot's own (never a kind None)."""
+    plant_own_folder(runs_root)
+    sleeper = owned()
+    m = ScanManager(runs_root, clock=CLOCK, stop_grace=0.1)
+    slot = hand_slot(m, "classic", StubProc(sleeper.pid, sent, dies_on_sigint=True))
+    run_dir = runs_root / SITE / STUB_ID
+    monkeypatch.setattr(m, "_stop_sequence", lambda slot, proc, run_dir: "stopped")
+    m._stop_running = CLEANUP
+    assert m._run_stop_sequence(slot, slot["proc"], run_dir) == "stopped"
+    assert m._stop_running is CLEANUP                                  # another stop's record is not ours to clear
+    m._stop_running = m._stop_record(slot)
+    monkeypatch.setattr(m, "_stop_sequence", lambda slot, proc, run_dir: None)
+    assert m._run_stop_sequence(slot, slot["proc"], run_dir) is None
+    assert m._stop_running is None
+    assert m.last_stop_failed == {"site": SITE, "run_id": STUB_ID, "kind": "classic", "launched": False}
 
 
 # --- S11 stopped means the tools are gone ------------------------------------------------------------

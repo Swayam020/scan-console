@@ -12,6 +12,8 @@ import json
 import re
 import shutil
 
+import pytest
+
 from app.feedview import free_authorisation
 from app.manager import ScanRequest
 from scanengine import acktext
