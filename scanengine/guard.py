@@ -322,6 +322,11 @@ TIER_PROBE_S = 10                # the probe's time limit (as tools' identity pr
 OMIT_RAW_LINE = "-or, -omit-raw "  # the help line that proves -omit-raw (the deprecated -irr line does not count)
 TIER_MAX_TEMPLATES = 10          # v6 §2.4: at most 10 -t per call (tierselect.BATCH)
 TIER_CALL_S = 60                 # v6 §2.4 MF-2: every tier deep call capped at 60 s; a shorter window still wins
+# NEXT 343 T8 review r0 MINOR-a (spec v6 §5.3/§6): the most the guard's own work can add after the stage's last budget test —
+# the tier door's health check (the light gap, then a lightwire wall), the tier call's cap, then the final check (its pause and
+# wall). Derived, one place, so the stage's phase bound can never be a remembered number that drifts from these constants.
+TIER_PHASE_OVERHEAD_S = (LIGHT_GAP_S + lightwire.WALL_S + TIER_CALL_S
+                         + healthjudge.FINAL_DELAY_S + healthjudge.FINAL_WALL_S)
 TIER_RPS = 2                     # v6 §2.4: -rl 2 -c 1 (a lower intensity value still wins)
 TIER_LOG = "nuclei-tier.log"
 RUN_STOP_DEVICES = 3             # v6 §3 Ruling 2: 3 health-stopped devices stop every tier deep step
@@ -1813,11 +1818,23 @@ class Guard:
 
     def tier_entries(self) -> tuple:
         """The tier nuclei door's own run list (made once per guard; the door checks every path again), or Refused: tiers
-        off, the run stopped or its window ended (both before any probe), or the list's own error."""
+        off, the run stopped or its window ended (both before any probe), the auto-fragile hand-off held, the plan
+        withdrawn or no plan at all (review r0 MINOR-d: the same gate as the door, each refusal audited), or the list's
+        own error."""
+        args: list[str] = []
         if tiers.FRAGILE_TIERS_ON is not True:
-            raise Refused("fragile tiers are off (shadow mode): no tier list")
-        self._still_running(TIERNUCLEI, [])
-        made, _dest = self._tier_run_list()
+            self._tier_refuse(args, "fragile tiers are off (shadow mode): no tier list")
+        self._still_running(TIERNUCLEI, args)
+        with self._lock:
+            why = (HANDOFF_REFUSAL if self._handoff else TIER_WITHDRAWN if self._tier_withdrawn else
+                   "no light-read plan: a tier list needs the guard's own plan first"
+                   if self._light_plan is None or self._tier_plan is None else None)
+        if why is not None:
+            self._tier_refuse(args, why)
+        try:
+            made, _dest = self._tier_run_list()
+        except Refused as exc:
+            self._tier_refuse(args, str(exc))
         return tuple(made)
 
     def tier_templates(self) -> dict:

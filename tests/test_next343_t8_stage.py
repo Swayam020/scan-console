@@ -112,11 +112,40 @@ def test_tier_entries_is_the_doors_own_run_list(g, wire):
     assert g.tier_entries() == made and len(wire["probes"]) == 1          # made once
 
 
-def test_tier_entries_refused_while_tiers_are_off_and_no_probe_runs(g, wire, monkeypatch):
+def test_tier_entries_refused_while_tiers_are_off_and_no_probe_runs(g, wire, monkeypatch, tmp_path):
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     with pytest.raises(Refused, match="shadow mode"):
         g.tier_entries()
+    assert wire["probes"] == []                                       # no nuclei help probe
+    refused = [x for x in audit(tmp_path) if x.get("result") == "REFUSED"]
+    assert refused and refused[-1]["tool"] == "tiernuclei"            # MINOR-d: the off refusal is audited
+
+
+def test_tier_entries_refused_during_the_hand_off_hold_and_audited(g, wire, tmp_path):
+    """MINOR-d: the same gate as the door — held, withdrawn or no plan refuses the list before any probe, audited."""
+    build(g)
+    g.hold_handoff()
+    before = list(wire["probes"])
+    with pytest.raises(Refused, match="hand-off"):
+        g.tier_entries()
+    assert wire["probes"] == before
+    assert [x for x in audit(tmp_path) if x.get("result") == "REFUSED"][-1]["tool"] == "tiernuclei"
+
+
+def test_tier_entries_refused_with_the_plan_withdrawn_and_audited(g, wire, tmp_path):
+    build(g)
+    with g._lock:
+        g._tier_withdrawn = True
+    with pytest.raises(Refused, match="withdrawn"):
+        g.tier_entries()
+    assert [x for x in audit(tmp_path) if x.get("result") == "REFUSED"][-1]["tool"] == "tiernuclei"
+
+
+def test_tier_entries_refused_with_no_plan_and_audited(g, wire, tmp_path):
+    with pytest.raises(Refused, match="no light-read plan"):
+        g.tier_entries()
     assert wire["probes"] == []
+    assert [x for x in audit(tmp_path) if x.get("result") == "REFUSED"][-1]["tool"] == "tiernuclei"
 
 
 def test_tier_entries_refused_after_stop(g, wire):
@@ -126,10 +155,12 @@ def test_tier_entries_refused_after_stop(g, wire):
     assert wire["probes"] == []
 
 
-def test_tier_entries_refused_on_a_list_error(g, wire):
+def test_tier_entries_refused_on_a_list_error(g, wire, tmp_path):
+    build(g)                                                        # the plan exists, so the list's own error is reached
     wire["probe"] = ("Usage:\n  -j  jsonl\n", False)                 # no -omit-raw line
     with pytest.raises(Refused, match="omit-raw"):
         g.tier_entries()
+    assert [x for x in audit(tmp_path) if x.get("result") == "REFUSED"][-1]["tool"] == "tiernuclei"
 
 
 # --- what runs, in what order ----------------------------------------------------------------------------------------------
@@ -312,7 +343,18 @@ def test_budget_minutes_default_and_value():
     assert fragile.budget_minutes(SimpleNamespace(site=SimpleNamespace())) == 5    # a site from before T9
     assert fragile.budget_minutes(SimpleNamespace(site=site_with(2))) == 2
     assert fragile.budget_minutes(SimpleNamespace(site=site_with(15))) == 15
-    assert fragile.phase_bound_s(5) == 400 and fragile.phase_bound_s(2) == 220
+    assert fragile.phase_bound_s(5) == 410.5 and fragile.phase_bound_s(2) == 230.5
+
+
+def test_the_phase_bound_adds_the_guards_own_derived_overhead():
+    """MINOR-a: the extra is the guard's constants summed, not a remembered 100 — the door's health check (light gap, then a
+    lightwire wall), the tier call's cap, and the final check (its pause and wall): 0.5 + 10 + 60 + 10 + 30 = 110.5 s."""
+    from scanengine import guard as guard_mod
+    from scanengine import healthjudge, lightwire
+    assert guard_mod.TIER_PHASE_OVERHEAD_S == (guard_mod.LIGHT_GAP_S + lightwire.WALL_S + guard_mod.TIER_CALL_S
+                                               + healthjudge.FINAL_DELAY_S + healthjudge.FINAL_WALL_S)
+    assert guard_mod.TIER_PHASE_OVERHEAD_S == 110.5
+    assert fragile.BOUND_EXTRA_S == guard_mod.TIER_PHASE_OVERHEAD_S
 
 
 def test_a_fragile_setting_without_a_budget_is_unreadable():
@@ -434,6 +476,41 @@ def test_a_refused_final_check_is_recorded(g, wire, monkeypatch):
     assert "refused: one final check only" in reasons(dev(counts, PAN))
 
 
+def test_a_thread_that_cannot_start_halts_and_joins_the_started_workers(g, wire, monkeypatch):
+    """MINOR-c: when a worker's start raises, the stage halts the workers that did start and joins them in a finally, so
+    none is still running when run() raises."""
+    build(g)
+    monkeypatch.setattr(fragile, "PARALLEL_DEFAULT", 2)
+    real = threading.Thread
+    made = []
+
+    class Flaky(real):
+        def start(self):
+            made.append(self)
+            if len(made) == 2:
+                raise RuntimeError("no thread")
+            return super().start()
+
+    monkeypatch.setattr(threading, "Thread", Flaky)
+    with pytest.raises(RuntimeError, match="no thread"):
+        fragile.run(ctx_of(g))
+    assert len(made) == 2
+    assert [t for t in threading.enumerate() if t.name == "fragile" and t.is_alive()] == []
+
+
+def test_a_light_phase_error_stops_that_device_before_its_deep_steps(g, wire, monkeypatch):
+    """MINOR-b: a device whose light phase hit an internal error is stopped (module doc); it gets no baseline, template
+    call or final check, and the other devices still get theirs."""
+    build(g)
+    calls = spy(g, monkeypatch,
+                fail=lambda n, a: RuntimeError("light bug") if n == "lightread" and a[0] == PAN else None)
+    result = fragile.run(ctx_of(g))
+    assert result.state == "partial"
+    assert not [c for c in calls if c[1:2] == (PAN,) and c[0] in ("baseline", "tiernuclei", "final_check")]
+    assert (PAN2, 443) in names(calls, "baseline") and (PAN2,) in names(calls, "final_check")
+    assert any("internal error (RuntimeError)" in r for r in reasons(dev(result.counts, PAN)))
+
+
 def test_an_internal_error_stops_that_device_only_and_the_stage_is_partial(g, wire, monkeypatch):
     build(g)
     calls = spy(g, monkeypatch, fail=lambda n, a: RuntimeError("bug") if n == "baseline" and a[0] == PAN else None)
@@ -541,6 +618,47 @@ def test_the_budget_follows_the_site_key(g, wire, monkeypatch):
     assert one.counts["light_reads"] == 3 and one.counts["phase_budget_min"] == 1
 
 
+def test_a_slot_wait_past_the_budget_starts_no_call(g, wire, monkeypatch):
+    """MINOR-e (n-6): the budget is checked again once a nuclei slot is ours, so a device that waited for the only slot
+    past the deadline starts no template call (without that check it would start a call worth up to 70.5 s). Two devices,
+    one slot; the second's wait is made exact: it sets an event before it blocks, and the holding call ends the budget."""
+    build(g)
+    monkeypatch.setattr(fragile, "PARALLEL_DEFAULT", 2)
+    clock = Clock()
+    monkeypatch.setattr(fragile, "_clock", clock)
+    calls = spy(g, monkeypatch)
+    real_sem = threading.BoundedSemaphore
+    waiting = threading.Event()
+    count = {"n": 0}
+    lock = threading.Lock()
+
+    class Slot(real_sem):
+        def acquire(self, *a, **k):
+            with lock:
+                count["n"] += 1
+                second = count["n"] == 2
+            if second:
+                waiting.set()                       # the waiter, just before it blocks on the held slot
+            return super().acquire(*a, **k)
+
+    monkeypatch.setattr(fragile.threading, "BoundedSemaphore", Slot)
+    real = g.tiernuclei
+
+    def call(ip, port, paths):
+        waiting.wait(timeout=5)                     # the other device is waiting for the slot this call holds
+        clock.t = 10 * 60                           # the phase budget ends during that wait
+        return real(ip, port, paths)
+    monkeypatch.setattr(g, "tiernuclei", call)
+    result = fragile.run(ctx_of(g))
+    devices = result.counts[fragile.RECORD]["devices"]
+    assert len(names(calls, "tiernuclei")) == 1
+    assert result.state == "partial"
+    ran = [d for d in devices if "templates" in d["steps_run"]]
+    waited = [d for d in devices if any(s["step"] == "templates" and s["reason"] == fragile.TIME
+                                        for s in d["steps_skipped"])]
+    assert len(ran) == 1 and waited and not [d for d in waited if "templates" in d["steps_run"]]
+
+
 def test_the_final_check_still_runs_after_the_budget(g, wire, monkeypatch):
     build(g)
     clock = Clock()
@@ -612,7 +730,8 @@ def test_the_stage_imports_only_what_it_is_allowed():
         elif isinstance(node, ast.ImportFrom):
             got |= {(node.module, a.name) for a in node.names}
     allowed = {("threading", None), ("time", None), ("scanengine", "tierselect"), ("scanengine.grammar", "Refused"),
-               ("scanengine.guard", "Stopped"), ("scanengine.guard", "WindowEnded"), ("scanengine.intensity", "slots_of"),
+               ("scanengine.guard", "TIER_PHASE_OVERHEAD_S"), ("scanengine.guard", "Stopped"),
+               ("scanengine.guard", "WindowEnded"), ("scanengine.intensity", "slots_of"),
                ("scanengine.stages", "StageResult")}
     assert got <= allowed, got - allowed
     assert ("scanengine", "tierselect") in got

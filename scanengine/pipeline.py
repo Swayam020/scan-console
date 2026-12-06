@@ -87,8 +87,8 @@ HV_GRACE_S = 15.0                       # then each started read gets this long 
 # a probe stage whose estimate does not fit in what is left of min(budget, authorised window). Only these may be left out;
 # discover and ports are never left out but count; wazuh, vulns, analyse and the post stages (the AI notes, the report) are
 # neither left out nor counted. The budget never sets guard.stopped, never kills a stage and changes no rate or timeout.
-# NEXT 343 T8 (v6 §5.3 R3-MF-2): `fragile` is judged by its phase bound (fragile_budget_minutes*60 + 100 s), not an estimate,
-# and only while tiers are on (_fragile_gate).
+# NEXT 343 T8 (v6 §5.3 R3-MF-2): `fragile` is judged by its phase bound (fragile_budget_minutes*60 + the guard's derived
+# 110.5 s overhead), not an estimate, and only while tiers are on (_fragile_gate).
 BUDGET_STAGES = ("versions", "smb", "web", "login", "tls", "ssh", "fragile")
 BUDGET_COUNTED = ("discover", "ports") + BUDGET_STAGES
 _monotonic = time.monotonic                 # the budget's clock: a wall-clock jump never skips or admits a stage
@@ -473,7 +473,7 @@ def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> 
     """NEXT 343 T8 (spec v6 §5.3, §5.4; I5, I17): why the `fragile` stage does not start, or None. In this order, after the
     Stop check, the auto-fragile block and DEPENDS: tiers off (`guard.tiers_on` not exactly True, or it raises) is SHADOW
     and touches nothing: no cap, no budget asked, no record. A fragile_budget_minutes the stage cannot read, or a site time
-    budget (or the authorised window) with less left than the phase bound (`_over_budget(minutes*60 + 100)`, R3-MF-2): the
+    budget (or the authorised window) with less left than the phase bound (`_over_budget(minutes*60 + TIER_PHASE_OVERHEAD_S)`, R3-MF-2): the
     guard's plan is capped to leave_alone (narrow-only, audited by the guard) and run.json `fragile` records every device
     left out with why. Never raises."""
     from scanengine.stages import fragile

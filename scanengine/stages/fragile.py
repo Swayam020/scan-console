@@ -51,13 +51,13 @@ import time
 
 from scanengine import tierselect
 from scanengine.grammar import Refused
-from scanengine.guard import Stopped, WindowEnded
+from scanengine.guard import TIER_PHASE_OVERHEAD_S, Stopped, WindowEnded
 from scanengine.intensity import slots_of
 from scanengine.stages import StageResult
 
 DEFAULT_BUDGET_MIN = 5                  # v6 §5.3: site.yml fragile_budget_minutes when absent (T9 site.FRAGILE_BUDGET_DEFAULT)
 BUDGET_MAX_MIN = 15                     # T9 site.FRAGILE_BUDGET_MAX: a larger value is not one load_site lets through
-BOUND_EXTRA_S = 100                     # v6 §5.3/§6: one tier call (60 s cap) + the 10 s pause + the 30 s final wall
+BOUND_EXTRA_S = TIER_PHASE_OVERHEAD_S   # v6 §5.3/§6 review r0 MINOR-a: the guard's own worst case, derived (110.5 s)
 PARALLEL_DEFAULT = 8                    # v6 §2.5: fragile_devices_parallel when absent
 PARALLEL_CEILING = 16
 SHADOW = "fragile tiers are off (shadow mode): no fragile device was touched"
@@ -92,8 +92,9 @@ def budget_minutes(ctx) -> int | None:
     return value if type(value) is int and 1 <= value <= BUDGET_MAX_MIN else None
 
 
-def phase_bound_s(minutes: int) -> int:
-    """v6 §5.3 R3-MF-2: what the pipeline asks the site's time budget for: the phase plus one call, pause and wall."""
+def phase_bound_s(minutes: int) -> float:
+    """v6 §5.3 R3-MF-2: what the pipeline asks the site's time budget for: the phase plus the guard's own worst case
+    (health check gap and wall, one tier call, the final check's pause and wall: guard.TIER_PHASE_OVERHEAD_S)."""
     return minutes * 60 + BOUND_EXTRA_S
 
 
@@ -356,10 +357,19 @@ def _workers(ph: _Phase, devices: list, work, n: int) -> None:
                 dev.skip("the rest", None, f"internal error ({type(exc).__name__}): this device was stopped")
 
     threads = [threading.Thread(target=worker, name="fragile", daemon=True) for _ in range(min(n, len(devices)))]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    started = []
+    try:
+        for t in threads:
+            t.start()
+            started.append(t)
+    finally:
+        # review r0 MINOR-c: a start that failed (RuntimeError) must not leave the workers that did start running on after
+        # the stage has returned. Halt them, then join every one that started; on the normal path nothing is halted and the
+        # join waits for the work to finish as before.
+        if len(started) != len(threads):
+            ph.halt.set()
+        for t in started:
+            t.join()
 
 
 def run(ctx) -> StageResult:
@@ -394,7 +404,9 @@ def run(ctx) -> StageResult:
     longest = sorted(tiered, key=lambda d: -len(d.reads))          # stable: the plan's address order within a length
     _workers(ph, longest, _reads, n)
     if ph.stop_exc is None:
-        deep = sorted(tiered, key=lambda d: -len(d.web_ports()))
+        # review r0 MINOR-b: a device whose light phase hit an internal error has stopped (the module doc); it gets no deep
+        # steps, whatever its reads recorded.
+        deep = sorted((d for d in tiered if not d.error), key=lambda d: -len(d.web_ports()))
         _workers(ph, deep, _deep, n)
     else:
         for d in tiered:

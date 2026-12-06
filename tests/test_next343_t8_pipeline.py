@@ -137,7 +137,7 @@ def test_blocked_deep_stages_skip_it_with_the_block(tmp_path, monkeypatch):
 def test_a_site_budget_too_short_skips_through_over_budget_and_caps_the_plan(tmp_path, monkeypatch):
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
     g = make_guard(tmp_path)
-    state, seen = run(tmp_path, g, budget_s=399)                  # 5 min * 60 + 100 = 400 needed
+    state, seen = run(tmp_path, g, budget_s=399)                  # 5 min * 60 + the derived 110.5 s overhead = 410.5 needed
     st = state.stages["fragile"]
     assert st.state == "skipped" and st.reason.startswith("time budget:") and "fragile" not in seen
     assert "fragile" in budget_skipped(state) and "fragile (time budget)" in left_out_labels(state.stages)
@@ -155,11 +155,11 @@ def test_the_bound_comes_from_the_site_key(tmp_path, monkeypatch):
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
     g = make_guard(tmp_path)
     got = []
-    state, _ = run(tmp_path, g, budget_s=219, site=SimpleNamespace(fragile=SimpleNamespace(budget_minutes=2)),
+    state, _ = run(tmp_path, g, budget_s=229, site=SimpleNamespace(fragile=SimpleNamespace(budget_minutes=2)),
                    fragile_stage=lambda ctx: got.append(1) or StageResult("done"))
-    assert state.stages["fragile"].reason.startswith("time budget:") and got == []      # 2 * 60 + 100 = 220
+    assert state.stages["fragile"].reason.startswith("time budget:") and got == []      # 2 * 60 + 110.5 = 230.5
     g2 = make_guard(tmp_path / "b")
-    state, _ = run(tmp_path / "b", g2, budget_s=230, site=SimpleNamespace(fragile=SimpleNamespace(budget_minutes=2)),
+    state, _ = run(tmp_path / "b", g2, budget_s=231, site=SimpleNamespace(fragile=SimpleNamespace(budget_minutes=2)),
                    fragile_stage=lambda ctx: got.append(1) or StageResult("done"))
     assert state.stages["fragile"].state == "done" and got == [1]
 
