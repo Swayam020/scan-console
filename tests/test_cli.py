@@ -259,6 +259,18 @@ def test_run_allows_a_subset_of_its_profiles_stages(site, monkeypatch):
     assert not {"versions", "smb", "tls", "ssh"} & set(names)
 
 
+def test_run_records_the_fragile_settings_this_run_resolved(site, monkeypatch):
+    """NEXT 343 T8 review r0 nit 4 (the T9 seam): run.json `fragile_settings` is T9's own record() of the settings the CLI
+    resolved for this run (site, engagement cap and --fragile), written before the guard is built."""
+    approve(site)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    saved = json.loads((seen["ctx"].run_dir / "run.json").read_text())
+    assert saved["fragile_settings"] == {
+        "mode": "leave-alone", "said": {"site": "leave-alone", "engagement": None, "cli": None},
+        "fragile_deep": [], "fragile_ot_light": False, "fragile_budget_minutes": 5, "error": None}
+
+
 def test_run_refuses_a_range_outside_the_site_scope(site, tmp_path, capsys):
     assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", "198.51.100.0/24",
                      "--profile", "quick", "--no-baseline"]) == 2

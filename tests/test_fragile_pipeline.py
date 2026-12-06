@@ -179,9 +179,12 @@ def test_a_budget_setting_it_cannot_read_skips_and_caps(tmp_path, monkeypatch):
     g = make_guard(tmp_path)
     state, seen = run(tmp_path, g, site=SimpleNamespace(fragile=SimpleNamespace(budget_minutes="5")))
     st = state.stages["fragile"]
-    assert (st.state, st.reason) == ("skipped", fragile.BAD_BUDGET) and "fragile" not in seen
+    assert (st.state, st.reason) == ("skipped", f"time budget: {fragile.BAD_BUDGET}") and "fragile" not in seen
     assert all(d["tier"] == "leave_alone" for d in state.fragile_tiers["devices"])
     assert all(r["reason"] == fragile.BAD_BUDGET for d in state.fragile["devices"] for r in d["steps_skipped"])
+    # review r0 nit 2: a setting that did not read leaves the run partial, named on the report cover, like a skip
+    assert "fragile" in budget_skipped(state) and "fragile (time budget)" in left_out_labels(state.stages)
+    assert state.state == "partial"
 
 
 def test_a_tiers_on_that_raises_is_off(tmp_path, monkeypatch):
@@ -267,6 +270,9 @@ def test_a_budget_it_cannot_judge_starts_nothing(tmp_path, monkeypatch):
     state, seen = run(tmp_path, g, budget_s=10_000)
     st = state.stages["fragile"]
     assert st.state == "skipped" and "could not be judged (RuntimeError)" in st.reason and "fragile" not in seen
+    assert st.reason.startswith("time budget:")             # review r0 nit 2: the run is partial, not "done"
+    assert "fragile" in budget_skipped(state) and "fragile (time budget)" in left_out_labels(state.stages)
+    assert state.state == "partial"
     assert all(d["tier"] == "leave_alone" for d in state.fragile_tiers["devices"])
     assert state.stages["wazuh"].state == "done"
 

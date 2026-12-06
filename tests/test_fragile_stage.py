@@ -6,6 +6,7 @@ tool runs). Devices: two Palo Alto boxes (infrastructure, the two pinned PAN-OS 
 Every refusal path has its own test; the stage only asks, the guard decides. Also the three read-only guard accessors
 the stage needs (tiers_on, tier_reads, tier_entries). Documentation addresses only."""
 import ast
+import subprocess
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -13,11 +14,13 @@ from types import SimpleNamespace
 
 import pytest
 
+import helpers
 from helpers import make_ctx
 from scanengine import guard as guard_mod
 from scanengine import tiers, tierfilter
 from scanengine.grammar import Refused
 from scanengine.guard import Stopped, WindowEnded
+from scanengine.intensity import Intensity
 from scanengine.stages import fragile
 from test_next343_t7b_door import CAMD, DRAY, FW, PAN, PAN2, T1, T2, TPL, ZYX, audit, build, g, make, wire  # noqa: F401
 
@@ -29,13 +32,21 @@ DOORS = ("lightread", "baseline", "health", "tiernuclei", "final_check", "tier_t
 
 @pytest.fixture(autouse=True)
 def one_at_a_time(monkeypatch):
-    """One device at a time unless a test says otherwise: the fake clock is shared, so the order is exact."""
+    """One device at a time unless a test says otherwise (parallel_ctx): the fake clock is shared, so the order is exact.
+    NIT-1: the intensity key is real now, so the context's TODAY must say 1 too, or it would outvote PARALLEL_DEFAULT."""
     monkeypatch.setattr(fragile, "PARALLEL_DEFAULT", 1)
+    monkeypatch.setattr(helpers, "TODAY", replace(helpers.TODAY, fragile_devices_parallel=1))
 
 
 def ctx_of(g, **over):
     ctx = make_ctx(g.ctx.run_dir, guard=g, scope=g.ctx.scope)
     return replace(ctx, **over) if over else ctx
+
+
+def parallel_ctx(g, n, **over):
+    """A context whose intensity works on `n` devices at once (the stage's own key, NIT-1), for the tests that need
+    more than one worker under the shared fake clock."""
+    return replace(ctx_of(g), intensity=replace(helpers.TODAY, fragile_devices_parallel=n), **over)
 
 
 def spy(g, monkeypatch, fail=None):
@@ -480,7 +491,6 @@ def test_a_thread_that_cannot_start_halts_and_joins_the_started_workers(g, wire,
     """MINOR-c: when a worker's start raises, the stage halts the workers that did start and joins them in a finally, so
     none is still running when run() raises."""
     build(g)
-    monkeypatch.setattr(fragile, "PARALLEL_DEFAULT", 2)
     real = threading.Thread
     made = []
 
@@ -493,7 +503,7 @@ def test_a_thread_that_cannot_start_halts_and_joins_the_started_workers(g, wire,
 
     monkeypatch.setattr(threading, "Thread", Flaky)
     with pytest.raises(RuntimeError, match="no thread"):
-        fragile.run(ctx_of(g))
+        fragile.run(parallel_ctx(g, 2))                     # two workers, so the second start is the failing one
     assert len(made) == 2
     assert [t for t in threading.enumerate() if t.name == "fragile" and t.is_alive()] == []
 
@@ -502,8 +512,18 @@ def test_a_light_phase_error_stops_that_device_before_its_deep_steps(g, wire, mo
     """MINOR-b: a device whose light phase hit an internal error is stopped (module doc); it gets no baseline, template
     call or final check, and the other devices still get theirs."""
     build(g)
-    calls = spy(g, monkeypatch,
-                fail=lambda n, a: RuntimeError("light bug") if n == "lightread" and a[0] == PAN else None)
+    # the error comes after PAN's clean http read (443) AND after the guard has tried every planned read (the wrapper
+    # calls the real door first), so the guard's own "light reads not finished" belt would not stop the deep phase: the
+    # belt under test is the stage's own device error, not an empty port list and not the guard
+    calls = spy(g, monkeypatch)
+    wrapped = g.lightread
+
+    def boom(ip, port, kind):
+        answer = wrapped(ip, port, kind)
+        if (ip, port, kind) == (PAN, 636, "tls"):
+            raise RuntimeError("light bug")
+        return answer
+    monkeypatch.setattr(g, "lightread", boom)
     result = fragile.run(ctx_of(g))
     assert result.state == "partial"
     assert not [c for c in calls if c[1:2] == (PAN,) and c[0] in ("baseline", "tiernuclei", "final_check")]
@@ -623,7 +643,6 @@ def test_a_slot_wait_past_the_budget_starts_no_call(g, wire, monkeypatch):
     past the deadline starts no template call (without that check it would start a call worth up to 70.5 s). Two devices,
     one slot; the second's wait is made exact: it sets an event before it blocks, and the holding call ends the budget."""
     build(g)
-    monkeypatch.setattr(fragile, "PARALLEL_DEFAULT", 2)
     clock = Clock()
     monkeypatch.setattr(fragile, "_clock", clock)
     calls = spy(g, monkeypatch)
@@ -649,7 +668,7 @@ def test_a_slot_wait_past_the_budget_starts_no_call(g, wire, monkeypatch):
         clock.t = 10 * 60                           # the phase budget ends during that wait
         return real(ip, port, paths)
     monkeypatch.setattr(g, "tiernuclei", call)
-    result = fragile.run(ctx_of(g))
+    result = fragile.run(parallel_ctx(g, 2))
     devices = result.counts[fragile.RECORD]["devices"]
     assert len(names(calls, "tiernuclei")) == 1
     assert result.state == "partial"
@@ -687,7 +706,6 @@ def test_parallel_setting(monkeypatch):
 
 def test_template_calls_never_outnumber_the_nuclei_slots(g, wire, monkeypatch):
     build(g)
-    monkeypatch.setattr(fragile, "PARALLEL_DEFAULT", 8)
     monkeypatch.setattr(fragile, "_nuclei_slots", lambda ctx: 1)
     live, most, lock = [0], [0], threading.Lock()
     gate = threading.Event()
@@ -707,7 +725,7 @@ def test_template_calls_never_outnumber_the_nuclei_slots(g, wire, monkeypatch):
     monkeypatch.setattr(g, "baseline", lambda ip, port: guard_mod.HealthBaseline("http", True, 0.02, (0.02, 0.02)))
     monkeypatch.setattr(g, "tiernuclei", call)
     monkeypatch.setattr(g, "final_check", lambda ip: SimpleNamespace(verdict="answering"))
-    fragile.run(ctx_of(g))
+    fragile.run(parallel_ctx(g, 8))
     assert most[0] == 1
 
 
@@ -716,6 +734,66 @@ def test_the_nuclei_slots_are_the_fewer_of_guard_and_context(g):
     assert fragile._nuclei_slots(ctx) == min(guard_mod.slots_of(g.intensity, "nuclei"),
                                              guard_mod.slots_of(ctx.intensity, "nuclei"))
     assert fragile._nuclei_slots(SimpleNamespace(guard=SimpleNamespace(intensity=None), intensity=None)) == 1
+
+
+def test_the_guard_intensity_is_the_one_that_bounds_the_slots(g, monkeypatch):
+    """NIT-6 (slots_ctx_only): the semaphore is the fewer of the guard's own slots and the context's, so a mutant that
+    reads only the context is caught by the guard's lower value; the other direction is checked too."""
+    monkeypatch.setattr(g, "intensity", Intensity(web_devices_parallel=2, web_rps=50))
+    ctx = replace(ctx_of(g), intensity=Intensity(web_devices_parallel=8, web_rps=800))
+    assert (guard_mod.slots_of(g.intensity, "nuclei"), guard_mod.slots_of(ctx.intensity, "nuclei")) == (2, 8)
+    assert fragile._nuclei_slots(ctx) == 2
+    monkeypatch.setattr(g, "intensity", Intensity(web_devices_parallel=8, web_rps=800))
+    assert fragile._nuclei_slots(replace(ctx, intensity=Intensity(web_devices_parallel=2, web_rps=50))) == 2
+
+
+def test_the_devices_in_parallel_come_from_the_intensity_key(g):
+    """NIT-1: `fragile_devices_parallel` is the stage's own intensity key (spec v6 §2.5), absent gives the default."""
+    ctx = replace(ctx_of(g), intensity=Intensity(fragile_devices_parallel=3))
+    assert fragile._parallel(ctx) == 3
+    assert fragile._parallel(replace(ctx, intensity=Intensity(fragile_devices_parallel=None))) == fragile.PARALLEL_DEFAULT
+
+
+def test_a_refused_baseline_stops_that_device_s_other_ports(g, wire, monkeypatch):
+    """NIT-6 (baseline_refused_continue): a refused baseline ends the device's deep steps (break, never continue): the
+    later port is recorded as skipped with that reason and its baseline is never asked (the guard would refuse it again,
+    but the stage must not ask)."""
+    build(g)
+    # two clean web ports for PAN: the port source only (the light reads, the plan and the guard stay as the world gives
+    # them); the belt under test is the baseline loop's break, not web_ports
+    monkeypatch.setattr(fragile._Device, "web_ports",
+                        lambda self: [(PAN, 80), (PAN, 443)] if self.ips[0] == PAN else [])
+    asked = []
+
+    def base(ip, port):
+        asked.append((ip, port))
+        raise Refused("the samples did not answer")
+    monkeypatch.setattr(g, "baseline", base)
+    result = fragile.run(ctx_of(g))
+    assert asked == [(PAN, 80)]
+    skips = [(s["step"], s["target"], s["reason"]) for s in dev(result.counts, PAN)["steps_skipped"]]
+    assert ("baseline", f"{PAN}:80", "refused: the samples did not answer") in skips
+    assert ("baseline", f"{PAN}:443", "skipped: an earlier baseline of this device was refused") in skips
+
+
+def test_a_tier_call_cut_at_its_cap_is_worded_a_timeout_not_an_internal_error(g, wire, monkeypatch):
+    """NIT-3: TimeoutExpired from the door is the call's own cap, not a bug: the device says "timed out", its final check
+    still runs (the call may have started), and the stage is partial for the same reason."""
+    build(g)
+    calls = spy(g, monkeypatch)
+
+    def boom(ip, port, paths):
+        raise subprocess.TimeoutExpired("nuclei", 60)
+    monkeypatch.setattr(g, "tiernuclei", boom)
+    result = fragile.run(ctx_of(g))
+    assert result.state == "partial" and "timed out" in result.reason and "internal error" not in result.reason
+    reasons_of = reasons(dev(result.counts, PAN))
+    assert any(r.startswith("timed out (TimeoutExpired)") for r in reasons_of)
+    assert not [r for r in reasons_of if "internal error" in r]
+    d = dev(result.counts, PAN)
+    assert names(calls, "final_check") and (PAN,) in names(calls, "final_check")   # still asked for the device
+    assert any(s["step"] == "final check" and s["reason"].startswith("refused:")
+               for s in d["steps_skipped"])                     # the guard refuses it: no deep step ever started
 
 
 # --- imports (the guard's tables stay the guard's) ------------------------------------------------------------------------
@@ -730,8 +808,33 @@ def test_the_stage_imports_only_what_it_is_allowed():
         elif isinstance(node, ast.ImportFrom):
             got |= {(node.module, a.name) for a in node.names}
     allowed = {("threading", None), ("time", None), ("scanengine", "tierselect"), ("scanengine.grammar", "Refused"),
-               ("scanengine.guard", "TIER_PHASE_OVERHEAD_S"), ("scanengine.guard", "Stopped"),
-               ("scanengine.guard", "WindowEnded"), ("scanengine.intensity", "slots_of"),
-               ("scanengine.stages", "StageResult")}
+               ("scanengine.guard", "TIER_PHASE_OVERHEAD_S"), ("scanengine.guard", "TIER_TIMEOUTS"),
+               ("scanengine.guard", "Stopped"), ("scanengine.guard", "WindowEnded"),
+               ("scanengine.intensity", "slots_of"), ("scanengine.stages", "StageResult")}
     assert got <= allowed, got - allowed
     assert ("scanengine", "tierselect") in got
+
+
+def test_the_stage_touches_only_the_guard_attributes_and_getattr_literals_its_list_names():
+    """NIT-5: allow-only over the guard's surface too: every attribute read on a guard object is one of the doors and
+    accessors, and every getattr names a constant string from a listed set (no dynamic access), so a new door or a
+    computed name fails this pin."""
+    tree = ast.parse((REPO / "scanengine" / "stages" / "fragile.py").read_text())
+    door = {"tiers_on", "tier_reads", "tier_record", "tier_entries", "tier_template_basis", "lightread", "baseline",
+            "tiernuclei", "final_check", "cap_tiers", "stopped", "intensity", "tier_sources", "light_facts"}
+    literals = {"answered", "banner", "budget_minutes", "cert_der", "error", "fragile", "fragile_devices_parallel",
+                "intensity", "server", "site", "stopped", "tiers_on", "tier_sources", "verdict"}
+    used, named = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            base = node.value
+            if (isinstance(base, ast.Name) and base.id == "guard") or \
+                    (isinstance(base, ast.Attribute) and base.attr == "guard"):
+                used.add(node.attr)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr":
+            assert len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) \
+                and isinstance(node.args[1].value, str), ast.dump(node)
+            named.add(node.args[1].value)
+    assert used <= door, used - door
+    assert named <= literals, named - literals
+    assert {"lightread", "baseline", "tiernuclei", "final_check", "tier_entries", "light_facts"} <= used

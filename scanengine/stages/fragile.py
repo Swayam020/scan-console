@@ -51,7 +51,7 @@ import time
 
 from scanengine import tierselect
 from scanengine.grammar import Refused
-from scanengine.guard import TIER_PHASE_OVERHEAD_S, Stopped, WindowEnded
+from scanengine.guard import TIER_PHASE_OVERHEAD_S, TIER_TIMEOUTS, Stopped, WindowEnded
 from scanengine.intensity import slots_of
 from scanengine.stages import StageResult
 
@@ -87,7 +87,7 @@ def budget_minutes(ctx) -> int | None:
         if settings is _absent:
             return DEFAULT_BUDGET_MIN
         value = getattr(settings, "budget_minutes", None)
-    except Exception:
+    except Exception:  # broad: fail closed: a site object it cannot read has no budget (no fragile device is touched)
         return None
     return value if type(value) is int and 1 <= value <= BUDGET_MAX_MIN else None
 
@@ -112,7 +112,7 @@ def _nuclei_slots(ctx) -> int:
     for intensity in (getattr(ctx.guard, "intensity", None), getattr(ctx, "intensity", None)):
         try:
             n = slots_of(intensity, "nuclei")
-        except Exception:
+        except Exception:  # broad: fail closed: an intensity that cannot be read adds no slots; the fewer real one wins
             continue
         if type(n) is int and n >= 1:
             found.append(n)
@@ -124,7 +124,7 @@ def cap(guard) -> None:
     door, or one that raises, changes nothing (no door is called after a skip anyway)."""
     try:
         guard.cap_tiers(LEAVE_ALONE)
-    except Exception:
+    except Exception:  # broad: fail closed: a cap that raises changes nothing; no door is called after a skip
         pass
 
 
@@ -142,7 +142,7 @@ def left_out(guard, reason: str, minutes: int | None) -> dict:
                 "devices": [{"ips": list(d["ips"]), "tier": d.get("tier"), "why": d.get("why"), "steps_run": [],
                              "steps_skipped": [{"step": "every probe", "target": None, "reason": reason}],
                              "step_log": [], "reads": []} for d in devices]}
-    except Exception as exc:
+    except Exception as exc:  # broad: fail closed: a record it cannot make is the error record
         return {"error": f"no fragile record: {type(exc).__name__}: {exc}"}
 
 
@@ -156,6 +156,7 @@ class _Device:
         self.run: list = []
         self.skipped: list = []
         self.error = False
+        self.timed_out = False
 
     def web_ports(self) -> list:
         """(ip, port) of every http light read that answered clean, in the plan's order."""
@@ -267,6 +268,15 @@ def _deep(ph: _Phase, dev: _Device) -> None:
     if not ports:
         dev.skip("template steps", None, "no clean http(s) light read, so no port a template step may use")
         return
+    based = _baselines(ph, dev, ports)
+    # KEV batches first, over every port
+    _templates(ph, dev, guard, [(batch, ip, port) for batch in batches for ip, port in based])
+
+
+def _baselines(ph: _Phase, dev: _Device, ports: list) -> list:
+    """A clean baseline per port; a refused baseline ends the device's deep steps (break: never ask the later ports,
+    the guard would refuse them again), a slow or failed one skips only that port."""
+    guard = ph.guard
     based = []
     for n, (ip, port) in enumerate(ports):
         why = ph.why_not()
@@ -288,7 +298,12 @@ def _deep(ph: _Phase, dev: _Device) -> None:
             continue
         dev.ran("baseline", _target(ip, port), f"{base.seconds:.3f} s")
         based.append((ip, port))
-    steps = [(batch, ip, port) for batch in batches for ip, port in based]     # KEV batches first, over every port
+    return based
+
+
+def _templates(ph: _Phase, dev: _Device, guard, steps: list) -> None:
+    """The device's template calls, one nuclei slot at a time; its final check runs in the finally when any call may
+    have started (a refusal never started one, so it alone gets none)."""
     probed = None
     try:
         for n, (batch, ip, port) in enumerate(steps):
@@ -303,11 +318,11 @@ def _deep(ph: _Phase, dev: _Device) -> None:
                             rc, _out = guard.tiernuclei(ip, port, paths)
                         except Refused as exc:
                             dev.skip("templates", _target(ip, port), f"refused: {exc}")
-                            for b, i, p in steps[n + 1:]:
+                            for _b, i, p in steps[n + 1:]:
                                 dev.skip("templates", _target(i, p),
                                          "skipped: an earlier template step of this device was refused")
                             return
-                        except BaseException:
+                        except BaseException:       # broad: fail closed: any exit may have started the call
                             probed = ip             # it may have started: the final check decides
                             raise
                         probed = ip
@@ -315,7 +330,7 @@ def _deep(ph: _Phase, dev: _Device) -> None:
                         continue
                 finally:
                     ph.nuclei.release()
-            for b, i, p in steps[n:]:
+            for _b, i, p in steps[n:]:
                 dev.skip("templates", _target(i, p), why)
             return
     finally:
@@ -352,9 +367,16 @@ def _workers(ph: _Phase, devices: list, work, n: int) -> None:
             except Stopped as exc:
                 ph.stopped(exc)
                 dev.skip("the rest", None, WINDOW if isinstance(exc, WindowEnded) else STOPPED)
-            except Exception as exc:          # fail closed: this device stops, the others go on
+            except Exception as exc:  # broad: fail closed: this device stops, the others go on
                 dev.error = True
-                dev.skip("the rest", None, f"internal error ({type(exc).__name__}): this device was stopped")
+                # review r0 nit 3: a call cut at its cap is a timeout, not an internal error (the guard's own tuple);
+                # its final check already ran, and the stage is partial either way
+                if isinstance(exc, TIER_TIMEOUTS):
+                    dev.timed_out = True
+                    why = f"timed out ({type(exc).__name__}): this device's later steps were not started"
+                else:
+                    why = f"internal error ({type(exc).__name__}): this device was stopped"
+                dev.skip("the rest", None, why)
 
     threads = [threading.Thread(target=worker, name="fragile", daemon=True) for _ in range(min(n, len(devices)))]
     started = []
@@ -376,7 +398,7 @@ def run(ctx) -> StageResult:
     guard = ctx.guard
     try:
         on = getattr(guard, "tiers_on", False) is True
-    except Exception:                   # a flag it cannot read is off
+    except Exception:  # broad: a flag it cannot read is off
         on = False
     if not on:
         return StageResult("skipped", reason=SHADOW)
@@ -418,7 +440,14 @@ def run(ctx) -> StageResult:
         raise exc
     errors = [d for d in devices if d.error]
     if errors:
-        return StageResult("partial", counts, f"{len(errors)} device(s) stopped by an internal error")
+        timed = sum(1 for d in errors if d.timed_out)     # review r0 nit 3: a cut call is a timeout, not a bug
+        if timed == len(errors):
+            why = f"{len(errors)} device(s) timed out"
+        elif timed:
+            why = f"{len(errors)} device(s) stopped by an error ({timed} timed out)"
+        else:
+            why = f"{len(errors)} device(s) stopped by an internal error"
+        return StageResult("partial", counts, why)
     if ph.time_cut:
         return StageResult("partial", counts, f"the phase budget ({minutes} min) ended: steps left out, "
                                               f"{TIME}")
@@ -429,7 +458,7 @@ def _counts(guard, devices: list, ph: _Phase, minutes: int) -> dict:
     try:
         final = guard.tier_record()
         now = {tuple(d["ips"]): d for d in final.get("devices", [])} if isinstance(final, dict) else {}
-    except Exception:
+    except Exception:  # broad: fail closed: a plan record it cannot read leaves each device's own tier and why
         now = {}
     out = []
     for d in devices:
@@ -475,6 +504,6 @@ def _read(guard, key: tuple, answer) -> dict:
         elif kind == "tls" and (facts := guard.light_facts(getattr(answer, "cert_der", None))) is not None:
             bits = facts.key_bits if facts.key_type == "rsa" else EC_BITS.get(facts.curve)
             out["cert"] = {"not_after": facts.not_after.isoformat(), "key_type": facts.key_type, "key_bits": bits}
-    except Exception:
+    except Exception:  # broad: fail closed: anything it cannot read is left out of the record
         out = {"ip": ip, "port": port, "kind": kind, "ok": False}
     return out

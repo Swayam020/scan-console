@@ -698,6 +698,9 @@ def cmd_run(args) -> int:
         # NEXT 343 T9 (spec v6 §4, MF1): the run's fragile-tier settings, the most cautious of the site's, the engagement's
         # cap and the hidden --fragile; the guard's own tier sources come from them here, at its build, never from a stage
         fragile = engagement.fragile_settings(site.fragile, None if free else eng, getattr(args, "fragile", None))
+        # NEXT 343 T8 review r0 nit 4 (the T9 seam): the run records the settings it resolved, in T9's own JSON words
+        state.fragile_settings = fragile.record()
+        state.save(run_dir)
         tier_sources = tier_sources_for(fragile, profile, site)
         if fragile.error is not None:
             print(f"scan: warning: {fragile.error}", file=sys.stderr)

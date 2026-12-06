@@ -322,6 +322,9 @@ TIER_PROBE_S = 10                # the probe's time limit (as tools' identity pr
 OMIT_RAW_LINE = "-or, -omit-raw "  # the help line that proves -omit-raw (the deprecated -irr line does not count)
 TIER_MAX_TEMPLATES = 10          # v6 §2.4: at most 10 -t per call (tierselect.BATCH)
 TIER_CALL_S = 60                 # v6 §2.4 MF-2: every tier deep call capped at 60 s; a shorter window still wins
+# review r0 nit 3: the exception a tier call cut at its cap raises, so the stage words it as a timeout, not an internal
+# error (the stage imports this tuple: it never imports subprocess)
+TIER_TIMEOUTS = (subprocess.TimeoutExpired,)
 # NEXT 343 T8 review r0 MINOR-a (spec v6 §5.3/§6): the most the guard's own work can add after the stage's last budget test —
 # the tier door's health check (the light gap, then a lightwire wall), the tier call's cap, then the final check (its pause and
 # wall). Derived, one place, so the stage's phase bound can never be a remembered number that drifts from these constants.

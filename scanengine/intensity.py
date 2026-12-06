@@ -41,7 +41,7 @@ HTTPX_THREADS_MAX = 10
 NMAP_HOSTGROUP_MAX = 64
 
 KEYS = ("web_rps", "web_device_rps", "web_concurrency", "web_devices_parallel",
-        "port_rate", "port_device_rate", "versions_parallel", "tls_parallel")
+        "port_rate", "port_device_rate", "versions_parallel", "tls_parallel", "fragile_devices_parallel")
 PRESETS = ("today", "scale")
 
 
@@ -55,16 +55,19 @@ class Intensity:
     web_devices_parallel: int | None = None
     port_device_rate: int | None = None    # naabu pps per device
     versions_parallel: int | None = None   # nmap -sV calls at once
+    fragile_devices_parallel: int | None = None   # devices the fragile stage works on at once (spec v6 §2.5)
     preset: str = "today"                  # a hand-built Intensity keeps today's behaviour
     preset_explicit: bool = False          # the block named a preset (so the hashed doc names it)
 
 
-TODAY = Intensity(50, 10, 4, 300, 50, 1, 300, 1, preset="today")
-SCALE = Intensity(800, 10, 8, 1000, 50, 16, 20, 16, preset="scale")
+# NEXT 343 T8 review r0 nit 1 (spec v6 §2.5): `fragile_devices_parallel` is a real intensity key, so a site can lower
+# it; spec's default and ceiling are 8 and 16, and both presets carry the default (the spec gives no lower `today` value).
+TODAY = Intensity(50, 10, 4, 300, 50, 1, 300, 1, fragile_devices_parallel=8, preset="today")
+SCALE = Intensity(800, 10, 8, 1000, 50, 16, 20, 16, fragile_devices_parallel=8, preset="scale")
 CEILINGS: dict[str, int] = {
     "web_rps": WEB_RPS_CEILING, "web_device_rps": 150, "web_concurrency": WEB_CONCURRENCY_CEILING,
     "web_devices_parallel": 32, "port_rate": PORT_RATE_CEILING, "port_device_rate": 300,
-    "versions_parallel": 32, "tls_parallel": TLS_PARALLEL_CEILING,
+    "versions_parallel": 32, "tls_parallel": TLS_PARALLEL_CEILING, "fragile_devices_parallel": 16,
 }
 _PRESET = {"today": TODAY, "scale": SCALE}
 

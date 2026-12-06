@@ -475,21 +475,27 @@ def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> 
     and touches nothing: no cap, no budget asked, no record. A fragile_budget_minutes the stage cannot read, or a site time
     budget (or the authorised window) with less left than the phase bound (`_over_budget(minutes*60 + TIER_PHASE_OVERHEAD_S)`, R3-MF-2): the
     guard's plan is capped to leave_alone (narrow-only, audited by the guard) and run.json `fragile` records every device
-    left out with why. Never raises."""
+    left out with why. The reasons `run.budget_skipped` reads carry the budget prefix (review r0 nit 2: a setting that did
+    not read leaves the run partial too, never "done"). Never raises."""
     from scanengine.stages import fragile
     if not _tiers_on(ctx.guard):
         return fragile.SHADOW
     minutes = None
+    why: str | None = None
+    left_out: str = ""
     try:
         minutes = fragile.budget_minutes(ctx)
         if minutes is None:
-            why, left_out = fragile.BAD_BUDGET, fragile.BAD_BUDGET
+            # review r0 nit 2: a setting that did not read is a stage left out like a time-budget skip, so the run is
+            # partial and the report cover names it (run.budget_skipped/left_out_labels read the budget prefix)
+            why, left_out = f"{BUDGET_REASON}: {fragile.BAD_BUDGET}", fragile.BAD_BUDGET
         elif budget_s is not None:
             why, left_out = _over_budget(fragile.phase_bound_s(minutes), budget_s, used, ctx.guard), fragile.TIME
         else:
             why = None
-    except Exception as exc:            # fail closed: a budget it cannot judge starts nothing
-        why = left_out = f"the phase budget could not be judged ({type(exc).__name__}): no fragile device was touched"
+    except Exception as exc:  # broad: fail closed: a budget it cannot judge starts nothing
+        left_out = f"the phase budget could not be judged ({type(exc).__name__}): no fragile device was touched"
+        why = f"{BUDGET_REASON}: {left_out}"     # review r0 nit 2: partial, not "done", for the same reason
     if why is None:
         return None
     fragile.cap(ctx.guard)
@@ -507,7 +513,7 @@ def _fragile_record(state: RunState, ctx: StageContext, stage) -> None:
         record = counts.pop(fragile.RECORD, None)
         if isinstance(record, dict) and isinstance(record.get("devices"), list):
             state.fragile = record
-    except Exception as exc:
+    except Exception as exc:  # broad: fail closed: a record it cannot make is the error record
         state.fragile = {"error": f"no fragile record: {type(exc).__name__}: {exc}"}
     _plan_copy_now(state, ctx)
 
@@ -516,8 +522,8 @@ def _plan_copy_now(state: RunState, ctx: StageContext) -> None:
     """run.json's copy of the tier plan becomes the guard's live one, when the guard has a plan (with none, the copy
     _tier_build wrote, and its reason, stays: nothing reads the copy back); a record it cannot read is the error record."""
     try:
-        now = ctx.guard.tier_record()
-    except Exception as exc:
+        now = cast(Guard, ctx.guard).tier_record()
+    except Exception as exc:  # broad: fail closed: a plan it cannot read is the error record; the copy stays
         state.fragile_tiers = {"error": f"no tier plan: {type(exc).__name__}: {exc}"}
         return
     if isinstance(now, dict) and isinstance(now.get("devices"), list):
