@@ -105,8 +105,37 @@ def _kill_group(proc):
         pass
 
 
+# When the gate itself is interrupted (Ctrl-C on pytest), SIGTERM the tool's group and give its
+# handler this long to kill mypy's own session and remove the temp cache before SIGKILL.
+GRACE_S = 5.0
+
+
+def _terminate_group(proc, grace_s=GRACE_S):
+    """SIGTERM the group `proc` leads, let the tool clean up, then SIGKILL whatever is left.
+
+    The finally also covers a second Ctrl-C during the grace wait: the group is killed before the
+    interrupt propagates, so nothing is left running."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        proc.kill()
+    try:
+        proc.communicate(timeout=grace_s)
+    except subprocess.TimeoutExpired:
+        pass
+    finally:
+        if proc.poll() is None:
+            _kill_group(proc)
+
+
 def _run_gate(argv, cwd, timeout_s):
-    """Run a gate command in its own session; on a timeout or any other escape kill its group."""
+    """Run a gate command in its own session; on a timeout or any other escape stop its group.
+
+    A timeout SIGKILLs the group (the tool's own timeout fires first by a margin). Any other
+    escape, Ctrl-C above all, SIGTERMs first: the tool's mypy session lives in its own process
+    group, so only the tool's handler can kill it and remove its temp cache."""
     proc = subprocess.Popen(argv, cwd=str(cwd), stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
@@ -115,7 +144,7 @@ def _run_gate(argv, cwd, timeout_s):
         _kill_group(proc)
         raise
     except BaseException:
-        _kill_group(proc)
+        _terminate_group(proc, GRACE_S)
         raise
     return proc.returncode, stdout, stderr
 
@@ -126,6 +155,15 @@ def _wait_pid_gone(pid, timeout=5.0):
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _wait_file(path, timeout=10.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if path.exists():
             return True
         time.sleep(0.05)
     return False
@@ -156,6 +194,94 @@ def test_gate_timeout_kills_the_process_group(tmp_path):
         "time.sleep(60)\n")
     with pytest.raises(subprocess.TimeoutExpired):
         _run_gate([sys.executable, str(script)], tmp_path, 2.0)
+    parent = int((pids / "parent.pid").read_text())
+    child = int((pids / "child.pid").read_text())
+    assert _wait_pid_gone(parent)
+    assert _wait_pid_gone(child)
+
+
+def test_interrupting_the_gate_terminates_the_tool_then_kills(tmp_path):
+    """Ctrl-C on pytest (SIGINT to the process running the gate) must leave no mypy process and
+    no temp cache: the gate SIGTERMs the tool's group first, so the tool's own handler kills
+    mypy's session and its finally removes the cache; SIGKILL is only the fallback. The fake tool
+    is the real mypy_check.py with a hanging fake mypy, so nothing here depends on real load."""
+    pids = tmp_path / "pids"
+    pids.mkdir()
+    fakebin = _fake_mypy_bin(tmp_path, pids)
+    root = tmp_path / "root"
+    (root / "app").mkdir(parents=True)
+    (root / "app" / "a.py").write_text("x = 1\n")
+    (root / "pyproject.toml").write_text('[tool.mypy]\nfiles = ["app/a.py"]\n')
+    (root / "mypy-baseline.json").write_text(json.dumps(
+        {"python_version": "3.13", "follow_imports": "silent",
+         "targets": ["app/a.py"], "files": {}}))
+    tmpdir = tmp_path / "tmp"
+    tmpdir.mkdir()
+    here = Path(__file__).resolve()
+    driver = tmp_path / "driver.py"
+    driver.write_text(
+        "import importlib.util, sys\n"
+        "spec = importlib.util.spec_from_file_location('qg', " + repr(str(here)) + ")\n"
+        "m = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(m)\n"
+        "m._run_gate([sys.argv[1], sys.argv[2], '--root', sys.argv[3], '--timeout', '60'],\n"
+        "            sys.argv[4], 120)\n")
+    argv = [sys.executable, str(driver), str(fakebin / "python"), str(MYPY_CHECK),
+            str(root), str(tmp_path)]
+    proc = subprocess.Popen(argv, cwd=str(tmp_path), stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True,
+                            env={**os.environ, "TMPDIR": str(tmpdir)})
+    try:
+        assert _wait_file(pids / "child.pid"), "the fake mypy never started"
+        time.sleep(0.3)
+        proc.send_signal(signal.SIGINT)          # what Ctrl-C does to the pytest process
+        proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert proc.returncode != 0                  # KeyboardInterrupt ended the driver
+    parent = int((pids / "parent.pid").read_text())
+    child = int((pids / "child.pid").read_text())
+    assert _wait_pid_gone(parent)
+    assert _wait_pid_gone(child)
+    assert not list(tmpdir.glob("mypy-check-cache-*"))
+
+
+def test_interrupting_the_gate_kills_a_tool_that_ignores_sigterm(tmp_path):
+    """The grace is bounded: a tool that ignores SIGTERM (and its child in the same session) is
+    SIGKILLed once GRACE_S passes. GRACE_S is patched to 1 s in the driver so the test is quick."""
+    pids = tmp_path / "pids"
+    pids.mkdir()
+    stubborn = tmp_path / "stubborn.py"
+    stubborn.write_text(
+        "import os, pathlib, signal, subprocess, sys, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"d = pathlib.Path({str(pids)!r})\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "(d / 'child.pid').write_text(str(child.pid))\n"
+        "(d / 'parent.pid').write_text(str(os.getpid()))\n"
+        "time.sleep(60)\n")
+    here = Path(__file__).resolve()
+    driver = tmp_path / "driver.py"
+    driver.write_text(
+        "import importlib.util, sys\n"
+        "spec = importlib.util.spec_from_file_location('qg', " + repr(str(here)) + ")\n"
+        "m = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(m)\n"
+        "m.GRACE_S = 1.0\n"
+        "m._run_gate([sys.argv[1], sys.argv[2]], sys.argv[3], 120)\n")
+    proc = subprocess.Popen([sys.executable, str(driver), sys.executable, str(stubborn),
+                             str(tmp_path)], cwd=str(tmp_path), stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+    try:
+        assert _wait_file(pids / "child.pid"), "the stubborn tool never started"
+        time.sleep(0.3)
+        proc.send_signal(signal.SIGINT)
+        proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert proc.returncode != 0
     parent = int((pids / "parent.pid").read_text())
     child = int((pids / "child.pid").read_text())
     assert _wait_pid_gone(parent)

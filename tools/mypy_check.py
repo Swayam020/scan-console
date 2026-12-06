@@ -13,7 +13,9 @@ mypy report fewer errors than the baseline:
 - python_version or follow_imports differs from the baseline's recorded values;
 - a target is not an existing .py file or package directory inside the root (a leading '-', an
   absolute path, './' or a '..' component is refused), or a target file carries a `# mypy:` comment
-  or a first-line `# type: ignore`.
+  or a `# type: ignore` before its first statement (any spelling: mypy then drops the whole module);
+- a .pyi stub file exists anywhere in the tree (mypy prefers the stub over its .py module and
+  reports none of that module's errors).
 
 The targets go to mypy after `--`, so a target cannot become a mypy option. Each run measures with a
 fresh temporary mypy cache that it removes afterwards, so a stale or planted cache cannot change the
@@ -25,6 +27,7 @@ ignored, and an error with no code is counted as NO-CODE.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -126,9 +129,24 @@ def _config_reasons(root: Path) -> list[str]:
     return reasons
 
 
+def _module_ignore_line(text: str) -> int | None:
+    """The line of a `# type: ignore` before the module's first statement, or None. mypy drops the
+    whole module for one there, in any spelling CPython's tokenizer accepts (mypy/fastparse.py
+    translate_stmt_list compares the type-ignore line with the first statement's). A file that does
+    not parse is left to mypy, which then fails closed."""
+    try:
+        tree = ast.parse(text, type_comments=True)
+    except (SyntaxError, ValueError):
+        return None
+    if not tree.body or not tree.type_ignores:
+        return None
+    line = min(ignore.lineno for ignore in tree.type_ignores)
+    return line if line < tree.body[0].lineno else None
+
+
 def _inline_reasons(root: Path, target: str, files: list[Path]) -> list[str]:
     """Named reasons to refuse a target file with an inline mypy config comment (anywhere) or a
-    first-line `# type: ignore`; both make mypy drop errors the baseline counted."""
+    `# type: ignore` before its first statement; both make mypy drop errors the baseline counted."""
     reasons: list[str] = []
     for path in files:
         try:
@@ -141,12 +159,26 @@ def _inline_reasons(root: Path, target: str, files: list[Path]) -> list[str]:
                 f"mypy_check: target {target!r} file {rel} carries a '# mypy:' config comment, "
                 "which can hide errors; refusing")
             continue
-        first = text.splitlines()[0] if text.strip() else ""
-        if "# type: ignore" in first:
+        line = _module_ignore_line(text)
+        if line is not None:
             reasons.append(
-                f"mypy_check: target {target!r} file {rel} starts with '# type: ignore', which "
-                "hides every error in it; refusing")
+                f"mypy_check: target {target!r} file {rel} has a '# type: ignore' on line {line}, "
+                "before its first statement, which hides every error in it; refusing")
     return reasons
+
+
+def _stub_reasons(root: Path) -> list[str]:
+    """Named reasons when the tree carries a .pyi stub: mypy prefers the stub over its .py module
+    and then reports none of that module's errors, so no tree this tool measures may carry one."""
+    try:
+        stubs = sorted(path for path in root.rglob("*.pyi") if path.is_file())
+    except OSError as exc:
+        return [f"mypy_check: cannot scan {root} for .pyi stubs ({exc}); refusing"]
+    return [
+        f"mypy_check: stub {_relative(root, str(path))} stands in for its .py module and hides "
+        "its errors; remove it; refusing"
+        for path in stubs
+    ]
 
 
 def _target_reasons(root: Path, targets: list[str]) -> list[str]:
@@ -366,7 +398,7 @@ def main(argv: list[str] | None = None) -> int:
     baseline = a.baseline or a.root / BASELINE_NAME
     cfg_targets, python_version, follow_imports = _settings(a.root)
     targets = a.targets if a.targets is not None else cfg_targets
-    reasons = _config_reasons(a.root) + _target_reasons(a.root, targets)
+    reasons = _config_reasons(a.root) + _target_reasons(a.root, targets) + _stub_reasons(a.root)
     if reasons:
         for line in reasons:
             print(line)
