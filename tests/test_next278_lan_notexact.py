@@ -17,6 +17,7 @@ import pytest
 import ui_fixture
 from app import feedview
 from app.feedview import FileMemo, lan_view, snapshot
+from node_timeout import NODE_TIMEOUT
 from test_feedview_lan import _status
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
@@ -126,6 +127,23 @@ def test_red8_the_lan_body_differs_only_by_the_key(tmp_path):
     out = lan_view(_snap(run_dir, lan=True))
     assert out.pop("not_exact_recorded") is False
     assert out["knowledge_base"].pop("kev") == "2026-11-14"        # NEXT 354 MF1: the one other key, the KEV feed's date
+    # NEXT 496 (r1, review minor 5): the other deliberate LAN addition, the fixed unknown-role reason
+    # on the device record and the role patch, is PINNED to one of the engine's fixed words (or
+    # null for a known role) before it is removed for the byte pin — never silently dropped.
+    allowed = {None, "no open ports", "locally assigned MAC (privacy or virtual)",
+               "locally assigned MAC (virtual)", "fragile: not probed",
+               "services seen, no matching rule"}
+    seen = set()
+    for e in out["events"]:
+        if e.get("type") == "device":
+            assert "unknown_why" in e["record"]
+            seen.add(e["record"].pop("unknown_why"))
+        elif e.get("type") == "update" and "unknown_why" in e.get("patch", {}):
+            seen.add(e["patch"].pop("unknown_why"))
+    assert seen <= allowed
+    # the fixture's unknown device is covered (it is fragile with no listed port: r1's "no open
+    # ports" is never claimed for it); the known-role devices send an explicit null
+    assert "fragile: not probed" in seen and None in seen
     assert hashlib.sha256(json.dumps(out, sort_keys=True).encode()).hexdigest() == BASE_FULL_LAN_SHA
 
 
@@ -163,7 +181,7 @@ def _node(script, *args, tmp_path):
         pytest.fail(f"a node was found but does not run:\n{NODE_BROKEN}")
     (tmp_path / "h.mjs").write_text(script)
     path, env = NODE
-    r = subprocess.run([path, str(tmp_path / "h.mjs"), UI.as_uri(), *args], env=env, capture_output=True, text=True, timeout=60)
+    r = subprocess.run([path, str(tmp_path / "h.mjs"), UI.as_uri(), *args], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
 

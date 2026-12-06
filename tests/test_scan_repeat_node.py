@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 import test_ui_settings_static as sts
+from node_timeout import NODE_TIMEOUT
 from test_next287_entry_start_node import HARNESS as H287
 from test_next287_entry_start_node import _page_src
 
@@ -78,7 +79,7 @@ def runs(tmp_path_factory):
     (tmp / "harness.mjs").write_text(_harness().replace("console.log(JSON.stringify(out));",
                                                          "console.log(JSON.stringify(out)); console.log(JSON.stringify(__net.posts));"))
     path, env = sts.NODE
-    r = subprocess.run([path, str(tmp / "harness.mjs"), (tmp / "page.mjs").as_uri()], check=False, env=env, capture_output=True, text=True, timeout=60)
+    r = subprocess.run([path, str(tmp / "harness.mjs"), (tmp / "page.mjs").as_uri()], check=False, env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     lines = r.stdout.strip().splitlines()
     return json.loads(lines[-2])
@@ -155,7 +156,7 @@ def test_every_post_in_these_cases_is_exactly_start(tmp_path):
     h = h.replace("posts: [], held: null };", "posts: (globalThis.__all ??= []), held: null };")
     (tmp_path / "harness.mjs").write_text(h.replace("console.log(JSON.stringify(out));", "console.log(JSON.stringify(__all));"))
     path, env = sts.NODE
-    r = subprocess.run([path, str(tmp_path / "harness.mjs"), (tmp_path / "page.mjs").as_uri()], check=False, env=env, capture_output=True, text=True, timeout=60)
+    r = subprocess.run([path, str(tmp_path / "harness.mjs"), (tmp_path / "page.mjs").as_uri()], check=False, env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     posts = json.loads(r.stdout.strip().splitlines()[-1])
     assert len(posts) == 8 and all(p == {"action": "start", "token": "tok"} for p in posts), posts    # one per click (8 in 6 cases); the top button adds none

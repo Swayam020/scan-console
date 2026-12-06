@@ -8,10 +8,15 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+from helpers import await_waiters, budget_waiters, join_all
 from scanengine.budget import FAMILY, Budget, Slot
 from scanengine.intensity import SCALE, nmap_lone_rate, nmap_max_rate, slots_of
 
 A, B = frozenset({"192.0.2.5"}), frozenset({"192.0.2.6"})
+
+# A finish-join is generous (60 s): join returns as soon as the thread ends, so a green run
+# costs nothing extra, while 2-5 s flaked under suite load (lessons-log 1 Dec, ui-3; NEXT 543).
+WAIT_S = 60
 
 
 def waiter(budget, family, ips, deadline=None):
@@ -46,11 +51,10 @@ def test_slots_bound_concurrency():
         time.sleep(0.02)
         budget.release(slot)
 
-    threads = [threading.Thread(target=call, args=(i,)) for i in range(10)]
+    threads = [threading.Thread(target=call, args=(i,), daemon=True) for i in range(10)]
     for t in threads:
         t.start()
-    for t in threads:
-        t.join(5)
+    join_all(threads, WAIT_S)                            # one deadline for the lot (NEXT 551)
     assert len(seen) == 10 and max(seen) <= 3
     assert budget.running("nuclei") == 0
 
@@ -81,7 +85,7 @@ def test_same_ip_waits():
     t.join(0.2)
     assert t.is_alive() and box == {}                    # a slot is free, but its IP is in flight
     budget.release(held)
-    t.join(5)
+    t.join(WAIT_S)
     assert box["slot"].ips == A
 
 
@@ -114,14 +118,18 @@ def test_deadline_is_read_on_the_injected_clock():
 def test_cancel_all_wakes_waiters():
     budget = Budget({"nuclei": 1})
     budget.acquire("nuclei", A, None)
-    waiters = [waiter(budget, "nuclei", B), waiter(budget, "nuclei", A, time.monotonic() + 60)]
-    time.sleep(0.1)
+    waiting = budget_waiters(budget)
+    waiters = [waiter(budget, "nuclei", B),
+               waiter(budget, "nuclei", A, time.monotonic() + 10 * WAIT_S)]
+    await_waiters(waiting, [t for t, _ in waiters], WAIT_S)   # both in cond.wait (NEXT 551: a gate, not a sleep)
     start = time.monotonic()
     budget.cancel_all()
     for t, box in waiters:
-        t.join(5)                                        # finish-joins are 5 s: a 0.5 s one flaked under suite load (lessons-log 1 Dec, ui-3); join returns as soon as it ends
+        t.join(WAIT_S)                                   # finish-join: see WAIT_S
         assert not t.is_alive() and isinstance(box["error"], Budget.Cancelled)
-    assert time.monotonic() - start < 0.5
+    # the joins catch a lost wakeup and a notify() of one waiter (NEXT 551); this bound is only "not by a poll or a
+    # deadline", and was 0.5 s (it flaked under suite load)
+    assert time.monotonic() - start < 10
     with pytest.raises(Budget.Cancelled):                # and nothing is granted after it
         budget.acquire("nmap", B, None)
 
@@ -166,11 +174,10 @@ def test_property_sum_of_rates_under_ceiling(calls):
             inflight.discard(ip)
         budget.release(slot)
 
-    threads = [threading.Thread(target=call, args=c) for c in calls]
+    threads = [threading.Thread(target=call, args=c, daemon=True) for c in calls]
     for t in threads:
         t.start()
-    for t in threads:
-        t.join(5)
+    join_all(threads, WAIT_S)                            # one deadline per example, not 60 s per thread (NEXT 551)
     assert errors == []
     assert budget.running("nuclei") == 0
 
@@ -202,7 +209,7 @@ def test_exclusive_waits_for_running_calls():
     t.join(0.2)
     assert t.is_alive() and box == {}
     budget.release(other)
-    t.join(5)
+    t.join(WAIT_S)
     assert box["slot"] == Slot("nmap", 0, B, 1)          # index 0, alone
     assert budget.running("nmap") == 1
 
@@ -218,25 +225,26 @@ def test_exclusive_blocks_new_calls_until_release():
     assert shared_t.is_alive() and lone_t.is_alive() and shared == {} and second == {}
     budget.acquire("nuclei", A, time.monotonic() + 0.5)  # another family is not held up
     budget.release(lone)
-    end = time.monotonic() + 2
+    end = time.monotonic() + WAIT_S                     # a deadline for the first grant, was 2 s (NEXT 551)
     while "slot" not in shared and "slot" not in second and time.monotonic() < end:
         time.sleep(0.01)
-    time.sleep(0.1)
+    time.sleep(0.1)                                      # room for a wrong second grant to show
     granted = [box["slot"] for box in (shared, second) if "slot" in box]
     assert len(granted) == 1                             # one went; the other waits for it
     budget.release(granted[0])
-    shared_t.join(5)
-    lone_t.join(5)
+    shared_t.join(WAIT_S)
+    lone_t.join(WAIT_S)
     assert "slot" in shared and "slot" in second
 
 
 def test_cancel_all_wakes_exclusive_waiter():
     budget = Budget({"nmap": 4})
     running = budget.acquire("nmap", A, None)
-    t, box = exclusive_waiter(budget, "nmap", B, time.monotonic() + 60)
-    time.sleep(0.1)
+    waiting = budget_waiters(budget)
+    t, box = exclusive_waiter(budget, "nmap", B, time.monotonic() + 10 * WAIT_S)
+    await_waiters(waiting, [t], WAIT_S)                  # in cond.wait (NEXT 551: a gate, not a sleep)
     budget.cancel_all()
-    t.join(5)
+    t.join(WAIT_S)
     assert not t.is_alive() and isinstance(box["error"], Budget.Cancelled)
     with pytest.raises(Budget.Cancelled):
         budget.acquire("nmap", B, None, exclusive=True)
@@ -246,10 +254,11 @@ def test_cancel_all_wakes_exclusive_waiter():
 def test_cancel_all_wakes_a_call_waiting_behind_an_exclusive_one():
     budget = Budget({"nmap": 4})
     budget.acquire("nmap", A, None, exclusive=True)
+    waiting = budget_waiters(budget)
     t, box = waiter(budget, "nmap", B)
-    time.sleep(0.1)
+    await_waiters(waiting, [t], WAIT_S)                  # in cond.wait (NEXT 551: a gate, not a sleep)
     budget.cancel_all()
-    t.join(5)                            # 5 s: see the first finish-join (lessons-log 1 Dec, ui-3)
+    t.join(WAIT_S)                       # finish-join: see WAIT_S
     assert not t.is_alive() and isinstance(box["error"], Budget.Cancelled)
 
 
@@ -309,10 +318,9 @@ def test_property_sum_of_nmap_rates_never_above_port_rate(calls):
             del running[n]
         budget.release(slot)
 
-    threads = [threading.Thread(target=call, args=(n, *c)) for n, c in enumerate(calls)]
+    threads = [threading.Thread(target=call, args=(n, *c), daemon=True) for n, c in enumerate(calls)]
     for t in threads:
         t.start()
-    for t in threads:
-        t.join(10)
+    join_all(threads, WAIT_S)                            # one deadline per example; was join(10) each (NEXT 551)
     assert errors == []
     assert budget.running("nmap") == 0

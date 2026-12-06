@@ -326,6 +326,14 @@ describing the edge and not the origin. The label comes from the response — a 
 header only that CDN sends, a cookie name it sets, all against `config/cdn.yml` — never from a port
 list, so an edge's proxy ports raise no finding of their own. Details: `scanengine/cdn.py`.
 
+A site's optional `cred:` block (`scanengine/creds.py`) names the one service account its credentialed
+checks log into hosts as — `user`, plus a `domain` for a domain account — and where its secret sits:
+`secret_file:` is a **one-line password file that only a person creates**, which must live outside
+this repository, outside `runs/` and outside the other trees the loader refuses for every secret
+file, be mode 0600 or stricter, and be owned by the engine. Loading a site only **stats** that file;
+the bytes are read by one function, when a stage is about to log in, so the password appears in no
+argv, log, run file, `audit.jsonl` line or report.
+
 **Look.** A site's `theme:` in `site.yml` picks the look of the console and of that site's reports:
 `navy` (the default when the key is absent), `midgrey-teal`, or `neutral` for the plain look —
 no stylesheet and no logo. `theme: {name: navy, logo: brand/logo.png}` keeps a client's mark in the

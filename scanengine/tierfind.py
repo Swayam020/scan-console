@@ -114,18 +114,90 @@ def _product_words(read: dict) -> list:
     return []
 
 
-def apply(findings, inventory, rec, cert_notes, started) -> tuple:
-    """(findings plus this module's, cert_notes with the tier certificate rows added). Nothing changes, and the same objects
-    come back, when `rec` has no tier record. `cert_notes` None is left None (no annex block to add to)."""
-    tiered = devices(rec)
-    if not tiered or not isinstance(findings, list):
-        return findings, cert_notes
+def _inventory_index(inventory) -> dict:
+    """address -> its inventory device (the first that holds it), for the ids the findings name."""
     who = {}
     for d in inventory if isinstance(inventory, list) else []:
         if isinstance(d, dict) and isinstance(d.get("id"), str) and isinstance(d.get("ips"), list):
             for ip in d["ips"]:
                 if isinstance(ip, str):
                     who.setdefault(ip, d)
+    return who
+
+
+def _old_findings(read: dict, where: str, inv, ip: str, port: int, run_date, add) -> None:
+    """One tier-old-embedded-server finding when the read names a product OLD_SOFTWARE calls old at the run date."""
+    for product, version in _product_words(read):
+        if lightjudge.is_old(product, version, run_date):
+            label = scrub(f"{product} {version}" if version else product, PRODUCT_MAX)
+            add(_old_finding(f"{where} ({label})"), inv, ip, port, RULE_OLD_SERVER)
+            break
+
+
+def _count_unread_once(seen: set, notes: dict | None, ident: str, ip: str, port: int) -> None:
+    key = (certs.RULE_EXPIRED, ident, ip, port)
+    if notes is None or key in seen:
+        return
+    seen.add(key)
+    notes["dates_unread"] += 1
+
+
+def _count_expired(notes: dict | None, added: bool, ident: str, where: str) -> None:
+    if not added or notes is None:
+        return
+    notes["past_end_total"] += 1
+    if len(notes["past_end"]) < certs.NOTES_ROWS_MAX:
+        notes["past_end"].append({"device": ident, "where": where})
+
+
+def _note_expiring_once(seen: set, notes: dict | None, ident: str, name: str, ip: str, port: int, where: str,
+                        end, days) -> None:
+    key = (certs.SOON_DAYS, ident, ip, port)
+    if notes is None or key in seen:
+        return
+    seen.add(key)
+    if len(notes["rows"]) < certs.NOTES_ROWS_MAX:
+        notes["rows"].append({"device": ident, "name": name, "where": where, "kinds": ["expiring"],
+                              "end": end, "days": days})
+
+
+def _cert_findings(cert: dict, inv, ident: str, name: str, ip: str, port: int, where: str, start, notes: dict | None,
+                   seen: set, add) -> None:
+    """certs.py's own key and date rules, reused, plus the annex notes a tier read earns."""
+    stub = {"id": ident, "names": {"netbios": name}}
+    keyed = certs._key_read(cert)
+    if keyed is not None and (words := certs.key_note(*keyed)) is not None:
+        add(certs._weak_finding(stub, where, words), inv, ip, port, certs.RULE_WEAK_KEY)
+    verdict, end, days = certs._date_verdict(cert, start)
+    if verdict == "unread":
+        _count_unread_once(seen, notes, ident, ip, port)
+    elif verdict == "expired":
+        _count_expired(notes, add(certs._expired_finding(stub, where), inv, ip, port, certs.RULE_EXPIRED), ident, where)
+    elif verdict == "expiring":
+        _note_expiring_once(seen, notes, ident, name, ip, port, where, end, days)
+
+
+def _read_findings(d: dict, read: dict, inv, ident: str, name: str, run_date, start, notes: dict | None, seen: set,
+                   add) -> None:
+    """The findings and notes one usable read earns."""
+    ip, port = read["ip"], read["port"]
+    where = f"{ip}:{port}"
+    if d["tier"] == tiers.INFRASTRUCTURE:
+        add({**_mgmt_finding(where)}, inv, ip, port, RULE_MGMT)
+    if run_date is not None:
+        _old_findings(read, where, inv, ip, port, run_date, add)
+    cert = read.get("cert") if read["kind"] == "tls" and isinstance(read.get("cert"), dict) else None
+    if cert is not None:
+        _cert_findings(cert, inv, ident, name, ip, port, where, start, notes, seen, add)
+
+
+def apply(findings, inventory, rec, cert_notes, started) -> tuple:
+    """(findings plus this module's, cert_notes with the tier certificate rows added). Nothing changes, and the same objects
+    come back, when `rec` has no tier record. `cert_notes` None is left None (no annex block to add to)."""
+    tiered = devices(rec)
+    if not tiered or not isinstance(findings, list):
+        return findings, cert_notes
+    who = _inventory_index(inventory)
     start, run_date = run_epoch(started), _run_date(started)
     out, seen = [], set()
     # work on a copy: a raise midway leaves the caller's cert_notes exactly as it was (the annex must not claim tier certs were read)
@@ -152,36 +224,5 @@ def apply(findings, inventory, rec, cert_notes, started) -> tuple:
         ident = inv["id"] if inv else d["ips"][0]
         name = (certs._dev_name(inv) if inv else "") or ident
         for r in reads_of(d):
-            ip, port = r["ip"], r["port"]
-            where = f"{ip}:{port}"
-            if d["tier"] == tiers.INFRASTRUCTURE:
-                add({**_mgmt_finding(where)}, inv, ip, port, RULE_MGMT)
-            if run_date is not None:
-                for product, version in _product_words(r):
-                    if lightjudge.is_old(product, version, run_date):
-                        label = scrub(f"{product} {version}" if version else product, PRODUCT_MAX)
-                        add(_old_finding(f"{where} ({label})"), inv, ip, port, RULE_OLD_SERVER)
-                        break
-            cert = r.get("cert") if r["kind"] == "tls" and isinstance(r.get("cert"), dict) else None
-            if cert is None:
-                continue
-            stub = {"id": ident, "names": {"netbios": name}}
-            keyed = certs._key_read(cert)
-            if keyed is not None and (words := certs.key_note(*keyed)) is not None:
-                add(certs._weak_finding(stub, where, words), inv, ip, port, certs.RULE_WEAK_KEY)
-            verdict, end, days = certs._date_verdict(cert, start)
-            if verdict == "unread":
-                if notes is not None and (certs.RULE_EXPIRED, ident, ip, port) not in seen:
-                    seen.add((certs.RULE_EXPIRED, ident, ip, port))
-                    notes["dates_unread"] += 1
-            elif verdict == "expired":
-                if add(certs._expired_finding(stub, where), inv, ip, port, certs.RULE_EXPIRED) and notes is not None:
-                    notes["past_end_total"] += 1
-                    if len(notes["past_end"]) < certs.NOTES_ROWS_MAX:
-                        notes["past_end"].append({"device": ident, "where": where})
-            elif verdict == "expiring" and notes is not None and (certs.SOON_DAYS, ident, ip, port) not in seen:
-                seen.add((certs.SOON_DAYS, ident, ip, port))
-                if len(notes["rows"]) < certs.NOTES_ROWS_MAX:
-                    notes["rows"].append({"device": ident, "name": name, "where": where, "kinds": ["expiring"],
-                                          "end": end, "days": days})
+            _read_findings(d, r, inv, ident, name, run_date, start, notes, seen, add)
     return list(findings) + out, (notes if notes is not None else cert_notes)

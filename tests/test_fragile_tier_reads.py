@@ -137,7 +137,7 @@ def test_old_embedded_server_from_server_header_or_ssh_banner(kind, field, text)
 
 
 @pytest.mark.parametrize("kind,field,text", [
-    ("http", "server", "lighttpd/1.4.35"), ("http", "server", "nginx/1.25.3"), ("http", "server", "RomPager/5.40"),
+    ("http", "server", "lighttpd/1.4.45"), ("http", "server", "nginx/1.25.3"), ("http", "server", "RomPager/5.40"),
     ("ssh", "banner", "SSH-2.0-dropbear_2022.83"), ("ssh", "banner", "SSH-2.0-OpenSSH_9.6"), ("http", "server", "")])
 def test_not_old_or_not_in_the_settled_table_is_no_finding(kind, field, text):
     f, _ = run(record(dev("192.0.2.20", "truly_fragile", [read("192.0.2.20", 80, kind, **{field: text})])))

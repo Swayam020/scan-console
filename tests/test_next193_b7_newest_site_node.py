@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 FRAME = Path(__file__).resolve().parents[1] / "app" / "static" / "ui" / "frame.js"
@@ -48,7 +49,7 @@ def test_next193_b7_a_load_without_a_site_opens_the_newest_scanned_network(tmp_p
         pytest.fail(f"a node was found but does not run:\n{NODE_BROKEN}")
     path, env = NODE
     (tmp_path / "h.mjs").write_text(HARNESS)
-    r = subprocess.run([path, str(tmp_path / "h.mjs"), _cut(), json.dumps(CASES)], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, str(tmp_path / "h.mjs"), _cut(), json.dumps(CASES)], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out == {"just scanned sorts last by name": "zulu", "newest first by name already": "alpha",

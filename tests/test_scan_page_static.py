@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 REPO = Path(__file__).resolve().parents[1]
@@ -643,6 +644,6 @@ def test_item9_refusal_line_runs_in_node_for_every_answer_the_route_gives(tmp_pa
     (tmp_path / "h.mjs").write_text(REFUSAL_HARNESS)
     path, env = NODE
     r = subprocess.run([path, str(tmp_path / "h.mjs"), src, json.dumps([c for c, _ in cases])], env=env,
-                       capture_output=True, text=True, timeout=30)
+                       capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout.strip().splitlines()[-1]) == [want for _, want in cases]

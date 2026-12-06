@@ -126,7 +126,15 @@ def test_a_signature_without_a_name_says_the_short_sentence_never_a_raw_id():
 def test_r4b_nit4_the_template_holds_v1s_block_unchanged():
     v1 = (REPO / "tests" / "fixtures" / "report-v1.html").read_text()
     block = re.search(r"\{% set hvm = method\.hypervisor %\}.*?</table>\n\{% endif %\}\n", v1, re.S).group()
-    assert block in (REPO / "scanengine" / "templates" / "report-main.html").read_text()
+    # NEXT 581 (defect 5): the heading and its table sit in one .keep wrapper, so a page break cannot leave the heading
+    # alone at the foot of the method page. The wrapper is layout only, so it is taken off before the comparison; v1's
+    # words and rows stay the pin.
+    tmpl = (REPO / "scanengine" / "templates" / "report-main.html").read_text()
+    tmpl = tmpl.replace('<div class="keep"><h3>Devices that looked like a hypervisor</h3>',
+                        '<h3>Devices that looked like a hypervisor</h3>')
+    tmpl = tmpl.replace("</tbody>\n</table></div>\n{% endif %}\n{% set hvl",
+                        "</tbody>\n</table>\n{% endif %}\n{% set hvl")
+    assert block in tmpl
 
 
 def test_r4b_nit3_three_ports_repeats_and_alternatives_read_as_words():

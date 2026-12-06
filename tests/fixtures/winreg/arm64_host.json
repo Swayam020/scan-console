@@ -1,0 +1,11 @@
+{
+ "service": {"state": "running", "start_type": "auto"},
+ "keys": {
+  "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion": {"values": {"ProductName": "Windows 11 Pro", "DisplayVersion": "23H2", "CurrentBuild": "22631", "UBR": 2861, "EditionID": "Professional"}},
+  "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment": {"values": {"PROCESSOR_ARCHITECTURE": "ARM64"}},
+  "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall": {"subkeys": ["widget-toolkit"]},
+  "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\widget-toolkit": {"values": {"DisplayName": "Widget Toolkit", "DisplayVersion": "3.1.0", "Publisher": "Widget Works"}},
+  "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall": {"subkeys": ["acme-sync"]},
+  "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\acme-sync": {"values": {"DisplayName": "acme file sync", "DisplayVersion": "2.0.1", "Publisher": "Acme Tools"}}
+ }
+}

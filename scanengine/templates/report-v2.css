@@ -21,7 +21,13 @@
   @top-right{content:"{{ running_head | css }}";font:400 7.5pt "{{ mono | css }}";color:#666C7A;vertical-align:bottom;padding-bottom:3.4mm}
   @bottom-left{content:"{{ running_foot | css }}"{% if footer %} " · " "{{ footer | css }}"{% endif %};font:400 7.5pt "{{ mono | css }}";color:#666C7A;vertical-align:top;padding-top:4mm;width:80%;padding-right:4mm}
   @bottom-right{content:"Page " counter(page) " of " counter(pages);font:500 7.5pt "{{ mono | css }}";color:#121417;vertical-align:top;padding-top:4mm;width:20%;text-align:right;white-space:nowrap}}
-@page cover{margin:0;@top-left{content:none}@top-right{content:none}@bottom-left{content:none}@bottom-right{content:none}}
+{# NEXT 581 (defect 3): the cover keeps its full-bleed band but gets the same running footer as every
+   page: a bottom margin for the margin boxes, and the two bottom boxes re-declared with the 16mm
+   padding the full-width page has no page margin to give them (the left box is 142mm, the normal
+   page's 80% of its 178mm text width, so its text wraps as on every other page). #}
+@page cover{margin:0 0 18mm 0;@top-left{content:none}@top-right{content:none}
+  @bottom-left{content:"{{ running_foot | css }}"{% if footer %} " · " "{{ footer | css }}"{% endif %};font:400 7.5pt "{{ mono | css }}";color:#666C7A;vertical-align:top;padding-top:4mm;padding-left:16mm;width:142mm;padding-right:4mm}
+  @bottom-right{content:"Page " counter(page) " of " counter(pages);font:500 7.5pt "{{ mono | css }}";color:#121417;vertical-align:top;padding-top:4mm;width:20%;text-align:right;white-space:nowrap;padding-right:16mm}}
 *{box-sizing:border-box;margin:0;padding:0}
 html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
 body{font-synthesis:none;font:400 10pt/1.5 "Hanken Grotesk";color:var(--ink);background:#fff;font-feature-settings:"tnum" 1}
@@ -30,6 +36,10 @@ body{font-synthesis:none;font:400 10pt/1.5 "Hanken Grotesk";color:var(--ink);bac
 .mono{font-family:var(--mono);font-size:.88em}
 .mut{color:var(--mut)}.ink2{color:var(--ink2)}
 table.net{table-layout:fixed;width:100%}table.net td{overflow-wrap:anywhere}
+{# NEXT 581 (real-report QA MF4): a device with two addresses overprinted its TYPE column: the
+   .mono address cell kept white-space:nowrap, so the joined "a, b" ran past its 19% column.
+   Let the address cell wrap inside its own column. #}
+table.net td.mono{white-space:normal}
 .guess-h{font:500 6.5pt var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--ink2)}
 b,strong{font-weight:600}
 {# section head: number tab + kicker, Gloock headline, lede #}
@@ -41,6 +51,13 @@ h3{font:500 7.5pt var(--mono);letter-spacing:.08em;text-transform:uppercase;colo
 h3 span{font-weight:400;letter-spacing:0;text-transform:none;color:var(--mut)}
 .lede{font-size:11pt;line-height:1.55;color:var(--ink2);max-width:160mm}
 .hl{text-decoration:underline;text-decoration-color:var(--lime);text-decoration-thickness:.42em;text-underline-offset:-.3em;text-decoration-skip-ink:none}
+{# NEXT 581: page 2 is one page. With the cover fixed the glance no longer sits on a cover-sized page,
+   so its own rows and headings are trimmed a little (scoped to #glance; no other page changes). #}
+#glance h1{margin-bottom:3mm}
+#glance h3{margin:3mm 0 1.5mm}
+#glance .nums .r{padding:1.1mm 0}
+#glance .chk li{padding:.7mm 0 .7mm 5mm}
+#glance ol.lede li{line-height:1.35}
 {# severity: shape + word, always #}
 .sev{display:inline-flex;align-items:center;gap:1.2mm;font-weight:600;font-size:8.5pt;white-space:nowrap}
 .sev svg{width:2.6mm;height:2.6mm}
@@ -62,6 +79,9 @@ h3 span{font-weight:400;letter-spacing:0;text-transform:none;color:var(--mut)}
 .bar i{display:block}.bar .bc{background:var(--crit)}.bar .bh{background:var(--high)}.bar .bm{background:var(--med)}.bar .bl{background:var(--low)}.bar .bn{background:var(--none)}
 .bar .bf{background:repeating-linear-gradient(135deg,#C4B6EE 0 1.2mm,#fff 1.2mm 2.2mm)}
 .legend{display:flex;flex-wrap:wrap;gap:4mm;font-size:8.5pt}
+{# NEXT 581 (defect 4): a heading and the table under it stay on one page. A table taller than
+   the page still fragments (Chromium drops the hint then), so a long table is not pushed whole. #}
+.keep{break-inside:avoid}
 {# tables #}
 table{width:100%;border-collapse:collapse;font-size:8.8pt}
 th{font:500 7pt var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--mut);text-align:left;border-bottom:1.2px solid var(--ink);padding:1.5mm 2mm 1.5mm 0}
@@ -80,32 +100,35 @@ thead{display:table-header-group}
 .chk li:before{content:"";position:absolute;left:0;top:2.3mm;width:2.2mm;height:1.2mm;border-left:1.6px solid var(--none);border-bottom:1.6px solid var(--none);transform:rotate(-45deg)}
 .chk.no li:before{width:2.4mm;height:2.4mm;border:1.4px dashed var(--mut);border-radius:50%;transform:none;top:1.8mm}
 .note{font-size:8.5pt;color:var(--mut);margin-top:2mm}
-.sign{display:grid;grid-template-columns:repeat(3,1fr);gap:6mm;margin-top:6mm;break-inside:avoid}
-.sign div{border-top:1.2px solid var(--ink);padding-top:1.5mm;font-size:8pt;color:var(--mut);height:20mm}
+{# NEXT 581 (review minor 6): the cover's open-problem note sat flush on the "In this report" kick;
+   a small gap, paid for by the verdict trim below so the fixed 279mm column still fits. #}
+#count-definitions{margin-bottom:3mm}
+.sign{display:grid;grid-template-columns:repeat(3,1fr);gap:6mm;margin-top:3mm;break-inside:avoid}
+.sign div{border-top:1.2px solid var(--ink);padding-top:1.5mm;font-size:8pt;color:var(--mut);height:12mm}
 .pill svg{width:2.3mm;height:2.3mm}
 b.mono,.mono b,td.mono b{font-weight:500}
 
 {# cover: full bleed, the black band of the console on top #}
-.cover{page:cover;height:297mm;width:210mm;display:flex;flex-direction:column}
+.cover{page:cover;height:279mm;width:210mm;display:flex;flex-direction:column}
 .cover .band{background:var(--band);color:#fff;height:22mm;padding:0 16mm;display:flex;align-items:center;justify-content:space-between}
 .cover .brand{display:flex;align-items:center;gap:3mm;font:400 15pt "Gloock"}
 .cover .brand i{width:3.4mm;height:3.4mm;background:var(--lime);border-radius:.6mm}
 .cover .band .conf{font:500 7.5pt var(--mono);letter-spacing:.1em;color:var(--lime)}
-.cover .body{flex:1;padding:22mm 16mm 0;display:flex;flex-direction:column}
+.cover .body{flex:1;padding:16mm 16mm 0;display:flex;flex-direction:column}
 .cover .kick{border:0;margin-bottom:6mm}
 .cover .client{font:400 40pt/1.02 "Gloock";letter-spacing:-.015em}
 .cover .client span{display:block;color:var(--ink2);font-size:22pt;margin-top:2mm}
-.cover .verdict{font:400 19pt/1.25 "Gloock";margin:14mm 0 4mm;max-width:150mm}
-.cover .kv{display:grid;grid-template-columns:repeat(3,1fr);gap:0 8mm;margin-top:10mm;border-top:1.2px solid var(--ink)}
+.cover .verdict{font:400 19pt/1.25 "Gloock";margin:6mm 0 4mm;max-width:150mm}
+.cover .kv{display:grid;grid-template-columns:repeat(3,1fr);gap:0 8mm;margin-top:6mm;border-top:1.2px solid var(--ink)}
 .cover .kv div{border-bottom:1px solid var(--rule);padding:2.4mm 0}
 .cover .kv small{display:block;font:500 6.8pt var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--mut);margin-bottom:.6mm}
 .cover .kv b{font:500 9.5pt var(--mono)}
-.cover .foot{margin-top:auto;padding:0 16mm 14mm;display:grid;grid-template-columns:1.2fr 1fr;gap:10mm;align-items:end}
+.cover .foot{margin-top:auto;padding:0 16mm 4mm;display:grid;grid-template-columns:1.2fr 1fr;gap:10mm;align-items:end}
 .cover .toc{font-size:8.5pt;columns:2;column-gap:6mm}
 .cover .toc li{list-style:none;border-bottom:1px solid var(--rule2);padding:1mm 0;break-inside:avoid}
 .cover .toc li b{font:500 8pt var(--mono);margin-right:2mm}
 .cover .sevbox small{font:500 6.8pt var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--mut)}
-.cover .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:6mm;margin-top:12mm}
+.cover .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:6mm;margin-top:7mm}
 .cover .stats b{display:block;font:400 30pt/1 "Gloock"}
 .cover .stats span{font-size:8.5pt;color:var(--mut)}
 {# a figure the run could not count is a word, not a number: smaller, so "Not checked" never reads as a big figure #}

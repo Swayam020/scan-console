@@ -264,13 +264,15 @@ def test_inv_12_the_range_opens_on_the_engagements_first_range(tmp_path, monkeyp
     assert ('<h2><span class="step-no">3</span>Range, hostnames and profile</h2> <div class="inputs"> <div class="input"> '
             f'<label for="range">Range (IPv4 CIDR)</label> <input id="range" name="range" value="{RANGE}" autocomplete="off"> '
             "<p class=\"help\">Must sit inside the engagement's approved ranges.</p>") in page
-    # an approval of names alone, the one in window: its range opens empty
+    # an approval of names alone, the one in window: its range is off with its own reason (NEXT 582:
+    # a range typed there is refused by the engagement's own check, so the field offers none)
     (tmp_path / "sites" / SITE / "engagements" / f"{EID}.yml").unlink()
     write_engagement(tmp_path / "sites", EID_HOSTS_ONLY, ranges=(), hosts=(HOST,),
                      start=NOW - timedelta(hours=1), end=NOW + timedelta(hours=1))
     page = shown(client.get(f"/scans/new?site={SITE}"))
     assert f'<option value="{EID_HOSTS_ONLY}" selected>{EID_HOSTS_ONLY}</option>' in page
-    assert '<input id="range" name="range" value="" autocomplete="off">' in page
+    assert '<input id="range" name="range" value="" autocomplete="off" disabled>' in page
+    assert "This engagement approves hostnames only, so there is no range to type." in page
 
 
 def test_inv_13_the_hostnames_open_on_the_engagements_names(tmp_path, monkeypatch):

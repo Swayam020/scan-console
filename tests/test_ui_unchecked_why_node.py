@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from app.feedview import PLAIN_REASON
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 MODEL = Path(__file__).resolve().parents[1] / "app" / "static" / "ui" / "model.js"
@@ -22,7 +23,7 @@ def test_missing_or_unreadable_vulns_results_read_could_not_be_read():
     js = ("globalThis.document = { querySelector: () => null };"
           f"import('{MODEL.as_uri()}').then((m) => console.log(JSON.stringify({json.dumps(states)}.map(m.uncheckedWhy))));")
     path, env = NODE
-    out = subprocess.run([path, "--input-type=module", "-e", js], env=env, capture_output=True, text=True, timeout=60)
+    out = subprocess.run([path, "--input-type=module", "-e", js], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert out.returncode == 0, out.stderr
     missing, unreadable, skipped, lan_missing, lan_unreadable = json.loads(out.stdout)
     assert missing == unreadable == lan_missing == lan_unreadable == "the results of the check for known vulnerabilities could not be read"

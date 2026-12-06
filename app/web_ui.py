@@ -141,7 +141,7 @@ def _stop_held(c: Console, site: str, run_id: str) -> bool:
     from app.web_runs import _stop_failed
     try:
         return bool(c.manager.stop_out(site, run_id)) or _stop_failed(c, site, run_id) is not None
-    except Exception:                                   # noqa: BLE001  (any failure: hold)
+    except Exception:                                   # noqa: BLE001  (any failure: hold); broad: fail closed: any failure holds the Stop answer
         return True
 
 

@@ -11,6 +11,7 @@ import json
 import subprocess
 
 import pytest
+from node_timeout import NODE_TIMEOUT
 from test_item31b_stop_note_by_hand_once_node import HARNESS, UISTOP
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
@@ -34,7 +35,7 @@ def _run(tmp_path, steps):
                                  "export const postAnswer = async () => ({ status: 202, json: { status: 'not_stopped' } });\n")
     (root / "package.json").write_text('{"type":"module"}')
     (tmp_path / "h.mjs").write_text(HARNESS)
-    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps(steps)], capture_output=True, text=True, env=env, timeout=60)
+    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps(steps)], capture_output=True, text=True, env=env, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr[-2000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
 

@@ -14,6 +14,7 @@ import pytest
 
 import ui_fixture
 from app.feedview import PLAIN_REASON, UNCONFIRMED_REASON, lan_view
+from node_timeout import NODE_TIMEOUT
 from test_feedview_lan import _snap_of
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 from test_safety_next201_history_rereads_on_stop_node import UI
@@ -111,7 +112,7 @@ def _node(tmp_path, script, *args):
         shutil.copytree(UI, root, ignore=shutil.ignore_patterns("*.css", "*.woff2", "*.png", "*.svg", "*.html", "fonts"))
         (root / "package.json").write_text('{"type":"module"}')
     (tmp_path / "h.mjs").write_text(script)
-    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), *args], capture_output=True, text=True, env=env, timeout=60)
+    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), *args], capture_output=True, text=True, env=env, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr[-2000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -212,14 +213,14 @@ def test_3b_every_page_says_why_not_just_not_checked():
     assert "st === 'not-checked' ? `<span class=\"muted\">${esc(model.notCheckedWord(v, feed.state, hw?.()))}</span>`" in dv
     # the Map: tag, legend, card
     mp = read("pages/map.js")
-    assert "${r.status === 'checking' ? 'Still being checked' : M.notCheckedWord(v, s, words(ctx)?.why)}" in mp
+    assert "${r.status === 'checking' ? 'Still being checked' : esc(M.notCheckedWord(v, s, words(ctx)?.why))}" in mp
     assert "x.k === 'not-checked' && ncWhy ? `<span class=\"mp-unsure mp-q\">(${esc(ncWhy)})</span>`" in mp   # NEXT 251: the hold first
     assert "Not checked: ${esc(whyNot(ctx, M.forDevice(M, v), s))}." in mp
     # the drawer: its line, its level words and the list's cell
     fr = read("frame.js")
     assert "held ? held.why : model.deviceWhy(v, feed.state, model.uncheckedWhy(feed.state))" in fr
-    assert "st === 'not-checked' ? model.notCheckedWord(v, feed.state, heldWords(PAGE_CTX)?.why) : NOT_DONE_NONE[st]" in fr
-    assert "st === 'not-checked' ? `<span class=\"muted\">${model.notCheckedWord(v, feed.state, heldWords(PAGE_CTX)?.why)}</span>` : minibar(v)" in fr
+    assert "st === 'not-checked' ? esc(model.notCheckedWord(v, feed.state, heldWords(PAGE_CTX)?.why)) : NOT_DONE_NONE[st]" in fr
+    assert "st === 'not-checked' ? `<span class=\"muted\">${esc(model.notCheckedWord(v, feed.state, heldWords(PAGE_CTX)?.why))}</span>` : minibar(v)" in fr
     # the light (tooltip + card) and the older 2D flow carry the flag from the rec
     sc = read("dash/atlas/scene.js")
     assert "nover: M.noVersionRead(v, s) ? (hw || M.noVersionWhy(s)) : status === 'not-checked' ? hw : ''," in sc and "${r.nover ? `: ${r.nover}` : ''}" in sc

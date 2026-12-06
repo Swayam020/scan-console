@@ -527,7 +527,7 @@ def test_web_nothing_confirmed_means_no_nuclei(tmp_path):
     result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True},
                               tools=tool_infos("nuclei", "httpx")))
     assert [t for t, _ in guard.calls] == ["httpx"]
-    assert result.counts == {"urls": 1, "confirmed": 0, "unparsed": 0, "findings": 0}
+    assert result.counts == {"urls": 1, "confirmed": 0, "unparsed": 0, "findings": 0, "checks": 0}   # NEXT 335: + checks
 
 
 def test_web_httpx_failure_is_failed(tmp_path):
@@ -592,7 +592,7 @@ def test_web_runs_two_nuclei_passes_and_records_per_pass_counts(tmp_path):
     assert args_a[:2] == ["-u", "http://192.0.2.2:80"]
     t_vals = [args_a[i + 1] for i, a in enumerate(args_a) if a == "-t"]
     # only what the tree really holds rides the call: this miniature holds five category dirs
-    # and four allowlisted files, so the other 50 allowlisted paths are dropped and counted
+    # and four allowlisted files, so the other 55 allowlisted paths are dropped and counted (NEXT 346/416: 50 -> 55)
     assert t_vals == [
         "http/exposures/files", "http/exposures/configs", "http/exposures/tokens",
         "http/exposures/logs", "http/exposures/backups",
@@ -613,9 +613,9 @@ def test_web_runs_two_nuclei_passes_and_records_per_pass_counts(tmp_path):
     assert result.state == "done"
     assert result.counts["urls"] == 1
     assert result.counts["findings"] == 2
-    assert result.counts["pass_a_rule"] == "A-recommended/v9"
+    assert result.counts["pass_a_rule"] == "A-recommended/v11"   # NEXT 346/416: v9 -> v11
     assert result.counts["pass_a_templates_selected"] == 9
-    assert result.counts["pass_a_missing"] == 50        # 58 allowlisted, 8 held by this tree
+    assert result.counts["pass_a_missing"] == 55        # 63 allowlisted, 8 held by this tree
     assert result.counts["pass_a_total_requests"] == 230
     assert result.counts["pass_a_requests_per_service"] == 230
     assert result.counts["pass_b_total_requests"] == "not available"
@@ -2333,7 +2333,6 @@ def test_a_sequential_timeout_is_not_retried(tmp_path):
 # --- ports: confirm by port-list group, naabu rate by host count (scan-speed Task 7) ----------
 import re                                                           # noqa: E402
 
-from scanengine.grammar import GRAMMARS, Ctx                         # noqa: E402
 from scanengine.guard import Guard                                   # noqa: E402
 from scanengine.intensity import SCALE, TODAY                        # noqa: E402
 

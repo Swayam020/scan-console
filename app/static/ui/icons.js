@@ -13,6 +13,8 @@ export const ICON = {
   analyst: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>',
   endpoint: '<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>',
   server: '<rect x="4" y="3" width="16" height="7" rx="1.5"/><rect x="4" y="14" width="16" height="7" rx="1.5"/><path d="M8 6.5h.01M8 17.5h.01"/>',
+  // NEXT 497: a screen over a server: the neutral class, a client and a server in one build
+  windows: '<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20M12 16v3"/>',
   network: '<rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 16.5h.01M11 16.5h.01M12 13V8M8 5a6 6 0 0 1 8 0M6 3a9 9 0 0 1 12 0" />',
   iot: '<path d="M4 7h11l3 3v5H4z"/><circle cx="9" cy="11" r="2"/><path d="M18 11h3M7 15v4h4"/>',
   internet: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/>',

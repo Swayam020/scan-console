@@ -7,6 +7,7 @@ import shutil
 import subprocess
 
 import pytest
+from node_timeout import NODE_TIMEOUT
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 from test_ui_settings_static import ST
 
@@ -41,7 +42,7 @@ def test_the_device_tile_follows_stop_changed(tmp_path):
     shutil.copyfile(ST, page)
     (tmp_path / "h.mjs").write_text(HARNESS)
     path, env = NODE
-    r = subprocess.run([path, str(tmp_path / "h.mjs"), page.as_uri()], env=env, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([path, str(tmp_path / "h.mjs"), page.as_uri()], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     fin, yet = "devices: not checked in this scan", "devices: not checked yet"

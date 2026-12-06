@@ -1,8 +1,9 @@
 """sites/<site>/: one organisation's SIEM, timezone, scope, templates and report strings.
 
 A site folder is gitignored (client ranges never enter the product repo) except sites/example/;
-SCAN_SITES_DIR overrides where sites live. site.yml holds no secrets: the SIEM credential file
-must resolve outside the repo. Every refusal is a SiteError naming the offending file.
+SCAN_SITES_DIR overrides where sites live. site.yml holds no secrets: the SIEM credential file and
+the `cred:` secret file must both resolve outside the repo. Every refusal is a SiteError naming the
+offending file.
 
 A site that excludes nothing says so with a `no_deny_list: "<reason>"` key: `scope.deny` stays a
 required file, so an empty one is a choice the doctor warns about until the key answers for it
@@ -20,7 +21,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
+from scanengine.cloudgate import (CloudCred, CloudRefusal, key_name, parse_site_cloud_cred,
+                                  parse_site_cloud_deny, refusal_text)
 from scanengine.coverage import CoverageConfig, parse_coverage
+from scanengine.creds import CredError, SiteCreds, check_secret_file, parse_cred
 from scanengine.hostscope import HOSTS_FILE, MAX_LABEL, MAX_NAME, HostPattern, load_host_patterns
 from scanengine.intensity import DEFAULT_INTENSITY, Intensity, parse_intensity
 from scanengine.scope import Scope
@@ -28,6 +32,20 @@ from scanengine.scope import Scope
 REPO_ROOT = Path(__file__).resolve().parents[1]
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 SCOPE_FILES = ("scope.allow", "scope.deny", "scope.fragile")   # required; scope.hosts is optional
+# A cloud secret file (credentials_file, external_id_file) is refused anywhere under these roots:
+# the product repo and its parent, /data/agentic, and the /root/.assistant* trees — the trees the Spark
+# backup copies (coord/spark-backup/spark-backup.sh: /root/Agentic-Red-Team, /data/agentic,
+# /root/.assistant, /root/.assistant-alt1, /root/.assistant-alt2), so no backed-up tree can hold one.
+# The tuple is patched in tests; the runs root is read from SCAN_RUNS_DIR at load, as cli.runs_dir.
+SECRET_FORBIDDEN_ROOTS = (
+    REPO_ROOT,
+    Path("/data/agentic"),
+    Path("/root/Agentic-Red-Team"),
+    Path("/root/.assistant"),
+    Path("/root/.assistant-alt1"),
+    Path("/root/.assistant-alt2"),
+)
+CLOUD_SITE_KEYS = ("cloud_deny", "cloud_cred")
 # the product's named port lists: a site's `ports: extra: cdn` asks for a list config holds rather
 # than one hard-coded here, and a site that wants a different list writes it in its own site.yml
 PORTS_FILE = REPO_ROOT / "config" / "ports.yml"
@@ -128,6 +146,16 @@ def read_logo(path: Path) -> tuple[bytes, str]:
 
 class SiteError(ValueError):
     pass
+
+
+def _site_yaml_error(f: Path, exc: yaml.YAMLError) -> SiteError:
+    """A YAML error from its mark only: line and column, never the snippet PyYAML embeds in str(exc),
+    which can quote a secret pasted into site.yml (NEXT 464a m7)."""
+    mark = getattr(exc, "problem_mark", None)
+    problem = getattr(exc, "problem", None) or "it is not valid YAML"
+    if mark is not None:
+        return SiteError(f"{f}: YAML error at line {mark.line + 1}, column {mark.column + 1}: {problem}")
+    return SiteError(f"{f}: YAML error: {problem}")
 
 
 def sites_dir() -> Path:
@@ -234,6 +262,39 @@ def parse_retention(block, where: str) -> Retention:
     return Retention(**out)
 
 
+# NEXT 343 T9 (spec v6 §4, §5.3, I14; plan next343-remaining-plan-4d task A): the fragile-tier settings. The modes, least to
+# most cautious, are the guard's own (guard.MODES; a test pins them equal: site.py imports no guard). Every default is the
+# cautious one (the brief's hard limit): no tier checks, no networks, no OT/medical light reads; the phase budget is
+# Ruling 2's 5 minutes. The engagement drops or narrows (engagement.fragile_settings); the CLI builds the guard's
+# TierSources from the result (cli.tier_sources_for), never from a stage.
+FRAGILE_MODES = ("slow-deep", "light-only", "leave-alone")
+FRAGILE_MODE_DEFAULT = "leave-alone"
+FRAGILE_BUDGET_DEFAULT = 5                            # minutes (spec v6 §5.3)
+FRAGILE_BUDGET_MIN, FRAGILE_BUDGET_MAX = 1, 15
+FRAGILE_DEEP_MAX = 64                                 # networks in one fragile_deep list
+FRAGILE_KEYS = ("fragile_mode", "fragile_deep", "fragile_ot_light", "fragile_budget_minutes")
+
+
+@dataclass(frozen=True)
+class FragileSettings:
+    """The fragile-tier settings of a site (load_site), or of a run (engagement.fragile_settings). `deep` is a tuple of
+    IPv4Network; `error` is why a setting did not read, and then every other field is its cautious default (fail closed:
+    the CLI gives the guard no tier sources). `said` is the (who, mode) pairs a run's settings were resolved from."""
+    mode: str = FRAGILE_MODE_DEFAULT
+    deep: tuple = ()
+    ot_light: bool = False
+    budget_minutes: int = FRAGILE_BUDGET_DEFAULT
+    error: str | None = None
+    said: tuple = ()
+
+    def record(self) -> dict:
+        """What run.json and the audit line say (plain JSON values only)."""
+        return {"mode": self.mode,
+                "said": {who: (m if m is None or type(m) is str else repr(m)) for who, m in self.said},
+                "fragile_deep": [str(n) for n in self.deep], "fragile_ot_light": self.ot_light is True,
+                "fragile_budget_minutes": self.budget_minutes, "error": self.error}
+
+
 @dataclass(frozen=True)
 class Site:
     name: str
@@ -273,7 +334,19 @@ class Site:
     default_login_read: bool = False
     # site.yml `time_budget_minutes: <n>` (NEXT 277, TIME-BUDGET-S-30N), in seconds; None = no budget, today's run
     time_budget_s: int | None = None
-    # site.yml `retention:` (how long this site's run files are kept); the product policy when absent
+    # site.yml `fragile_mode`, `fragile_deep`, `fragile_ot_light`, `fragile_budget_minutes` (NEXT 343 T9); the cautious
+    # defaults when absent, and when any of them does not read (`error` then says why: the site still loads)
+    fragile: FragileSettings = FragileSettings()
+    # site.yml `cloud_deny:`: AWS accounts this site never has checked (NEXT 464a, spec §2). It joins
+    # scope_sha256, so removing or changing it makes an approval written against the old hash stale.
+    cloud_deny: frozenset[str] = frozenset()
+    # site.yml `cloud_cred:`: where the read-only key is, an optional audit role + external id file
+    cloud_cred: CloudCred | None = None
+    # site.yml `cred:` (the account a credentialed check logs in as, and its one-line secret file);
+    # None when the site has no `cred:` block. The bytes are never loaded here: see scanengine.creds.
+    creds: SiteCreds | None = None
+    # site.yml `retention:` (how long this site's run files are kept); the product policy when absent.
+    # Kept last because test_site_retention pins it (new fields go above it).
     retention: Retention = DEFAULT_RETENTION
 
     def scope(self) -> Scope:
@@ -375,7 +448,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
         raw_text = f.read_text(encoding="utf-8")
         cfg = yaml.safe_load(raw_text)
     except yaml.YAMLError as exc:
-        raise SiteError(f"{f}: {exc}") from exc
+        raise _site_yaml_error(f, exc) from None
     if not isinstance(cfg, dict):
         raise SiteError(f"{f}: must be a mapping")
     where = str(f)
@@ -409,6 +482,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
         if resolved == REPO_ROOT or REPO_ROOT in resolved.parents:
             raise SiteError("credential_file must live outside the repository")
         _credential_owner_only(credential_file, f)
+    creds = _cred(cfg.get("cred"), f)            # the other secret file, same outside-the-repo rule
 
     baseline_file = None
     if cfg.get("baseline_file") is not None:
@@ -452,6 +526,25 @@ def load_site(name: str, root: Path | None = None) -> Site:
     except ValueError as exc:
         raise SiteError(str(exc)) from exc
 
+    # NEXT 464a: every `cloud*` key at the top of site.yml must be one v1 knows, in any letter case
+    # (P9: a `cloud_denny`, `Cloud_deny` or `CLOUD_DENY` typo must not pass silently), then the two
+    # blocks are parsed strictly. A CloudRefusal names the field, never a value; the load refuses the
+    # site, as it does for every other bad key. A key that is not a plain lower-case name is
+    # "an unknown key" (m8), so a value pasted as a key is never echoed.
+    unknown_cloud = sorted(key_name(k) for k in cfg
+                           if str(k).lower().startswith("cloud") and k not in CLOUD_SITE_KEYS)
+    if unknown_cloud:
+        raise SiteError(f"{f}: unknown key(s) {', '.join(unknown_cloud)} "
+                        f"(known: {', '.join(CLOUD_SITE_KEYS)})")
+    try:
+        cloud_deny = parse_site_cloud_deny(cfg.get("cloud_deny"))
+        cloud_cred = parse_site_cloud_cred(cfg.get("cloud_cred"))
+    except CloudRefusal as exc:
+        # the loader's door into the CLI: the message only, never a traceback and never frame locals
+        raise SiteError(f"{f}: {refusal_text(exc)}") from None
+    if cloud_cred is not None:
+        _check_cloud_secret_files(cloud_cred, f)
+
     for fname in SCOPE_FILES:
         if not (d / fname).is_file():
             raise SiteError(f"{d / fname}: not found")
@@ -464,6 +557,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
     # the one fact that contradicts it, so the load refuses rather than carry a reason for nothing
     if no_deny_list is not None and loaded.deny:
         raise SiteError(f"{f}: no_deny_list is set but scope.deny has {len(loaded.deny)} entries")
+    fragile = _fragile(cfg, raw_text, f, tuple(loaded.allow))
 
     return Site(name=name, display_name=display_name, timezone=timezone, siem_type=siem_type,
                 siem_host=siem_host, credential_file=credential_file, baseline_file=baseline_file,
@@ -475,7 +569,175 @@ def load_site(name: str, root: Path | None = None) -> Site:
                 notices=notices, coverage=coverage, retention=retention,
                 extra_ports=extra_ports, no_deny_list=no_deny_list, hypervisor_read=hypervisor_read,
                 default_login_read=default_login_read,
-                time_budget_s=time_budget_s)
+                time_budget_s=time_budget_s, fragile=fragile,
+                cloud_deny=cloud_deny, cloud_cred=cloud_cred, creds=creds)
+
+
+class _FragileBad(ValueError):
+    pass
+
+
+def _key_lines(text: str, key: str) -> list[str]:
+    """The file's own top-level lines that name `key` (PyYAML keeps the last of two keys, and reads yes/on as true)."""
+    return re.findall(rf"^{key}\b.*$", text, re.MULTILINE)
+
+
+def _fragile(cfg: dict, text: str, f, allow: tuple) -> FragileSettings:
+    """site.yml's fragile-tier keys (NEXT 343 T9), each optional; absent or null is its cautious default. Strict like
+    hypervisor_read: each key is named on exactly one plain top-level line (no second line, no yes/on), and for the three
+    scalar keys that line's own word is compared with the value loaded. `fragile_deep`'s list may still come from an alias
+    on that one line (review 9e9ee288 finding 6), and nothing is trusted from it either: each network is checked canonical
+    and inside scope.allow. Any key that does not read, and any other top-level key whose name starts with "fragile",
+    fails closed: the cautious defaults with `error` naming the file and the key. Never raises."""
+    try:
+        unknown = sorted(str(k) for k in cfg if isinstance(k, str) and k.lower().startswith("fragile")
+                         and k not in FRAGILE_KEYS)
+        if unknown:
+            raise _FragileBad(f"unknown key(s) {', '.join(unknown)} (known: {', '.join(FRAGILE_KEYS)})")
+        return FragileSettings(mode=_fragile_mode(cfg.get("fragile_mode"), text),
+                               deep=_fragile_deep(cfg.get("fragile_deep"), text, allow),
+                               ot_light=_fragile_ot_light(cfg.get("fragile_ot_light"), text),
+                               budget_minutes=_fragile_budget(cfg.get("fragile_budget_minutes"), text))
+    except _FragileBad as exc:
+        return FragileSettings(error=f"{f}: {str(exc)[:400]}; fragile checks are off for this site")
+    except Exception as exc:                       # broad: anything it cannot parse: off, never a guess
+        return FragileSettings(error=f"{f}: the fragile settings could not be read ({type(exc).__name__}); "
+                                     f"fragile checks are off for this site")
+
+
+_MODE_LINE = re.compile(r"\Afragile_mode:[ \t]*(slow-deep|light-only|leave-alone)[ \t]*(#.*)?\r?\Z")
+_OT_LINE = re.compile(r"\Afragile_ot_light:[ \t]*(true|false)[ \t]*(#.*)?\r?\Z")
+_FBUDGET_LINE = re.compile(r"\Afragile_budget_minutes:[ \t]*([1-9][0-9]*)[ \t]*(#.*)?\r?\Z")
+_DEEP_LINE = re.compile(r"\Afragile_deep:([ \t].*)?\r?\Z")
+
+
+def _absent(value, lines: list[str]) -> bool:
+    return value is None and len(lines) <= 1
+
+
+def _fragile_mode(value, text: str) -> str:
+    lines = _key_lines(text, "fragile_mode")
+    if _absent(value, lines):
+        return FRAGILE_MODE_DEFAULT
+    m = _MODE_LINE.match(lines[0]) if len(lines) == 1 else None
+    if type(value) is not str or m is None or m.group(1) != value:
+        raise _FragileBad(f"fragile_mode must be one of {', '.join(FRAGILE_MODES)}, as a plain word on one line, "
+                          f"got {value!r}")
+    return value
+
+
+def _fragile_ot_light(value, text: str) -> bool:
+    lines = _key_lines(text, "fragile_ot_light")
+    if _absent(value, lines):
+        return False
+    m = _OT_LINE.match(lines[0]) if len(lines) == 1 else None
+    if type(value) is not bool or m is None or m.group(1) != ("true" if value else "false"):
+        raise _FragileBad(f"fragile_ot_light must be the word true or false, on one line, got {value!r}")
+    return value
+
+
+def _fragile_budget(value, text: str) -> int:
+    lines = _key_lines(text, "fragile_budget_minutes")
+    if _absent(value, lines):
+        return FRAGILE_BUDGET_DEFAULT
+    m = _FBUDGET_LINE.match(lines[0]) if len(lines) == 1 else None
+    if (type(value) is not int or not FRAGILE_BUDGET_MIN <= value <= FRAGILE_BUDGET_MAX or m is None
+            or int(m.group(1)) != value):
+        raise _FragileBad(f"fragile_budget_minutes must be one plain whole number of minutes, {FRAGILE_BUDGET_MIN} to "
+                          f"{FRAGILE_BUDGET_MAX}, on its own line, got {value!r}")
+    return value
+
+
+def fragile_net(text) -> ipaddress.IPv4Network | None:
+    """One fragile_deep entry: an IPv4 network written exactly in its canonical a.b.c.d/n form, host bits clear; else
+    None. Shared with the engagement's own key."""
+    if type(text) is not str:
+        return None
+    try:
+        net = ipaddress.IPv4Network(text, strict=True)
+    except ValueError:
+        return None
+    return net if str(net) == text else None
+
+
+def _fragile_deep(value, text: str, allow: tuple) -> tuple:
+    lines = _key_lines(text, "fragile_deep")
+    if _absent(value, lines):
+        return ()
+    bad = (f"fragile_deep must be a list of 1 to {FRAGILE_DEEP_MAX} IPv4 networks written as a.b.c.d/n, each inside "
+           f"scope.allow, on one fragile_deep line, got {value!r}")
+    if (len(lines) != 1 or not _DEEP_LINE.match(lines[0]) or type(value) is not list
+            or not 1 <= len(value) <= FRAGILE_DEEP_MAX):
+        raise _FragileBad(bad)
+    nets = set()
+    for item in value:
+        net = fragile_net(item)
+        if net is None or not any(type(a) is ipaddress.IPv4Network and net.subnet_of(a) for a in allow):
+            raise _FragileBad(bad)
+        nets.add(net)
+    return tuple(sorted(nets, key=lambda n: (int(n.network_address), n.prefixlen)))
+
+
+def _runs_root() -> Path:
+    """The tree run folders are written to, read the way cli.runs_dir does: SCAN_RUNS_DIR when set,
+    this repo's runs/ otherwise. Resolved, because the location check compares resolved paths."""
+    env = os.environ.get("SCAN_RUNS_DIR")
+    return (Path(env) if env else REPO_ROOT / "runs").resolve()
+
+
+def _inside(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+def _forbidden_secret_roots() -> tuple[Path, ...]:
+    """SECRET_FORBIDDEN_ROOTS plus the runs root of the moment, all resolved. Patched in tests
+    through SECRET_FORBIDDEN_ROOTS; the runs root follows SCAN_RUNS_DIR."""
+    return tuple(Path(root).resolve() for root in SECRET_FORBIDDEN_ROOTS) + (_runs_root(),)
+
+
+def _check_cloud_secret_files(cred: CloudCred, site_yml: Path) -> None:
+    """site.yml `cloud_cred`'s secret files: each must live outside the repo, any runs root and
+    /data/agentic (spec §3 l.45-46), and then get the shared kind check, which only stats. A refusal
+    names the field (credentials_file / external_id_file), never a byte it read."""
+    for field, path in (("credentials_file", cred.credentials_file),
+                        ("external_id_file", cred.external_id_file)):
+        if path is None:
+            continue
+        where = f"{site_yml}: cloud_cred.aws.{field}"
+        resolved = path.resolve()            # symlinks too: a link into the repo is in the repo
+        for root in _forbidden_secret_roots():
+            if _inside(resolved, root):
+                raise SiteError(f"{where} must live outside {root}, which holds source, captured "
+                                f"network data or backups; keep it under /var/lib/scan-cloud")
+        try:
+            check_secret_file(path, where)
+        except CredError as exc:
+            raise SiteError(str(exc)) from None
+
+
+def _cred(block, site_yml: Path) -> SiteCreds | None:
+    """site.yml `cred:`: parse_cred's shape rules (a CredError becomes a SiteError, like
+    coverage:/retention:), then the one rule only the loader can apply — the secret file sits in
+    none of the roots `_forbidden_secret_roots` names, the repo and the runs root among them — and
+    then creds.check_secret_file, which only ever stats it. The site keeps the expanded path; the
+    bytes stay in that file until a stage wants them."""
+    if block is None:
+        return None
+    try:
+        parsed = parse_cred(block, str(site_yml))
+    except ValueError as exc:
+        raise SiteError(str(exc)) from exc
+    path = _expanded(parsed.secret_file)
+    resolved = path.resolve()                    # symlinks too: a link into the repo is in the repo
+    for root in _forbidden_secret_roots():
+        if _inside(resolved, root):
+            raise SiteError(f"{site_yml}: cred.secret_file must live outside {root}, which holds "
+                            f"source, captured network data or backups")
+    try:
+        check_secret_file(path, str(site_yml))
+    except CredError as exc:
+        raise SiteError(str(exc)) from None
+    return SiteCreds(user=parsed.user, domain=parsed.domain, secret_file=path)
 
 
 TIME_BUDGET_MIN, TIME_BUDGET_MAX = 15, 1440          # minutes: below 15 not even discover + ports on a /24; 1440 one day
@@ -681,9 +943,43 @@ def hash_files(site_dir: Path) -> tuple[str, ...]:
     return SCOPE_FILES + ((HOSTS_FILE,) if (d / HOSTS_FILE).is_file() else ())
 
 
-def scope_sha256(site_dir: Path) -> str:
-    """Checksum of this site's scope files for engagement binding: name, newline, bytes, in
-    hash_files order (spec §8b)."""
+def _cloud_deny_for_hash(site_dir: Path, *, required: bool = False) -> frozenset[str]:
+    """site.yml's `cloud_deny:` as scope_sha256 binds it. A site without the key, or without a
+    site.yml at all, has no cloud deny and hashes exactly as it did before the key existed. A block
+    present in a site.yml the loader would refuse is refused here too, with the loader's wording.
+
+    A site.yml that cannot be read at check time (gone, a directory, unreadable, not UTF-8, empty
+    or not a mapping) yields no deny unless `required`: with a cloud section the caller asks for it,
+    so the check is a named refusal, never a traceback; without one the hash stays exactly as base
+    (NEXT 464a m6, m1 round 2)."""
+    f = Path(site_dir) / "site.yml"
+    if not f.is_file():
+        if required:
+            raise SiteError(f"{f}: site.yml cannot be read now")
+        return frozenset()
+    try:
+        text = f.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        if required:
+            raise SiteError(f"{f}: site.yml cannot be read now") from None
+        return frozenset()
+    try:
+        cfg = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise _site_yaml_error(f, exc) from None
+    if not isinstance(cfg, dict):
+        if required:
+            raise SiteError(f"{f}: site.yml cannot be read now")
+        return frozenset()
+    try:
+        return parse_site_cloud_deny(cfg.get("cloud_deny"))
+    except CloudRefusal as exc:
+        raise SiteError(f"{f}: {refusal_text(exc)}") from None
+
+
+def scope_sha256_with_deny(site_dir: Path, *, required: bool = False) -> tuple[str, frozenset[str]]:
+    """The scope hash and the `cloud_deny` that went into it, both from ONE read of site.yml, so a
+    check cannot bind one deny and enforce another (NEXT 464a m2). `required` is `_cloud_deny_for_hash`'s."""
     h = hashlib.sha256()
     for fname in hash_files(site_dir):
         p = Path(site_dir) / fname
@@ -692,4 +988,18 @@ def scope_sha256(site_dir: Path) -> str:
         h.update(fname.encode("utf-8"))
         h.update(b"\n")
         h.update(p.read_bytes())
-    return h.hexdigest()
+    deny = _cloud_deny_for_hash(site_dir, required=required)
+    if deny:
+        h.update(b"cloud_deny\naws\n")
+        for account in sorted(deny):
+            h.update(account.encode("utf-8"))
+            h.update(b"\n")
+    return h.hexdigest(), deny
+
+
+def scope_sha256(site_dir: Path) -> str:
+    """Checksum of this site's scope files for engagement binding: name, newline, bytes, in
+    hash_files order (spec §8b). site.yml's `cloud_deny:` joins it when the site has one, so
+    removing or changing a deny needs a new engagement (NEXT 464a, spec §2 l.29-30). A site without
+    the key hashes byte-for-byte as before, so no approval already written goes stale."""
+    return scope_sha256_with_deny(site_dir)[0]

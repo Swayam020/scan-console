@@ -71,13 +71,14 @@
 
   <section class="panel step">
     <h2><span class="step-no">2</span>Engagement</h2>
+    {% set usable = engagements | selectattr("selectable") | list %}
     {% if engagements %}
     <div class="input">
       <label for="engagement">Engagement (approved, in window)</label>
-      <select id="engagement" name="engagement">
+      <select id="engagement" name="engagement"{% if not usable %} disabled{% endif %}>
         {% for e in engagements %}{% if e.selectable %}
         <option value="{{ e.id }}" {% if e.id == values.engagement %}selected{% endif %}>{{ e.id }}</option>
-        {% endif %}{% endfor %}
+        {% endif %}{% endfor %}{% if not usable %}<option value="">No engagement can be used now</option>{% endif %}
       </select>
     </div>
     {% for e in engagements %}{% if e.problems %}
@@ -92,27 +93,36 @@
 
   <section class="panel step">
     <h2><span class="step-no">3</span>Range, hostnames and profile</h2>
+    {# NEXT 582: a field that has nothing to offer is off, with its reason in plain words: an empty
+       select is a blank grey bar. Disabled controls are not submitted; the start still refuses a
+       missing profile or range on the server. The range is off only when no selectable engagement
+       approves one (a names-only approval's own check refuses any range), never while another
+       selectable engagement offers a range the form can be used with. #}
+    {% set fields_off = not profiles %}
+    {% set range_off = profiles and not range_offered %}
     <div class="inputs">
       <div class="input">
         <label for="range">Range (IPv4 CIDR)</label>
-        <input id="range" name="range" value="{{ values.range }}" autocomplete="off">
-        <p class="help">Must sit inside the engagement's approved ranges.</p>
+        <input id="range" name="range" value="{{ values.range }}" autocomplete="off"{% if fields_off or range_off %} disabled{% endif %}>
+        {% if range_off %}<p class="help">This engagement approves hostnames only, so there is no range to type.</p>
+        {% else %}<p class="help">Must sit inside the engagement's approved ranges.</p>{% endif %}
       </div>
       <div class="input">
         <label for="hosts">Hostnames</label>
-        <input id="hosts" name="hosts" value="{{ values.hosts }}" autocomplete="off">
+        <input id="hosts" name="hosts" value="{{ values.hosts }}" autocomplete="off"{% if fields_off %} disabled{% endif %}>
         <p class="help">Comma-separated, each one inside the engagement's approved hostnames. A
           name is resolved when the run starts.</p>
       </div>
       <div class="input">
         <label for="profile">Profile</label>
-        <select id="profile" name="profile">
+        <select id="profile" name="profile"{% if fields_off %} disabled{% endif %}>
           {% for p in profiles %}
           <option value="{{ p }}" {% if p == values.profile %}selected{% endif %}>{{ p }}</option>
-          {% endfor %}
+          {% endfor %}{% if fields_off %}<option value="">No profile available</option>{% endif %}
         </select>
       </div>
     </div>
+    {% if fields_off %}<p class="help">No engagement of this site can be used right now, so there is no range, hostnames or profile to offer. The Engagement step above says why.</p>{% endif %}
     {% if preview %}
     <p class="help">{{ preview.text }}</p>
     {% for line in preview.lines %}<p class="help">{{ line }}</p>{% endfor %}

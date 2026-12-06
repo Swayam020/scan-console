@@ -24,10 +24,16 @@ scan"; the 25 Nov "report-only; no extra scan time" ruling is superseded). That 
 give-up, 90-300 s per socket, per run while a service keeps failing (NEXT 456 may cut it later). A
 record that does not say the tool finished the service (`gave_up` None) is scanned too, with its
 own reason, unless the baseline's give-ups were not checked at all for its nuclei version
-(`give_up_check`): then None is what every scanned service looks like. A B3 shared copy of a page
-nuclei gave up on is such a None (the copy got no call and no log), so it is scanned. A' also
-rescans a B3 shared copy of a clean page in the run after its main URL is scanned (about once per
-7-day cycle), until NEXT 476 records the copy's own value. A finding of the host on a port
+(`give_up_check`): then None is what every scanned service looks like. A run that carried everything
+makes no nuclei call, so its counts have no `give_up_check`; a None it carried forward (`carried_from`
+set) still carries while its version is unchecked, since such a None can only descend from an
+unchecked-version baseline (NEXT 480, 457 critical r1 N3). A B3 shared copy (no call of its own; the
+web stage records its representative as `shared_from`) takes its answer from this run's giveups pass
+(NEXT 476): True when its own (host, port) is in the give-up set, so it is scanned, else its
+representative's answer from that pass, True when the page it shares was given up on, so it is
+scanned, False when that page was finished, so it may carry. It is None when the giveups pass did not
+run or did not check give-ups for the nuclei version, when it got no answer for its representative,
+or when the copy's own URL does not parse. A finding of the host on a port
 that is not a web service (Pass B's network templates) is carried only when
 every web service of that host is carried AND the host's open ports and nmap products equal the
 baseline's; otherwise the host's Pass B runs again and would produce it afresh. The device must be
@@ -46,13 +52,13 @@ from urllib.parse import urlsplit
 
 from scanengine import giveups, outside_fetch
 from scanengine.grammar import NUCLEI_RAW_KEYS
-from scanengine.diff import _product_key, previous_run
+from scanengine.diff import _product_key, baseline_gap, previous_run
 from scanengine.nuclei_pass_a import PASS_A_RULE
 from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_FALLBACK_RULE, PASS_B_RULE
 from scanengine.parsers import SCANNED_TEXT_MAX, httpx_pairs, jsonl, nuclei_line_address, nuclei_line_ip, nuclei_port
 from scanengine.run import RunState
 
-PASS_A_SPLIT_RULE = "A-recommended/v10"  # scale's Pass A, split per service by httpx tech (B2), + PASS_A_DETECT
+PASS_A_SPLIT_RULE = "A-recommended/v12"  # scale's Pass A, split per service by httpx tech (B2), + PASS_A_DETECT
 SERVICES_JSON = "web-services.json"     # this run's per-service record, written every nuclei run
 CARRIED_JSONL = "nuclei-carried.jsonl"  # the baseline lines carried into this run, tagged
 MAX_AGE = timedelta(days=7)
@@ -236,8 +242,14 @@ class Baseline:
     stopped_sockets: frozenset[tuple[str, int]] = field(default_factory=frozenset)
     # MUST-FIX-1 option A': the baseline's giveups pass did not check give-ups for its nuclei version
     # (give_up_check, GIVEUP-1). Only then is a `gave_up` None "the tool's answer is missing"; any
-    # other None (a B3 shared copy of a page nuclei gave up on, a failed write) must be scanned.
+    # other None (a failed write, a B3 copy whose representative got no answer) must be scanned.
     gave_up_unchecked: bool = False
+    # NEXT 480 (457 critical r1 N3): the baseline's own nuclei version is one giveups does not check
+    # (version_check is not None), recorded in its counts or not. A run whose every service was
+    # carried makes no nuclei call, so its counts have no give_up_check; a record it carried forward
+    # (carried_from) then holds a None that can only descend from an unchecked-version root, and the
+    # next run carries it too (plan_carry).
+    version_unchecked: bool = False
 
 
 def _valid_line(obj: dict) -> bool:
@@ -339,6 +351,9 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
         return None, "no profile name for this run"
     prev = previous_run(run_dir, target_range, profile)
     if prev is None:
+        gap = baseline_gap(run_dir, target_range, profile)     # an earlier run exists but is no baseline: say why
+        if gap:
+            return None, gap
         return None, "no previous same-profile, same-range run"
     try:
         state = RunState.load(prev)
@@ -414,11 +429,16 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
         for url, rec in data.items():
             if isinstance(rec, dict) and all(isinstance(rec.get(k), str)
                                              for k in ("checked_in", "checked_at")):
+                carried = rec.get("carried_from")
                 services[url] = {"fingerprint": rec.get("fingerprint"),
                                  "checked_in": rec["checked_in"], "checked_at": rec["checked_at"],
                                  # GIVEUP-1: did the tool give up on it in the run that last checked
                                  # it; absent (an older run) or odd = None = not known
-                                 "gave_up": rec["gave_up"] if isinstance(rec.get("gave_up"), bool) else None}
+                                 "gave_up": rec["gave_up"] if isinstance(rec.get("gave_up"), bool) else None,
+                                 # NEXT 480: this record was itself carried into the baseline run
+                                 # (service_records writes the run it came from; None = scanned there).
+                                 # Only a non-empty string is a carry mark; any other value is none.
+                                 "carried_from": carried if isinstance(carried, str) and carried else None}
     elif (prev / "httpx.json").is_file():   # a run from before this file: fully scanned then
         services = {url: {"fingerprint": fp, "checked_in": prev.name, "checked_at": state.started,
                           "gave_up": None}
@@ -442,11 +462,12 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
     # MUST-FIX-1 option A' (457-R0-3D): `gave_up` None is carryable only when the baseline's own
     # counts say the giveups pass did not check give-ups for its nuclei version: giveups.version_check
     # returns exactly the words it writes into give_up_check there. Any other None is not known to
-    # have finished (a B3 shared copy of a page nuclei gave up on, a failed write, an older run), and
+    # have finished (a failed write, a B3 copy whose representative got no answer, an older run), and
     # is scanned; a give_up_check of another kind ("no readable list of the web targets") may hide a
     # give-up, so it scans too (457 r1 choice: fail towards scanning).
     unchecked = giveups.version_check("nuclei", before)
     gave_up_unchecked = unchecked is not None and counts.get("give_up_check") == unchecked
+    version_unchecked = unchecked is not None    # NEXT 480: the version itself, counts or no counts
     # NEXT 361: a run from before the guard dropped the raw keys kept them, and a carried line is copied run after run
     raw, torn = jsonl(prev / "nuclei.jsonl")
     lines = [_bounded({k: v for k, v in o.items() if k not in NUCLEI_RAW_KEYS}) for o in raw]
@@ -457,7 +478,8 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
                        for o, b in zip(raw, lines)):
         return None, f"run {prev.name} has unreadable nuclei lines"
     return Baseline(prev.name, prev, services, lines, host_ports(prev), host_macs(prev),
-                    frozenset(stopped), frozenset(stopped_sockets), gave_up_unchecked), None
+                    frozenset(stopped), frozenset(stopped_sockets),
+                    gave_up_unchecked=gave_up_unchecked, version_unchecked=version_unchecked), None
 
 
 @dataclass
@@ -496,7 +518,8 @@ def plan_carry(urls: list[str], fingerprints: dict[str, str | None], baseline: B
     gave up on (`gave_up` True), that its give-up budget struck (`stopped`: the exact URL string or
     the row's whole (address, port) socket), or whose record does not say the tool finished it
     (`gave_up` None, unless the baseline's giveups pass did not check give-ups for its nuclei
-    version: `gave_up_unchecked`) is never carried. The device must be the same one: the MAC for the
+    version: `gave_up_unchecked`; or, when that version itself is unchecked, the record was itself
+    carried forward: `carried_from`, NEXT 480) is never carried. The device must be the same one: the MAC for the
     url's IP in this run (current_macs, host_macs of this run) and in the baseline must both be
     known and equal, else a swapped device with a byte-identical root page would inherit the old
     device's findings. `url_ips` maps a url whose host is a name to the address that name was
@@ -516,8 +539,15 @@ def plan_carry(urls: list[str], fingerprints: dict[str, str | None], baseline: B
             why = "nuclei gave up on it in the baseline run"
         elif url in baseline.stopped or _url_socket(url, url_ips) in baseline.stopped_sockets:
             why = "nuclei's give-up budget stopped it in the baseline run"   # NEXT 440 + 457 r1 MINOR-1
-        elif base.get("gave_up") is None and not baseline.gave_up_unchecked:
-            why = "not known whether nuclei finished it in the baseline run"   # MUST-FIX-1 A'
+        # MUST-FIX-1 A': a None is not known to have finished. NEXT 480 (457 r1 N3): except a record
+        # the baseline itself carried (carried_from) while its version is unchecked. A run that
+        # carried everything makes no nuclei call and records no give_up_check, so A' alone would
+        # rescan everything next run; under the same version such a None can only descend from an
+        # unchecked-version baseline. A checked version never takes this path, and every gate below
+        # still runs.
+        elif base.get("gave_up") is None and not baseline.gave_up_unchecked \
+                and not (baseline.version_unchecked and base.get("carried_from")):
+            why = "not known whether nuclei finished it in the baseline run"   # A' + NEXT 480
         elif fp is None or base.get("fingerprint") is None:
             why = "no body hash to compare"
         elif fp != base["fingerprint"]:

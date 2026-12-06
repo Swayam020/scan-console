@@ -16,8 +16,8 @@ import time
 import pytest
 
 from scanengine import lightwire
-from test_next343_t3_lightwire import (LOCAL, answer_with, banner, certs, closed_port, ctx_modern, ctx_tls10,  # noqa: F401
-                                       pytestmark, serve, wait_for)
+from test_next343_t3_lightwire import (LOCAL, _Ticks, answer_with, banner, certs, closed_port, ctx_modern,  # noqa: F401
+                                       ctx_tls10, pytestmark, serve, wait_for)
 
 
 def test_the_answer_record():
@@ -180,14 +180,40 @@ def test_a_slow_http_server_times_out_at_the_wall(serve):
     assert took < 5.0
 
 
-def test_a_status_line_dripped_past_the_wall_times_out(serve):
+def test_a_status_line_dripped_past_the_wall_times_out(serve, monkeypatch):
+    """NEXT 573k (r1 MF1): the drip is the client's own — one non-newline byte per client read, keyed on the client
+    socket — so it outlasts any idle timeout and only the read's wall can end it. The wall is the injected clock (a
+    fixed number of reads), so a starved client cannot change the outcome. A correct read gives "timeout"; one that
+    ignored its wall keeps reading the drip to STATUS_CAP and gives "wrong_kind"."""
+    monkeypatch.setattr(lightwire, "time", _Ticks())
+    release = threading.Event()
+    conns = []
+
     def drip(srv, conn):
-        srv.read_request(conn)
-        for b in b"HTTP/1.1 200 OK\r\n":
-            conn.sendall(bytes([b]))
-            time.sleep(0.1)
+        conns.append(conn)
+        conn.sendall(b"X")                               # the first non-LF byte; the client's own reads drive the rest
+        release.wait(60)                                 # held until this test releases it; the read's wall ends it
+
     srv = serve(drip)
-    a = lightwire.check(LOCAL, srv.port, "http", wall_s=0.5)
+    client = []
+    real_socket = lightwire._tcp_socket
+    monkeypatch.setattr(lightwire, "_tcp_socket", lambda: client.append(real_socket()) or client[-1])
+    real_recv = socket.socket.recv
+
+    def recv(sock, *args):
+        data = real_recv(sock, *args)
+        if data and client and sock is client[0] and conns:
+            try:
+                conns[0].sendall(b"X")                   # one byte per read: an idle timeout can never fire
+            except OSError:
+                pass
+        return data
+
+    monkeypatch.setattr(socket.socket, "recv", recv)
+    try:
+        a = lightwire.check(LOCAL, srv.port, "http", wall_s=0.5)
+    finally:
+        release.set()
     assert (a.ok, a.error) == (False, "timeout"), a
 
 
@@ -288,12 +314,52 @@ def test_the_walls_are_the_light_reads():
 
 # --- mutant pins ----------------------------------------------------------------------------------------------------------
 
-def test_http_seconds_stop_at_the_first_byte_not_the_line_end(serve):
+class _GatedTicks:
+    """lightwire's clock, injected (NEXT 573k): it stays at T0 until the client's first recv has returned and the first
+    clock read after it has been taken (that read is first_at), then reads T0 + 1.0. A `seconds` stamped at the first
+    byte is exactly 0.0; one stamped at the line end is 1.0, whatever the load: no real-time bound anywhere."""
+
+    def __init__(self):
+        self.first_byte = False                          # set by the test's recv wrapper once a client recv got data
+        self.release = threading.Event()
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        if self.release.is_set():
+            return self.now + 1.0
+        if self.first_byte:
+            self.release.set()                           # the first clock read after the first byte: let the rest go
+        return self.now
+
+
+def test_http_seconds_stop_at_the_first_byte_not_the_line_end(serve, monkeypatch):
+    """Mutant pin (T5): seconds is stamped at the first byte, not when the status line ends. NEXT 573k: the server
+    sends "H" and holds the rest until the client's own first recv has returned (causal, so the first read can never
+    hold the rest, however loaded the box is), and the injected clock makes 0.0 the first-byte stamp and 1.0 the line
+    end's: a line-end stamp reads 1.0 and is RED."""
+    ticks = _GatedTicks()
+    monkeypatch.setattr(lightwire, "time", ticks)
+
     def drip(srv, conn):
-        srv.read_request(conn)
-        conn.sendall(b"H")
-        time.sleep(0.4)
+        conn.sendall(b"H")                               # no server read: its 5 s conn timeout could close first
+        ticks.release.wait(60)                           # hang ceiling: never leaves this server thread behind
         conn.sendall(b"TTP/1.1 200 OK\r\n\r\n")
+
     srv = serve(drip)
-    a = lightwire.check(LOCAL, srv.port, "http")
-    assert a.ok and a.seconds < 0.3, a
+    client = []
+    real_socket = lightwire._tcp_socket
+    monkeypatch.setattr(lightwire, "_tcp_socket", lambda: client.append(real_socket()) or client[-1])
+    real_recv = socket.socket.recv
+
+    def recv(sock, *args):
+        data = real_recv(sock, *args)
+        if data and client and sock is client[0]:
+            ticks.first_byte = True
+        return data
+
+    monkeypatch.setattr(socket.socket, "recv", recv)
+    try:
+        a = lightwire.check(LOCAL, srv.port, "http", wall_s=30.0)
+    finally:
+        ticks.release.set()
+    assert a.ok and a.seconds == 0.0, a.seconds        # the first byte's tick; a line-end stamp is 1.0

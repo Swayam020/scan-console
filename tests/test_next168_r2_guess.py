@@ -293,7 +293,9 @@ def test_a_device_no_rule_named_reads_not_identified_yet(tmp_path):
     page = render_main(ctx)
     net = section(page, "network")
     assert p6_row(page, "BARE13")[2] == "Not identified yet"
+    # NEXT 496: the total, then one count per reason
     assert re.search(r"<div>Not identified yet</div><div class=\"mono\">3</div>", net)
+    assert re.search(r"<div>no open ports</div><div class=\"mono\">3</div>", net)
     assert not re.search(r"<td>unknown</td>|<div>unknown</div>", page)
     assert ("unknown", 3) in ctx["network"]["roles"]
     assert "unknown" not in ctx["coverage"]["without_agent_by_role"]     # OTHER_ROLES lists these host by host, never by role

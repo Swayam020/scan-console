@@ -24,7 +24,8 @@ from scanengine.area_words import CHECKED, NOT_CHECKED, PARTLY, PLAIN_REASON, RE
 from scanengine.client_words import client_text
 from scanengine.scope import parse_ipv4
 from scanengine.earlier_roles import NOT_IDENTIFIED, label_of
-from scanengine.roles import UNKNOWN, likely_role
+from scanengine import roles as role_rules
+from scanengine.roles import UNKNOWN, likely_role, unknown_reason
 from scanengine.unclassified import device_role
 from scanengine import report_vulns
 from scanengine.report_vulns import _device_name
@@ -170,15 +171,46 @@ def unchecked_why(run_state: str, vulns_area: dict, stop_words: bool) -> str:
     return "this scan ended before the check for known vulnerabilities ran"
 
 
+def _finding_counts(items: list, findings: list) -> tuple[int, int, int]:
+    # NEXT 509 r1 (review minor 2): "covered" is not total - plan items. build_plan keys finding items
+    # by rule(+cve), so two findings under one key are ONE plan item while both are still counted
+    # as findings; subtracting the item count called the merged one "covered by a software fix".
+    # Account for every finding record: an info one is not a problem; a non-info one is either on
+    # its own plan item, shares a plan item with another finding (merged), or has no finding item at
+    # all (covered by a software fix, the only other thing the plan builds).
+    finding_keys = {it["key"] for it in items if it["kind"] == "finding"}
+    info_findings = 0
+    covered_findings = 0
+    represented = 0
+    for f in findings or []:
+        if not isinstance(f, dict):
+            continue
+        if f.get("severity") == "info":
+            info_findings += 1
+            continue
+        key = f"f:{report_plan._js(f.get('rule') or f.get('title'))}"
+        if isinstance(f.get("cve"), str):
+            key += f":{f['cve']}"
+        if key in finding_keys:
+            represented += 1
+        else:
+            covered_findings += 1
+    # one plan item per key: the extra records under a shared key are the merged ones
+    merged_findings = max(0, represented - len(finding_keys))
+    return info_findings, covered_findings, merged_findings
+
+
 def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict, kb=None) -> dict:
     ran = areas["vulns"]["word"] in (CHECKED, PARTLY)                    # model.js matchingRan
     view, shown = report_plan.plan_inputs(run, devices, rows, vctx)
     plan = report_plan.build_plan(view, findings, shown)
     n = len(plan.items)
     # NEXT 325b: k counts the fixes that clear a known-exploited flaw (p2 "Start at the top", the headline), h the known-
-    # exploited problems with no fix released yet; the p1 figure "already used by attackers" keeps every kev problem (r1)
+    # exploited problems with no fix released yet; NEXT 366: the p1 figure "Known-exploited CVEs, counted per device"
+    # counts a known-exploited CVE once per device, not the k/h fix-line counts
     k = report_plan.kev_fixes(plan.items) if ran else 0
     h = report_plan.kev_held(plan.items) if ran else 0
+    kev_pairs = plan.kev_pairs if ran else 0
     # R1 A1 (v1's action table, §9b item 12): a finding about SIEM agents and no device counts its agents, never "0 devices"
     agents: dict = {}
     for f in findings or []:
@@ -191,17 +223,60 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict, kb=None
               "device_ids": [d for d in it.devs if isinstance(d, str)],
               "cves": len([c for c in it.cves if c]),
               "agents": agents.get(it.key) if it.kind == "finding" and not it.devs else None} for it in plan.items]
+    # NEXT 581 (defect 7): ONE by-level source for every "open problems by level" bar and the
+    # management-points sentence: the plan's items (a software fix is one of them, a finding is not).
+    by_level = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+    for it in items:
+        if it["level"] in by_level:
+            by_level[it["level"]] += 1
+    no_score = n - sum(by_level.values())
     reach = plan.reach()
     steps, everyone = reach["steps"], reach["all"]
     line = None
     if steps:
         cum = steps[-1]["cum"]
         first = "The first fix reaches" if len(steps) == 1 else f"The first {len(steps)} fixes reach"
-        line = f"{first} {cum} of {everyone} {_pl(everyone, 'device that needs', 'devices that need')} attention"
-    return {"ran": ran, "items": items, "count": n, "kev": k + h if ran else None, "kev_fixes": k if ran else None,
+        # NEXT 581 (defect 8): "devices that need attention" and the fragile panel's "16 devices" were
+        # the same number for different sets; the reach line now names its set (a device with an open
+        # problem), and the panel names its own (fragile devices, port-listed only).
+        line = f"{first} {cum} of the {everyone} {_pl(everyone, 'device', 'devices')} with an open problem"
+    # NEXT 509 (D6): "13 fixes / open problems" against "12 findings from this scan's rules" are two
+    # units, not a miscount: the plan groups a product's CVEs into one software fix and leaves the
+    # information-only findings out; the Findings page lists every rule finding, information included.
+    rule_fixes = sum(1 for it in plan.items if it.kind == "finding")
+    total_findings = len(findings or [])
+    info_findings, covered_findings, merged_findings = _finding_counts(items, findings)
+    counts = {"fixes": n, "rule_fixes": rule_fixes, "software_fixes": n - rule_fixes,
+              "findings": total_findings, "info_findings": info_findings,
+              "covered_findings": covered_findings, "merged_findings": merged_findings}
+    notes = []
+    if info_findings:
+        notes.append(f"{info_findings} information-only {_pl(info_findings, 'finding', 'findings')} not "
+                     f"counted as {('a problem' if info_findings == 1 else 'problems')}")
+    if covered_findings:
+        notes.append(f"{covered_findings} {_pl(covered_findings, 'finding is', 'findings are')} covered by a "
+                     "software fix above and not counted again")
+    if merged_findings:
+        notes.append(f"{merged_findings} {_pl(merged_findings, 'finding is', 'findings are')} on a fix line "
+                     "shared with another finding from this scan's rules")
+    count_line = (f"{n} open problems: {rule_fixes} from this scan's rules and {n - rule_fixes} software "
+                  f"{_pl(n - rule_fixes, 'fix', 'fixes')}; {total_findings} findings from this scan's rules"
+                  + (f" ({'; '.join(notes)})" if notes else "") + ".")
+    # NEXT 509 r1 (review minor 1): the cover stat's short label, from the same numbers (the template
+    # never reads the counts map). Only when the two counts differ: when they agree the plain
+    # "open problems" label is the shorter, same answer (no "12 ... and 0 software fixes").
+    count_differs = total_findings != n
+    count_short = (f"{rule_fixes} from the scan's rules and {n - rule_fixes} software "
+                   f"{_pl(n - rule_fixes, 'fix', 'fixes')}" if ran and count_differs else None)
+    # NEXT 366: "Known-exploited CVEs, counted per device" is the per-CVE-per-device count; k/h remain the
+    # fix-line counts for the headline, p2's "Start at the top" and the held sentence
+    return {"ran": ran, "items": items, "count": n, "by_level": by_level, "no_score": no_score,
+            "counts": counts, "count_line": count_line,
+            "count_short": count_short, "count_differs": count_differs,
+            "kev": kev_pairs if ran else None, "kev_fixes": k if ran else None,
             "kev_words": KEV_MISSING_WORDS,
             # NEXT 354 M2: KB loaded, no CISA list: not 0; NEXT 379: a positive count is shown (a broken KB has both)
-            "kev_unlisted": bool(ran and report_plan.kev_list_missing(kb) and not (k + h)),
+            "kev_unlisted": bool(ran and report_plan.kev_list_missing(kb) and not kev_pairs),
             "unchecked_why": None if ran else unchecked_why(run.state, areas.get("vulns"), True),
             "unchecked_plain": None if ran else unchecked_why(run.state, areas.get("vulns"), False),
             "reach": {"steps": steps, "all": everyone, "line": line},
@@ -250,6 +325,9 @@ def _no_fix_word(fragile: bool, ips: list, gaps: frozenset, vulns_word: str, par
 # config/likely-roles.yml gave a likely role reads "Partially identified" with a plain short name and the table's reason. Twin of
 # next299's app/static/ui/model.js GUESS_NAMES (the singular) and GUESS_CAPTION: change both together (and tell ui-4). The rule
 # id and its source are never shown; every count keeps reading roles.role, so a guessed device is still an unknown one.
+# NEXT 496: the summary's per-reason order (roles.UNKNOWN_REASONS), one place for the template
+UNKNOWN_REASON_ORDER = role_rules.UNKNOWN_REASONS
+
 GUESS_HEADING = "Partially identified"
 GUESS_CAPTION = "Type read from the network card's maker, its open ports or an earlier scan, not confirmed"   # pen 13.2: 302c words, twin of model.js
 GUESS_NAMES = (("Personal device", "Personal devices", "Personal device"),
@@ -310,9 +388,20 @@ def type_guess(device: dict) -> dict | None:
     return {"name": name, "why": lk["why"]} if name else None
 
 
+def unknown_heading(total: int, covered: int | None = None) -> str:
+    """NEXT 496 r1 (review must-fix 2): the label over the per-reason rows, so they are read as a
+    breakdown of "Not identified yet" and never as device types of their own. When a device has no
+    proven reason (its ports were not checked), the heading says how many of the unknown ones the
+    rows account for, so the counts stay honest."""
+    one = total == 1
+    if covered is None or covered == total:
+        return f"Why {total} {'device is' if one else 'devices are'} not identified"
+    return f"Why {covered} of the {total} devices are not identified"
+
+
 def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: str | None,
                gaps: frozenset = frozenset(), vulns_word: str = NOT_CHECKED, partly: frozenset = frozenset(),
-               partly_left: dict | None = None) -> dict:
+               partly_left: dict | None = None, ports_checked: bool = False) -> dict:
     """Page 6: each device once, in the first scope range that holds its first address (else "Other addresses"), with
     its worst problem: the worst level of the fixes it is in, whether or not it is fragile (a rule can match what its
     open ports show). A fragile device also carries its reason; one in no fix reads "left alone". Any other device in no
@@ -326,6 +415,7 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
     groups: dict = {}
     order = [str(n) for n in allow] or [run_range or "This run's range"]
     roles: Counter = Counter()
+    unknown_reasons: Counter = Counter()
     fragile = []
     for d in devices:
         ips = [ip for ip in d.get("ips") or [d["id"]] if isinstance(ip, str)]
@@ -335,7 +425,14 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
         role = device_role(d)
         roles[role] += 1
         left = partly_left.get(d["id"])
+        # NEXT 229: a device with one fragile address and one probed address is not "left alone";
+        # NEXT 496 r2 (safety review minor 2): its reason is read with the same per-address
+        # fragile answer, so the row cannot say "only its fragile address ... was left alone
+        # (port-listed only)" beside "No role — fragile: not probed".
         is_fragile = d.get("fragile") is True and not left
+        reason_of = unknown_reason({**d, "fragile": is_fragile}, ports_checked)
+        if role == UNKNOWN and reason_of is not None:
+            unknown_reasons[reason_of] += 1
         why = (fragile_why(d) or FRAGILE_NO_REASON) if is_fragile else None
         # r1b (review 3368759f SHOULD-1, pen: MUST): an address left alone was never probed, so a partly-fragile device in no
         # fix reads "Nothing found in what was checked", never a plain "Nothing found"
@@ -344,6 +441,7 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
             fragile.append({"id": d["id"], "name": _device_name(d), "role": role, "why": why, "worst": w,
                             "worst_word": WORST_WORD[w]})
         groups.setdefault(key, []).append({"id": d["id"], "ips": ips, "name": _device_name(d), "role": role,
+                                           "role_why": reason_of,
                                            "guess": None if gateway_words(d) else type_guess(d), "gateway": gateway_words(d), "fragile": is_fragile,
                                            "worst": w, "worst_word": WORST_WORD[w], "why": why, "left": left or []})
     keys = [k for k in order if k in groups] + [k for k in groups if k not in order]
@@ -351,12 +449,87 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
     for k in keys:
         rows = sorted(groups[k], key=lambda r: WORST_ORDER.index(r["worst"]))
         counts = Counter(r["worst"] for r in rows)
+        # NEXT 509 (D6): "left alone" in by_worst is only the fragile devices with no finding; the
+        # KPI counts every fragile device, including one a rule matched. Name the difference beside
+        # the area line so 7 and 18 are not read as two answers to one question.
+        frag_rows = [r for r in rows if r["fragile"]]
+        with_level = sum(1 for r in frag_rows if r["worst"] in LEVEL_WORD)
+        no_level = len(frag_rows) - with_level
+        note = None
+        if frag_rows:
+            if with_level and no_level:
+                note = (f"{with_level} of the {len(frag_rows)} fragile devices here have a finding and are counted at "
+                        f"that level above; {no_level} had no finding and are counted as left alone.")
+            elif with_level:
+                note = (f"all {with_level} of the fragile devices here have a finding and are counted at that level "
+                        "above, so no device is counted as left alone in this line.")
+            else:
+                note = f"all {no_level} fragile devices here had no finding and are counted as left alone."
         out.append({"range": k, "devices": rows, "count": len(rows),
-                    "by_worst": [{"worst": w, "word": WORST_WORD[w], "n": counts[w]} for w in WORST_ORDER if counts[w]]})
-    return {"areas": out, "roles": roles.most_common(), "fragile": fragile, "fragile_means": FRAGILE_MEANS}
+                    "by_worst": [{"worst": w, "word": WORST_WORD[w], "n": counts[w]} for w in WORST_ORDER if counts[w]],
+                    "fragile_total": len(frag_rows), "fragile_with_level": with_level,
+                    "fragile_no_level": no_level, "fragile_note": note})
+    with_level = sum(1 for f in fragile if f["worst"] in LEVEL_WORD)
+    # r1 must-fix 2: the role rows above are the whole device count; the reasons are a breakdown of
+    # the unknown role, never extra device types. `unknown_heading` says how many of the unknown
+    # ones a proven reason covers (an unproven one has none).
+    return {"areas": out, "roles": roles.most_common(), "fragile": fragile, "fragile_means": FRAGILE_MEANS,
+            "fragile_with_level": with_level, "fragile_no_level": len(fragile) - with_level,
+            "unknown_reasons": [(r, unknown_reasons[r]) for r in UNKNOWN_REASON_ORDER if unknown_reasons[r]],
+            "unknown_heading": unknown_heading(roles.get(UNKNOWN, 0), sum(unknown_reasons.values()))}
 
 
 KEV_MISSING_WORDS = f"Not checked: {report_vulns.KEV_MISSING_REASON}"     # model.js KEV_MISSING_WORDS
+# NEXT 366/499: the "Known-exploited CVEs, counted per device" figure's unit is one known-exploited CVE on one
+# device, not a fix line
+# (NEXT 325b r2's "open problems" wording counted fix lines: the same CVE on two devices read 2 there, and one CVE
+# reached by two fixes read 2 as well). The label and the "means" below say exactly what is counted.
+KEV_FIGURE_MEANS = (
+    "Each CVE on CISA's list of known exploited vulnerabilities, counted once per device: the same CVE on two devices "
+    "counts 2, two different CVEs on one device count 2; a CVE is counted once however many checks found it. Confirmed "
+    "ones are at the top of the plan; possible ones, matched from a version banner alone, are included in this count and "
+    "also listed in Appendix H, because a vendor may have patched them without changing the version."
+)
+
+
+def unknown_type_sentence(kpis: dict) -> str:
+    """NEXT 496: the devices row's caption. The bare unknown count, then one count per reason in
+    the fixed order; a run that labelled every device keeps the old zero sentence (it is a KPI that
+    should fall run over run)."""
+    total = kpis.get("unknown_role", 0)
+    if not isinstance(total, int) or isinstance(total, bool) or total <= 0:
+        return "0 of them could not be given a type yet."
+    counts = kpis.get("unknown_reason_counts") or []
+    if not counts:
+        return f"{total} of them could not be given a type yet."
+    return (f"{total} of them could not be given a type yet: " +
+            "; ".join(f"{n} {reason}" for reason, n in counts) + ".")
+
+
+def _fragile_glance_note(network: dict, kpis: dict) -> str:
+    """NEXT 509 (D6): the "Left alone on purpose" figure counts every fragile device; a fragile
+    device a rule matched is still counted at that level in Your network, so the two pages can read
+    differently. NEXT 581 (real-report QA SF6): each count names its unit -- a wholly fragile device
+    (every address left alone) is a different set from a device with a fragile address among several,
+    so the wholly count and the partly count never share the same words."""
+    n = len(network["fragile"])                         # wholly fragile devices: every address left alone
+    levelled = network.get("fragile_with_level", 0)
+    parts = []
+    if n:
+        parts.append(f"{n} wholly fragile {'device' if n == 1 else 'devices'} (every address left "
+                     f"alone): {levelled} with a finding, counted at that level in Your network; "
+                     f"{n - levelled} with none.")
+    if kpis.get("partly_fragile"):
+        # NEXT 509 r1 (review minor 3): "were checked" overclaims on a quick profile and a failed
+        # versions step, which probe nothing. The only thing the run always shows is that the
+        # fragile rule did not hold those other addresses back.
+        k = kpis["partly_fragile"]
+        more = " more" if n else ""
+        parts.append(f"{k}{more} {'device' if k == 1 else 'devices'} {'has' if k == 1 else 'have'} a "
+                     f"fragile address but {'is' if k == 1 else 'are'} not wholly fragile; the fragile "
+                     f"rule did not hold back {'its' if k == 1 else 'their'} other "
+                     f"{'address' if k == 1 else 'addresses'}.")
+    return " ".join(parts)
 
 
 def glance_of(kpis: dict, plan: dict, network: dict) -> list[dict]:
@@ -364,21 +537,22 @@ def glance_of(kpis: dict, plan: dict, network: dict) -> list[dict]:
     n_frag = len(network["fragile"])
     return [
         {"key": "devices", "value": kpis["devices"], "label": "Devices found",
-         "means": (f"Every device that answered inside the range this scan was given; {kpis['unknown_role']} of them could "
-                   f"not be given a type yet.")},
+         "means": ("Every device that answered inside the range this scan was given; " +
+                   unknown_type_sentence(kpis))},
         {"key": "open", "value": plan["count"], "label": "Open problems",
          "means": ("One line per fix on the next page: a weak setting, or software with known vulnerabilities, "
                    "on one or more devices." if plan["ran"] else
                    "Findings from the scan's rules only; software flaws were not checked in this scan.")},
         {"key": "kev", "value": plan["kev"] if plan["ran"] and not plan.get("kev_unlisted") else None,
          "word": "Not checked" if plan.get("kev_unlisted") or not plan["ran"] else None,
-         "label": "Already used by attackers",
+         "label": "Known-exploited CVEs, counted per device",
          "means": (KEV_MISSING_WORDS + "." if plan.get("kev_unlisted") else
-                   "Open problems with a flaw on CISA's list of known exploited vulnerabilities, with or without a fix "
-                   "released yet; the confirmed ones are at the top of the plan." if plan["ran"] else plan["unchecked_why"][0].upper() + plan["unchecked_why"][1:] + ".")},
+                   KEV_FIGURE_MEANS if plan["ran"] else plan["unchecked_why"][0].upper() + plan["unchecked_why"][1:] + ".")},
         {"key": "internet", "value": None, "word": "Not checked", "label": "Answer from the internet",
          "means": "No outside scan on this console: this scan looked from inside the network only."},
-        {"key": "fragile", "value": n_frag, "label": "Left alone on purpose", "means": FRAGILE_MEANS},
+        {"key": "fragile", "value": n_frag, "label": "Left alone on purpose",
+         "means": FRAGILE_MEANS + ((" " + _fragile_glance_note(network, kpis))
+                                    if (n_frag or kpis.get("partly_fragile")) else "")},
     ]
 
 
@@ -492,6 +666,12 @@ def kev_first_of(rows, devices, areas, kb) -> dict | None:
 FEED_AGES_HEADING = "Vulnerability feed age on the scan day"
 DATE_UNKNOWN = "date unknown"
 SAME_DAY = "same day as the scan"
+FEED_CHECK_STALE_DAYS = 7          # NEXT 470: a week of failed refreshes = the refresh is broken
+STALE = "stale"
+FEED_CHECK_STALE_WARNING = (
+    f"Knowledge base not checked for over {FEED_CHECK_STALE_DAYS} days: newer vulnerabilities may "
+    "be missing from this report."
+)
 FEED_LABELS = (("nvd", "NVD"), ("oval", "OVAL"), ("kev", "KEV"), ("epss", "EPSS"))
 
 
@@ -547,13 +727,22 @@ def _age_words(days: int) -> str:
 def feed_ages_of(kb, started, site=None) -> dict:
     """The cover's feed-age block (NEXT 439): NVD, OVAL, KEV and EPSS, each as
     calendar days from the knowledge-base date to the run's own date in the
-    site's zone, never now. A missing, unreadable, or future date, or a run
-    with no start date to measure against, is date unknown. OVAL is stored
-    per release; if any release has no date, OVAL is date unknown, otherwise
-    the age is the oldest dated release."""
+    site's zone, never now. NEXT 470: a feed is also marked stale when the KB's
+    last successful CHECK of it is more than FEED_CHECK_STALE_DAYS calendar days
+    before the run's date (the refresh is broken) — never because the feed's own
+    data date is old — and the block then carries one warning line. No stamp (a
+    KB written before 470, or a vulns.json without `checked`), a future one, or
+    no run start: not stale. r1: a stamp, or a `checked` value, that cannot be
+    read fails closed: stale. A missing, unreadable, or future date, or a run
+    with no start date to measure against, is date unknown. OVAL is stored per release; if any release
+    has no date, OVAL is date unknown, otherwise the age is the oldest dated
+    release."""
     tz = _site_tz(site)
     run_day = _as_date(started, tz)
+    checked = kb.get("checked") if isinstance(kb, dict) else None
+    unreadable_all = checked is not None and not isinstance(checked, dict)
     feeds = []
+    any_stale = False
     for key, label in FEED_LABELS:
         day = _feed_date(kb, key, tz)
         if day is None or run_day is None:
@@ -566,5 +755,16 @@ def feed_ages_of(kb, started, site=None) -> dict:
                 words = SAME_DAY
             else:
                 words = _age_words(days)
-        feeds.append({"key": key, "label": label, "words": words})
-    return {"heading": FEED_AGES_HEADING, "feeds": feeds}
+        stamp = checked.get(key) if isinstance(checked, dict) else None
+        check_day = _as_date(stamp, tz)
+        if unreadable_all or (stamp is not None and check_day is None):
+            stale = True                 # r1: a check we cannot read is no check: fail closed
+        else:
+            stale = (check_day is not None and run_day is not None
+                     and (run_day - check_day).days > FEED_CHECK_STALE_DAYS)
+        any_stale = any_stale or stale
+        if stale:
+            words = f"{words}, {STALE}"
+        feeds.append({"key": key, "label": label, "stale": stale, "words": words})
+    return {"heading": FEED_AGES_HEADING, "feeds": feeds,
+            "warning": FEED_CHECK_STALE_WARNING if any_stale else None}

@@ -9,9 +9,11 @@ launcher is one that refuses to be called. Synthetic data only (RFC 5737 ranges)
 import json
 import subprocess
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -81,6 +83,53 @@ class Rig:
             return seen["s"]["phase"] == phase
         assert wait_until(reached, timeout), seen.get("s")
         return seen["s"]
+
+    def wait_running(self, timeout: float = WAIT) -> dict:
+        """NEXT 530: the state once the run card is there too, not only the phase. `quickstart_phase`
+        reads `running` from the run FOLDER (manager.py:1259), while `run` is read from run.json
+        (web_scan_ui._run), which the engine writes just after the folder: under load a poll can
+        land between them. Wait for the state this test asserts, never for a longer timeout."""
+        seen = {}
+
+        def reached():
+            seen["s"] = self.state()
+            return seen["s"]["phase"] == "running" and seen["s"]["run"] is not None
+        assert wait_until(reached, timeout), seen.get("s")
+        return seen["s"]
+
+    def stop_without_a_deadline(self, site: str, run_id: str, timeout: float = WAIT) -> bool:
+        """NEXT 490a: `manager.stop` with the manager's clock frozen, so a loaded box cannot
+        expire `stop_grace` before the fake child has handled SIGINT and printed its answer.
+        The child runs on the real clock; only the manager's deadline is held. A watchdog fails
+        the test rather than hanging the suite if the stop never returns. The original
+        `answered` assertions then still mean what they say: the fake's own answer is held."""
+        real_time = manager_module.time
+
+        class FrozenClock:
+            def __getattr__(self, name):
+                return getattr(real_time, name)
+
+            def monotonic(self):
+                return 0.0
+
+            def sleep(self, seconds):
+                real_time.sleep(min(seconds, 0.01))
+
+        out = []
+
+        def stop():
+            try:
+                out.append(self.manager.stop(site, run_id))
+            except Exception as exc:                      # shown by the assert below, never hidden
+                out.append(exc)
+
+        with patch.object(manager_module, "time", FrozenClock()):
+            thread = threading.Thread(target=stop, daemon=True)
+            thread.start()
+            thread.join(timeout)
+        assert not thread.is_alive(), "the stop did not finish"
+        assert out == [True], out
+        return True
 
 
 @pytest.fixture
@@ -356,10 +405,35 @@ def test_state_phases_on_the_fake_engine(qs_rig, roots, tmp_path, lan_client):
     assert (ask["answer_id"], ask["run_id"], ask["site"], ask["log_tail"]) == (ask_id, ask_id, site, None)
     assert ask["run"] is None                          # an ask has no run folder
 
-    r = qs_rig.post("confirm", ack=ask["answer"]["screen"]["token"], answer=ask["answer_id"])
-    assert r.status_code == 202, r.text
-    run_id = r.json()["run_id"]
-    running = qs_rig.wait_phase("running")
+    # NEXT 530: hold the fake after its run folder + engine.pid exist but before run.json is written.
+    # The state route then says phase "running" with `run` None, deterministically (the window a
+    # loaded suite used to hit by luck): the folder alone is the manager's phase, the run card is
+    # run.json read apart from it (web_scan_ui._run). The page renders that as "This scan's folder
+    # is not there yet", so it is a real, handled state, not a product bug to fix here.
+    run_gate = tmp_path / "run-go"
+    qs_rig.launcher.env["FAKE_QS_RUN_HOLD"] = str(run_gate)
+    try:
+        r = qs_rig.post("confirm", ack=ask["answer"]["screen"]["token"], answer=ask["answer_id"])
+        assert r.status_code == 202, r.text
+        run_id = r.json()["run_id"]
+        running = qs_rig.wait_phase("running")
+        assert (running["site"], running["run_id"], running["here"]) == (site, run_id, True)
+        assert running["answer"] is None and running["answer_id"] is None
+        assert running["run"] is None                    # phase running, run.json not there yet
+        # The new wait must not return while run.json is missing: run it in a thread, prove it is
+        # still waiting, then open the gate (deterministic, no timing margin).
+        waited = []
+        waiter = threading.Thread(target=lambda: waited.append(qs_rig.wait_running()), daemon=True)
+        waiter.start()
+        waiter.join(1.0)
+        assert waiter.is_alive() and waited == []         # still waiting: the run card is not there
+        run_gate.touch()
+        waiter.join(WAIT)
+        assert not waiter.is_alive() and len(waited) == 1
+        running = waited[0]
+    finally:
+        run_gate.touch()
+        qs_rig.launcher.env.pop("FAKE_QS_RUN_HOLD", None)
     assert (running["site"], running["run_id"], running["here"]) == (site, run_id, True)
     assert running["answer"] is None and running["answer_id"] is None
     assert set(running["run"]) == RUN_KEYS
@@ -367,7 +441,7 @@ def test_state_phases_on_the_fake_engine(qs_rig, roots, tmp_path, lan_client):
     assert running["run"]["site_name"] == f"Network {NET['cidr']}"     # the fake's site.yml display name
     assert running["run"]["step"] == 1 and running["run"]["steps"] == 13   # stage 1 runs, the other 12 are queued (the real plan)
     assert lan_client.get("/api/scan/state").status_code == 404
-    assert qs_rig.manager.stop(site, run_id)
+    assert qs_rig.stop_without_a_deadline(site, run_id)
     stopped = qs_rig.wait_phase("answered")
     assert stopped["answer"]["status"] == "ran" and stopped["run"]["state"] == "stopped"
 

@@ -27,10 +27,49 @@ export const severityKey = (s) => (SEVERITIES.includes(s) ? s : 'unknown');
 export const severityRank = (s) => { const i = SEVERITIES.indexOf(s); return i < 0 ? 99 : i; };
 export const worstSeverity = (list) => list.slice().sort((a, b) => severityRank(a) - severityRank(b))[0] || null;
 
+// NEXT 496: why a role is 'unknown', the engine's fixed words (scanengine/roles.py), in the order they are tried.
+// The server sends `unknown_why` already computed for the record it sends; this mirror also covers a record that
+// carries no such key (an older snapshot, a hand-built test): same fixed words, same order, no raw text.
+// NEXT 496 r1: "no open ports" only when this run's ports stage really ran (portsChecked below);
+// the locally administered bit is not proof of privacy (QEMU/Docker/VirtualBox use it too).
+export const UNKNOWN_WHY = ['no open ports', 'locally assigned MAC (privacy or virtual)',
+  'locally assigned MAC (virtual)', 'fragile: not probed', 'services seen, no matching rule'];
+const PRIVATE_VENDOR = 'Private MAC (randomized)';
+const VIRTUAL_PREFIX = ['525400', '0242', '0a0027'];
+const macHex = (m) => String(m).replace(/[:.-]/g, '').toLowerCase();
+const macHexes = (rec) => (Array.isArray(rec.macs) ? rec.macs.filter((m) => typeof m === 'string' && /^[0-9a-f]{12}$/.test(macHex(m))).map(macHex) : []);
+const isPrivateMac = (m) => /^[0-9a-f]{12}$/.test(macHex(m)) && (parseInt(macHex(m)[1], 16) & 2) !== 0;
+const isVirtualMac = (m) => isPrivateMac(m) && VIRTUAL_PREFIX.some((p) => macHex(m).startsWith(p));
+/** This run's own ports stage listed ports: model.js portsChecked, in the feed's words (coverage.ports.word). */
+export const portsWereChecked = (snap) => ['checked', 'partly checked'].includes(snap?.coverage?.ports?.word);
+export function unknownWhyOf(rec, portsChecked = false) {
+  if (!rec || (typeof rec.role === 'string' && rec.role && rec.role !== 'unknown')) return null;
+  const ports = Array.isArray(rec.ports) ? rec.ports.filter((p) => p && Number.isInteger(p.port)) : [];
+  if (!ports.length) {
+    if (portsChecked && rec.fragile !== true) return UNKNOWN_WHY[0];
+    // fail closed: an unproven empty port list gets no reason (an import, a failed/stopped/
+    // interrupted/skipped ports stage), except the fragile flag, which proves "not probed"
+    const macs0 = macHexes(rec);
+    if (rec.vendor === PRIVATE_VENDOR || macs0.some(isPrivateMac)) {
+      return macs0.some(isVirtualMac) ? UNKNOWN_WHY[2] : UNKNOWN_WHY[1];
+    }
+    return rec.fragile === true ? UNKNOWN_WHY[3] : null;
+  }
+  const macs = macHexes(rec);
+  if (rec.vendor === PRIVATE_VENDOR || macs.some(isPrivateMac)) return macs.some(isVirtualMac) ? UNKNOWN_WHY[2] : UNKNOWN_WHY[1];
+  if (rec.fragile === true) return UNKNOWN_WHY[3];
+  return UNKNOWN_WHY[4];
+}
+const knownWhy = (w) => (typeof w === 'string' && UNKNOWN_WHY.includes(w) ? w : null);
+const hasOwnWhy = (rec) => Object.prototype.hasOwnProperty.call(rec, 'unknown_why');
+
 // Asset classes: a grouping the UI derives from the engine's roles (the engine has no such field).
 export const ASSET_CLASSES = [
   { id: 'endpoint', label: 'Endpoints', one: 'Endpoint', says: 'Laptops and desktops' },
   { id: 'server', label: 'Servers', one: 'Server', says: 'Servers, domain controllers and storage' },
+  // NEXT 497: a build number shared by a client and a Server SKU ("Windows 10 / Server 2019 Build 17763") is neither
+  // knowable: the neutral word, its own class so Live's groups and counts stay honest too
+  { id: 'windows', label: 'Windows', one: 'Windows', says: 'Windows PCs and servers on a build shared by both' },
   { id: 'network', label: 'Network devices', one: 'Network device', says: 'Firewalls, switches and access points' },
   { id: 'iot', label: 'Printers and cameras', one: 'Printer or camera', says: 'Printers, cameras and recorders' },
   { id: 'internet', label: 'Internet-facing', one: 'Internet-facing service', says: 'Services on the public addresses you approved, as the inside scan saw them' },
@@ -84,12 +123,72 @@ function classOf(rec, service) {
   const role = rec.role || 'unknown';
   if (NETWORK_ROLES.includes(role)) return 'network';
   if (SERVER_ROLES.includes(role)) return 'server';
-  if (role === 'windows') return /server/i.test(`${rec.smb?.os || ''} ${rec.wazuh?.os || ''}`) ? 'server' : 'endpoint';
+  // NEXT 497: a client name AND "Server" in the OS text is a build shared by both SKUs: neither word is knowable, so
+  // the neutral class. Only one of the two names keeps the old words (client -> endpoint, Server -> server).
+  if (role === 'windows') {
+    const os = `${rec.smb?.os || ''} ${rec.wazuh?.os || ''}`;
+    return /server/i.test(os) ? (/Windows (7|8|8\.1|10|11)\b/i.test(os) ? 'windows' : 'server') : 'endpoint';
+  }
   if (role === 'printer' || role === 'camera') return 'iot';
   if (ENDPOINT_ROLES.includes(role)) return 'endpoint';
   return 'unknown';
 }
-const bestName = (rec) => rec.names?.netbios || rec.names?.rdp || (rec.names?.tls || [])[0] || '';
+// NEXT 397: twin of scanengine/devname.best_name: a name that is only a service word of the device's own ports ("jgroups") is no name
+const serviceWords = (rec) => new Set((Array.isArray(rec.ports) ? rec.ports : []).map((p) => (typeof p?.service === 'string' ? p.service.trim().replace(/\?+$/, '').toLowerCase() : '')).filter(Boolean));
+// NEXT 505: twin of scanengine/devname.py: a certificate CN is a device name only when it looks like a host name and is not
+// a known product/service string ("AnyDesk Client", "JGroups", "Wazuh Manager"). Keep PRODUCT_NAMES and looksLikeHostName
+// in step with the Python twins; tests/test_next505_cert_cn_names.py pins them.
+const PRODUCT_NAMES = [
+  'AnyDesk', 'AnyDesk Client', 'TeamViewer', 'RustDesk', 'RealVNC', 'TightVNC', 'UltraVNC', 'VNC Server',
+  'Chrome Remote Desktop', 'Splashtop', 'LogMeIn', 'GoToMyPC', 'ScreenConnect', 'ConnectWise', 'Dameware', 'Radmin',
+  'Remote Desktop', 'BeyondTrust', 'CyberArk', 'Thycotic', 'Delinea', 'Wazuh', 'Wazuh Manager', 'Wazuh Agent',
+  'Wazuh Dashboard', 'Wazuh Indexer', 'Wazuh Server', 'Wazuh API', 'Wazuh Cluster', 'Wazuh REG', 'Elastic Agent',
+  'Elastic Fleet', 'Elastic Fleet Server', 'Elasticsearch', 'Kibana', 'Logstash', 'Beats', 'Splunk',
+  'Splunk Forwarder', 'Splunk Universal Forwarder', 'Grafana', 'Grafana Loki', 'Prometheus', 'Alertmanager',
+  'OpenTelemetry Collector', 'Fluentd', 'Fluent Bit', 'Apache', 'Apache httpd', 'Apache HTTP Server',
+  'Apache Tomcat', 'Tomcat', 'Apache Coyote', 'nginx', 'Microsoft-IIS', 'IIS', 'lighttpd', 'Jetty', 'JBoss',
+  'WildFly', 'WebLogic', 'WebSphere', 'GlassFish', 'Node.js', 'Express', 'OpenSSL', 'HAProxy', 'Envoy', 'Traefik',
+  'Caddy', 'Gunicorn', 'uWSGI', 'Phusion Passenger', 'Cherokee', 'JGroups', 'OpenSSH', 'Dropbear', 'vsftpd',
+  'ProFTPD', 'Pure-FTPd', 'FileZilla Server', 'Postfix', 'Dovecot', 'Exim', 'Sendmail', 'BIND', 'dnsmasq', 'Unbound',
+  'PowerDNS', 'Squid', 'Varnish', 'WinGate', 'Kerio', 'JGroups Cluster', 'MySQL', 'MariaDB', 'PostgreSQL',
+  'Microsoft SQL Server', 'SQL Server', 'Oracle Database', 'Redis', 'MongoDB', 'Memcached', 'CouchDB', 'Cassandra',
+  'ScyllaDB', 'Neo4j', 'RabbitMQ', 'Apache Kafka', 'Kafka', 'Apache ZooKeeper', 'ZooKeeper', 'VMware', 'VMware ESXi',
+  'VMware vCenter', 'vCenter Server', 'ESXi', 'Proxmox', 'Proxmox Virtual Environment', 'Hyper-V',
+  'Microsoft Hyper-V', 'XenServer', 'Citrix Hypervisor', 'Nutanix', 'Nutanix Prism', 'QEMU', 'KVM', 'VirtualBox',
+  'Docker', 'Docker Engine', 'containerd', 'Kubernetes', 'Kubernetes API', 'etcd', 'HashiCorp Nomad', 'Portainer',
+  'Tenable Nessus', 'Nessus', 'Cloudera Manager', 'Streamlit', 'Milvus', 'Ray', 'FortiGate', 'Fortinet', 'Sophos',
+  'Sophos Firewall', 'SonicWall', 'pfSense', 'OPNsense', 'MikroTik', 'RouterOS', 'UniFi', 'UniFi Network',
+  'Ubiquiti', 'EdgeOS', 'EdgeRouter', 'Cisco', 'Cisco IOS', 'Juniper', 'Junos', 'Palo Alto', 'GlobalProtect',
+  'Check Point', 'WatchGuard', 'DrayTek', 'Zyxel', 'TP-Link', 'Netgear', 'Aruba', 'Ruckus', 'Hikvision', 'Dahua',
+  'Axis', 'Axis Communications', 'Avigilon', 'Hanwha', 'Uniview', 'Vivotek', 'Mobotix', 'CP Plus', 'HP LaserJet',
+  'HP OfficeJet', 'HP DeskJet', 'HPE', 'Hewlett Packard Enterprise', 'Brother', 'Canon', 'Kyocera', 'Ricoh', 'Xerox',
+  'Konica Minolta', 'Lexmark', 'Epson', 'Sharp', 'Zebra', 'Pantum', 'OKI', 'Fujifilm',
+];
+const productKey = (value) => String(value).toLowerCase().replace(/[^a-z0-9]+/g, '');
+const PRODUCT_KEYS = new Set(PRODUCT_NAMES.map(productKey));
+const PRODUCT_VERSION = /^(.*?)[\s/_]+v?[0-9]+(?:\.[0-9]+)*[A-Za-z0-9.+_-]*(?:[\s/].*)?$/i;
+const isProductName = (value) => {
+  if (typeof value !== 'string' || !value.trim()) return false;
+  const text = value.trim();
+  if (PRODUCT_KEYS.has(productKey(text))) return true;
+  const m = PRODUCT_VERSION.exec(text);
+  return !!(m && PRODUCT_KEYS.has(productKey(m[1])));
+};
+const LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+const looksLikeHostName = (value) => {
+  if (typeof value !== 'string' || value !== value.trim()) return false;
+  const text = value;
+  // eslint-disable-next-line no-control-regex
+  if (!text || text.length > 253 || /[\u0000-\u001f\u007f]/.test(text)) return false;
+  const labels = text.split('.');
+  return labels.every((label) => LABEL.test(label)) && !labels.every((label) => /^\d+$/.test(label));
+};
+const bestName = (rec) => {
+  const words = serviceWords(rec), tls = Array.isArray(rec.names?.tls) ? rec.names.tls : [];
+  const own = [rec.names?.netbios, rec.names?.rdp].find((x) => typeof x === 'string' && x.trim() && !words.has(x.trim().toLowerCase()));
+  if (own) return own;
+  return tls.find((x) => typeof x === 'string' && x.trim() && !words.has(x.trim().toLowerCase()) && looksLikeHostName(x) && !isProductName(x)) || '';
+};
 // NEXT 432 N5: as scanengine/inventory.py agent_status / agent_status_text: any status word but the register's four is
 // `unknown` (never active, never "not reporting"), shown with the word cut to 40 characters, anything unprintable as '?';
 // a record with no status at all predates statuses (only active agents were mapped then)
@@ -135,6 +234,8 @@ export function createFeed({ snapshot }) {
   };
 
   const agentWord = snap.coverage?.agent?.word;
+  // NEXT 496 r1: whether this run's own ports stage listed ports; every derived reason reads it
+  const portsChecked = portsWereChecked(snap);
   const meta = {
     label: snap.label || '', sample: false, shape: lan ? 'lan' : 'analyst',
     site: snap.site || { id: '', display_name: '' }, engagement: snap.engagement || {}, scope: snap.scope || { allow: [], fragile: [] }, scope_known: snap.scope != null,   // T06b: a null scope is unknown, never an empty one (feedview.py)
@@ -154,6 +255,7 @@ export function createFeed({ snapshot }) {
   function view(rec, service, t) {
     return {
       id: rec.id, ip: rec.id, service, name: '', label: rec.id, vendor: rec.vendor || '', role: rec.role || 'unknown', role_label: ROLE_LABEL.unknown,
+      unknown_why: null,
       role_provisional: true, asset_class: 'unknown', seen_by: rec.seen_by || '', fragile: Boolean(rec.fragile), ports: [], open_ports: 0, products: [], os: '',
       agent: 'not-checked', agent_label: AGENT_LABEL['not-checked'], web: [], http: [], tls_issues: [], ssh: [], vulns: [], possible: [], kev: 0, findings: [], worst: null,
       found_t: t, updated_t: t, record: rec,
@@ -163,6 +265,18 @@ export function createFeed({ snapshot }) {
     const rec = v.record;
     v.name = bestName(rec); v.label = v.name || v.id; v.vendor = rec.vendor || '';
     v.role = rec.role || 'unknown'; v.role_label = roleWords(v.role);
+    // NEXT 496: the fixed reason beside "Not identified yet". A record that carries the server's
+    // `unknown_why` key is answered (known role -> null): never derive over it, or the seeded
+    // default record would claim "no open ports" before the role patch lands (review minor 6). A
+    // record with no such key at all (older snapshot, hand-built test) is derived with the same rule,
+    // and then the ports-stage answer is the fail-closed guard on "no open ports" (must-fix 1).
+    const serverWhy = knownWhy(rec.unknown_why);
+    v.unknown_why = v.role === 'unknown'
+      // a valid server word, or its explicit null, is the answer; a foreign value is ignored and
+      // derived (the fixed list is the only client-facing wording)
+      ? (hasOwnWhy(rec) && (serverWhy !== null || rec.unknown_why === null)
+        ? serverWhy : unknownWhyOf(rec, portsChecked))
+      : null;
     // NEXT 270: a device no rule named may carry the engine's likely role (feedview, analyst view only): its label says "Likely …"
     // and its reason rides along; v.role stays 'unknown', so every count, group and filter reads what it read before
     const lk = rec.role_likely;
