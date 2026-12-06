@@ -9,7 +9,9 @@ sees what the segment sends to the scanner and never what the scanner sends.
 Positive control (a): one raw frame sent on the listener end is counted by a watcher on the peer (the pair works).
 Positive control (b): one frame for every §8.3 kept source (ARP, mDNS, NetBIOS 137/138, SSDP, LLMNR, DHCP) is in the
 decoded chunk; an off-T source, a unicast reply to the listener end, an M-SEARCH and two queries are not (the filter
-works). Safety: every captured frame's source MAC is the peer's: ve0 (the listener end) sent nothing.
+works). Safety check (r2 F1): a second watcher on the peer counts, through the whole chunk window, frames whose source
+MAC is the listener end's; that count must be zero (ve0, the listener end, sends nothing). The captured rows' source
+MACs are only the kept/dropped check, not the measurement.
 
 Marked `slow` (real capture, ~5 s) and skipped with its reason when this host cannot make a namespace: not root, no
 os.unshare, or a missing binary. On root with unshare a failure to make it FAILS, never skips. Never a real interface."""
@@ -130,6 +132,7 @@ class _ListenerWatcher(threading.Thread):
     def __init__(self):
         super().__init__(daemon=True)
         self.stop_event = threading.Event()
+        self.ready = threading.Event()      # r3 nit 2: set once the socket is bound: the chunk must not start first
         self.count = 0
         self.error: BaseException | None = None
 
@@ -138,7 +141,9 @@ class _ListenerWatcher(threading.Thread):
             sock = _socket(netns.PEER_END)
         except OSError as exc:
             self.error = exc
+            self.ready.set()
             return
+        self.ready.set()
         try:
             while not self.stop_event.is_set():
                 try:
@@ -208,6 +213,8 @@ def _capture(tmp_path: Path) -> dict:
     finish = threading.Event()
     watcher = _ListenerWatcher()         # r2 F1: measures the chunk window itself, not the capture
     watcher.start()
+    assert watcher.ready.wait(5.0), "the peer watcher's socket did not bind within 5 s"   # r3 nit 2
+    assert watcher.error is None, watcher.error
     box: dict = {}
 
     def work() -> None:

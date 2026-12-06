@@ -75,6 +75,61 @@ def read_pcap(fd: int) -> list[bytes]:
     return out
 
 
+def _marker_scan_targets(tmp_path: Path) -> list[tuple[Path, bool]]:
+    """Where a captured packet byte could land (r3 minor 1): (root, recurse) pairs.
+
+    The test's tmp root is walked whole (the run folder is inside it), /dev/shm and /run/user/<uid> likewise;
+    $TMPDIR only at its top level: on this VM it is the shared scratch /data/tmp (35 GB, 2.3M files from other
+    sessions), so walking it whole is the cost and flake the review asked to remove. /run itself is never walked:
+    the door writes nothing there, and its journal, FUSE and ramfs submounts are exactly what minor 1 names."""
+    tmpdir = Path(os.environ.get("TMPDIR") or "/tmp")
+    targets = [(tmp_path, True), (tmpdir, False), (Path("/dev/shm"), True)]
+    run_user = Path(f"/run/user/{os.getuid()}")
+    if run_user.exists():
+        targets.append((run_user, True))
+    return targets
+
+
+def _files_holding_marker(root: Path, marker: bytes, skip: Path, *, recurse: bool) -> tuple[int, float]:
+    """Read every file under root (or just its top level) and assert none holds marker; stay on root's mount
+    and off symlinks, and let a file that vanished (FileNotFoundError) go: it cannot hold the marker.
+    Returns (files read, seconds taken)."""
+    started = time.monotonic()
+    try:
+        root_dev = os.stat(root).st_dev
+    except OSError:
+        return 0, time.monotonic() - started
+    if recurse:
+        walked = [(folder, files) for folder, _dirs, files in os.walk(root, followlinks=False)]
+    else:
+        try:
+            walked = [(str(root), [entry.name for entry in root.iterdir() if not entry.is_dir()])]
+        except OSError:
+            return 0, time.monotonic() - started
+    read = 0
+    for folder, names in walked:
+        try:
+            if os.stat(folder).st_dev != root_dev:          # a mount inside root (FUSE, ramfs): not this test's
+                continue
+        except OSError:
+            continue
+        for name in names:
+            path = Path(folder) / name
+            if not path.is_file() or path == skip or path.is_symlink():
+                continue
+            try:
+                if os.stat(path).st_dev != root_dev:
+                    continue
+                data = path.read_bytes()
+            except FileNotFoundError:                       # renamed or vacuumed between list and read
+                continue
+            except OSError:
+                continue
+            read += 1
+            assert marker not in data, path
+    return read, time.monotonic() - started
+
+
 def fake_tcpdump(tmp_path: Path, *, records: int = 3, sleep: float = 30.0, rc: int | None = None,
                  raw: bytes | None = None, side: Path | None = None) -> Path:
     """A fake tcpdump: --version prints the pinned banner; otherwise it writes a pcap to stdout, a
@@ -335,7 +390,9 @@ def test_no_rights_skips_first(tmp_path, monkeypatch):
 
 def test_env_and_tool_rows(tmp_path, monkeypatch):
     guard, _ = ready_guard(tmp_path, monkeypatch)
-    assert guard.env(LISTEN_TOOL) == LISTEN_ENV and guard.env("nmap") != LISTEN_ENV
+    # r3 nit 5: pin the literal too (spec §4.4), so a mutant adding a key to LISTEN_ENV cannot pass on the constant
+    assert LISTEN_ENV == {"PATH": "/usr/sbin:/usr/bin", "LC_ALL": "C"} and len(LISTEN_ENV) == 2
+    assert guard.env(LISTEN_TOOL) == {"PATH": "/usr/sbin:/usr/bin", "LC_ALL": "C"} and guard.env("nmap") != LISTEN_ENV
     rows = guard.listen_tool_rows()
     assert rows[LISTEN_TOOL]["path"] == LISTEN_BIN and rows[LISTEN_TOOL]["privileged"] is True
     assert rows[LISTEN_TOOL]["version"] == "tcpdump version 4.99.0"
@@ -633,14 +690,14 @@ def test_listen_log_holds_stderr_only_and_no_packet_byte_touches_disk(tmp_path, 
     assert out["decoded"] is True
     log = (tmp_path / "run" / "listen.log").read_text()
     assert STDERR_LINE in log and MARKER.decode() not in log
-    # r2 F13(c): the run folder and the test's tmp root hold no marker; /run too (§7.2's "no packet byte on disk"),
-    # excluding the fake binary's own source (its script text legitimately holds the payloads)
-    for root in (tmp_path / "run", tmp_path, Path("/run")):
-        if not root.exists():
-            continue
-        for path in root.rglob("*"):
-            if path.is_file() and path != fake:
-                assert MARKER not in path.read_bytes(), path
+    # r2 F13(c), r3 minor 1: no packet byte on disk (§7.2). Scan only where a capture byte could land, same mount
+    # only and never through a symlink; the fake binary's own source is excluded (its script text holds the payloads).
+    read, seconds = 0, 0.0
+    for root, recurse in _marker_scan_targets(tmp_path):
+        files, took = _files_holding_marker(root, MARKER, fake, recurse=recurse)
+        read += files
+        seconds += took
+    print(f"marker scan: {read} files in {seconds:.2f} s")     # the round-3 notes quote this line
 
 
 def test_the_built_template_is_kept_and_never_re_collapsed_per_chunk(tmp_path, monkeypatch):

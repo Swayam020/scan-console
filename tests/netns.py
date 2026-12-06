@@ -115,35 +115,57 @@ def _reap(pid: int) -> None:
             return
 
 
+def _describe(exc: BaseException) -> str:
+    """The child's failure as one line, built so it can never raise: a str() that raises (probe N1) falls back to
+    the type name alone."""
+    name = type(exc).__name__
+    try:
+        text = str(exc)
+    except BaseException:  # noqa: BLE001  # an exception's own __str__ raised: only the type name is safe
+        return name
+    return f"{name}: {text}" if text else name
+
+
+def _child_report(fn) -> bytes:
+    """The child's whole work as the one pickle it sends: an exception anywhere in the body is an ("error", text)
+    report, so nothing ordinary escapes the child body; run_in_veth's finally ends the child regardless."""
+    try:
+        os.unshare(os.CLONE_NEWNS)       # a private mount namespace: the fresh sysfs below is this child's only
+        subprocess.run(["mount", "--make-rprivate", "/"], check=True, capture_output=True, text=True)
+        os.unshare(os.CLONE_NEWNET)
+        # this host's /sys is not filtered by the reader's net namespace, so the guard's /sys/class/net link
+        # check would see the host's NICs. A sysfs mounted after the unshare shows this namespace's links.
+        subprocess.run(["mount", "-t", "sysfs", "sysfs", "/sys"], check=True, capture_output=True, text=True)
+        make_veth_pair()
+        return pickle.dumps(("ok", fn()))
+    except BaseException as exc:  # noqa: BLE001  # every failure is the test's, reported with its own words
+        return pickle.dumps(("error", _describe(exc)))
+
+
 def run_in_veth(fn, *, timeout: float = VETH_TIMEOUT):
     """Run fn() in a forked child that unshares CLONE_NEWNET and builds the ve0/ve1 pair there; return fn's result.
 
     The child is a fork (no exec), so fn may close over the test's own helpers. Its result crosses a pipe, so it must
     be picklable. A namespace or pair that cannot be made raises AssertionError: on root with unshare the spec fails,
-    never skips. Callers ask veth_skip_reason() first. (r2: os.fork rather than multiprocessing, tests/test_tests_lint.py.)"""
+    never skips. Callers ask veth_skip_reason() first. (r2: os.fork rather than multiprocessing, tests/test_tests_lint.py.
+    r3 nit 4: the whole child body ends in os._exit inside finally, so no exception or return can reach pytest.)"""
     read_end, write_end = os.pipe()
     pid = os.fork()
     if pid == 0:                                 # the child: report once, then os._exit (never pytest's teardown)
-        os.close(read_end)
         try:
-            os.unshare(os.CLONE_NEWNS)       # a private mount namespace: the fresh sysfs below is this child's only
-            subprocess.run(["mount", "--make-rprivate", "/"], check=True, capture_output=True, text=True)
-            os.unshare(os.CLONE_NEWNET)
-            # this host's /sys is not filtered by the reader's net namespace, so the guard's /sys/class/net link
-            # check would see the host's NICs. A sysfs mounted after the unshare shows this namespace's links.
-            subprocess.run(["mount", "-t", "sysfs", "sysfs", "/sys"], check=True, capture_output=True, text=True)
-            make_veth_pair()
-            result = fn()
-            data = pickle.dumps(("ok", result))
-        except BaseException as exc:  # noqa: BLE001  # every failure is the test's, reported with its own words
-            data = pickle.dumps(("error", f"{type(exc).__name__}: {exc}"))
-        try:
-            _write_all(write_end, data)
-        except OSError:                  # the read end is gone; nothing left to report to
-            pass
+            os.close(read_end)
+            data = _child_report(fn)
+            try:
+                _write_all(write_end, data)
+            except OSError:              # the read end is gone; nothing left to report to
+                pass
+            finally:
+                try:
+                    os.close(write_end)
+                except OSError:
+                    pass
         finally:
-            os.close(write_end)
-        os._exit(0)
+            os._exit(0)
     os.close(write_end)
     try:
         deadline = time.monotonic() + timeout
