@@ -45,16 +45,17 @@ def quiet_snapshot(guard) -> frozenset[str] | None:
 def without_quiet(guard, items, ip_of=lambda item: item):
     """§4.5: (kept, not_checked) for one call's item list. An item whose address the quiet set holds is left out,
     and each left-out address gets one {"item": ip, "why": "quiet"} row (deduplicated, list order). An unreadable
-    set leaves every item out: the caller makes no call (fail closed)."""
+    set leaves every item out: the caller makes no call (fail closed). An item that names no address (a -u URL with
+    no readable socket, review r1 nit 7) writes no row: a row always names an address."""
     quiet = quiet_snapshot(guard)
     kept: list = []
     rows: list[dict] = []
     seen: set[str] = set()
     for item in items:
         ip = ip_of(item)
-        if quiet is not None and ip not in quiet:
+        if quiet is not None and (not ip or ip not in quiet):
             kept.append(item)
-        elif ip not in seen:
+        elif ip and ip not in seen:
             seen.add(ip)
             rows.append({"item": ip, "why": QUIET})
     return kept, rows

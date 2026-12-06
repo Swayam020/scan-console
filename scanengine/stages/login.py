@@ -77,10 +77,12 @@ def _candidates(ctx: StageContext, rows: list[dict]):
                         key=lambda r: (r["port"], r["scheme"]))
         if not ported:
             continue                                   # maker known, but nothing on the row's ports answered
-        if quiet is None or ip in quiet:
-            why = QUIET                                # §4.5: a quiet device is never asked for a login
-        elif ctx.scope.is_fragile(ip):
+        # review r1 nit 13: fragile first, to match the guard's order (m2) — a device that is both reads
+        # "fragile", and a quiet device is never asked for a login either way.
+        if ctx.scope.is_fragile(ip):
             why = "auto-fragile" if ip in getattr(ctx.scope, "auto_fragile", ()) else "fragile"
+        elif quiet is None or ip in quiet:
+            why = QUIET                                # §4.5: a quiet device is never asked for a login
         elif all(r["scheme"] != "http" for r in ported):
             why = "no-web"                             # https-only: plain HTTP has nothing to ask
         elif tried >= loginread.MAX_LOGIN_READS:
