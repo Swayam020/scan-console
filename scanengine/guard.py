@@ -2659,28 +2659,37 @@ class Guard:
 
     def _quiet_gate(self, hosts) -> None:
         """NEXT 624c1 (§5): raise `QuietRefused` for a call that names an address of the grow-only quiet set §4.5
-        keeps — a literal address, or a range target that holds one, as #10 checks a range against scope.fragile.
-        Called by the five gate points only, after every existing check (m2: every existing refusal wins) and before
-        any socket, process or tool call. Fails closed: a quiet set that cannot be read refuses the call, never reads
-        as "none quiet". Reads the set under `_self_fix_lock` (the lock that grows it); a caller already under
-        `_lock` keeps the order `_lock` -> `_self_fix_lock`, and no path takes them the other way. Writes nothing:
-        the gate can never remove an address from the set. A target that is no address and no strict range is left
-        to grammar.vet and #10: no deep call reaches here with one, and a shallow call names no address to check."""
+        keeps — a literal address, or a strict range target that holds one, as #10 checks a range against
+        scope.fragile. Called by the five gate points only, after every existing check (m2: every existing refusal
+        wins) and before any socket, process or tool call. Fails closed: a quiet set that cannot be read refuses the
+        call (never reads as "none quiet"), and so does a target the gate cannot read — a bare string instead of an
+        address list, a name, a range with host bits set, an empty or non-str entry (NIT 1, as #10 refuses an unread
+        deep target). Reads the set under `_self_fix_lock` (the lock that grows it); a caller already under `_lock`
+        keeps the order `_lock` -> `_self_fix_lock`, and no path takes them the other way. Writes nothing: the gate
+        can never remove an address from the set."""
         try:
             quiet = self.quiet_set()
         except Exception as exc:  # broad: an unreadable quiet set must refuse, never pass for an empty one
             raise QuietRefused(f"the quiet set could not be read ({type(exc).__name__}): no call") from None
         if not quiet:
             return
-        for host in sorted(hosts):
+        if type(hosts) is str:                      # a bare string would be iterated character by character
+            raise QuietRefused("the gate needs an address list, not one string: no call")
+        try:
+            ordered = sorted(hosts)
+        except TypeError:
+            raise QuietRefused("the gate cannot read its targets: no call") from None
+        for host in ordered:
+            if type(host) is not str:
+                raise QuietRefused("the gate cannot read a target: no call")
             addr = parse_ipv4(host)
-            if addr is not None and str(addr) in quiet:
-                raise QuietRefused(f"{host}: the device is quiet: no further checks")
             if addr is not None:
+                if str(addr) in quiet:
+                    raise QuietRefused(f"{host}: the device is quiet: no further checks")
                 continue
-            net = _host_or_range(host) if type(host) is str else None
-            if net is None:
-                continue
+            net = _host_or_range(host)
+            if net is None:                         # no canonical IPv4 and no strict range: fail closed (NIT 1)
+                raise QuietRefused(f"{host}: the gate cannot read this target: no call")
             for ip in sorted(quiet):
                 if net.overlaps(Net(f"{ip}/32")):
                     raise QuietRefused(f"{ip}: the device is quiet: no further checks")
