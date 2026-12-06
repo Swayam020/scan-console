@@ -1298,6 +1298,21 @@ def test_log_tail_follows_the_newest_log_of_a_multi_tool_stage(runs_root):
     assert manager.log_tail(SITE, "20261112_150000") == "naabu found 3 ports\n"
 
 
+def test_log_tail_follows_the_winreg_stages_per_host_log(runs_root):
+    """M6b-win Task 8: the reader writes one log per approved host under winreg/, so the console
+    tails the newest of them while the stage runs."""
+    running = plant_run(runs_root, RUN_ID, state="running", pid=os.getpid(),
+                        stages={"winreg": StageState(state="running")})
+    (running / "winreg").mkdir()
+    older = running / "winreg" / "192.0.2.20.log"
+    older.write_text("reading 192.0.2.20\n")
+    newer = running / "winreg" / "192.0.2.21.log"
+    newer.write_text("reading 192.0.2.21\n")
+    os.utime(older, (1, 1))
+    manager = ScanManager(runs_root)
+    assert manager.log_tail(SITE, RUN_ID) == "reading 192.0.2.21\n"
+
+
 def test_the_console_makes_a_first_time_site_folder_owner_only(tmp_path):
     """c7 review, 20 Nov (SAFE3): in the console flow the launcher makes the site's runs folder
     before the engine runs, so it must be owner-only too, or private_mkdir finds it already there

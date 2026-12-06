@@ -50,20 +50,23 @@ from scanengine.site import Site, SiteError, scope_sha256
 from scanengine.sitelock import LockHeld, acquire_print
 from scanengine.stages import StageContext, confirmed_only, usable
 
-STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "login", "tls", "ssh", "wazuh")
+STAGE_ORDER = ("discover", "ports", "versions", "smb", "winreg", "web", "login", "tls", "ssh",
+               "wazuh")
 # web needs ports only: it takes candidates from versions.json when that stage ran, else from
 # ports.json, so the quick profile (no versions) still runs httpx. login follows web: its targets
-# are the web answers httpx already recorded (NEXT 409, CAM-DEFLOGIN-1N).
-DEPENDS = {"ports": "discover", "versions": "ports", "smb": "ports", "web": "ports",
-           "login": "web", "tls": "ports", "ssh": "ports"}
+# are the web answers httpx already recorded (NEXT 409, CAM-DEFLOGIN-1N). winreg follows smb: it
+# reuses smb's per-host OS hint to skip hosts SMB named as not Windows (M6b-win).
+DEPENDS = {"ports": "discover", "versions": "ports", "smb": "ports", "winreg": "smb",
+           "web": "ports", "login": "web", "tls": "ports", "ssh": "ports"}
 
 
 def default_registry() -> dict:
     """The stage name to run-function map the pipeline uses when no registry is given."""
-    from scanengine.stages import discover, login, ports, smb, ssh, tls, versions, web, wazuh
+    from scanengine.stages import (discover, login, ports, smb, ssh, tls, versions, wazuh, web,
+                                   winreg)
     return {"discover": discover.run, "ports": ports.run, "versions": versions.run,
-            "smb": smb.run, "web": web.run, "login": login.run, "tls": tls.run, "ssh": ssh.run,
-            "wazuh": wazuh.run}
+            "smb": smb.run, "winreg": winreg.run, "web": web.run, "login": login.run,
+            "tls": tls.run, "ssh": ssh.run, "wazuh": wazuh.run}
 
 
 POST_STAGES = ("analyst", "report")     # after analyse, in this order; both need analyse done

@@ -33,6 +33,26 @@ LIGHTS = {"queued": "idle", "running": "busy", "starting": "busy", "done": "ok",
 # The counts a run row headlines: the run.json key, and the noun in the singular, because
 # `plural` agrees it with the number it is printed beside ("1 device", "3 devices").
 COUNT_LABELS = (("devices", "device"), ("findings", "finding"))
+# M6b-win (the winreg stage's counts): the run.json keys in the words the run page prints beside
+# the number — "access denied 2", never "failed_access_denied 2". app/static/app.js carries the
+# same map, so the live row and the saved row say one thing.
+COUNT_WORDS = {
+    "approved": "approved host",
+    "attempted": "host tried",
+    "ok": "host read",
+    "fragile_skipped": "fragile host skipped",
+    "not_windows": "non-Windows host skipped",
+    "not_tried": "host not tried",
+    "remote_registry_started": "remote registry started",
+    "remote_registry_not_restored": "remote registry not restored",
+    "remote_registry_unknown": "remote registry state unknown",
+    "failed_auth_failed": "authentication failed",
+    "failed_access_denied": "access denied",
+    "failed_no_remote_registry": "no remote registry",
+    "failed_smb_unreachable": "SMB unreachable",
+    "failed_timeout": "timed out",
+    "failed_other": "other failure",
+}
 # scanengine.pipeline.POST_STAGES: advisory, and a failure there is not a failed scan.
 POST_STAGES = ("analyst", "report")
 
@@ -112,7 +132,8 @@ def counts_text(counts: dict | None) -> str:
         if key in TIME_COUNTS and isinstance(value, (int, float)) and not isinstance(value, bool):
             parts.append(f"{TIME_COUNTS[key]} {duration_text(value)}")
             continue
-        parts.append(f"{key.replace('_', ' ')} {value}")
+        label = COUNT_WORDS.get(key)
+        parts.append(f"{label} {value}" if label else f"{key.replace('_', ' ')} {value}")
     return " · ".join(parts)
 
 

@@ -41,7 +41,8 @@ router = APIRouter()
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROFILES_FILE = REPO_ROOT / "config" / "profiles.yml"
 # The same tuple scanengine/pipeline.py defines; see the docstring for why it is copied here.
-STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "login", "tls", "ssh", "wazuh")
+STAGE_ORDER = ("discover", "ports", "versions", "smb", "winreg", "web", "login", "tls", "ssh",
+               "wazuh")
 PREVIEW_LIST_LIMIT = 1024          # a wider range than this is counted, not listed host by host
 LOG = logging.getLogger("scan-console.scans")
 # a refusal with no run to link (pen xhigh R3, MINOR-2): a SlotBusy, or another console's marker

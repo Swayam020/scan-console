@@ -105,12 +105,22 @@ if (run) {
   // NEXT 335: the web stage's raw result lines (`findings`) give way to `checks` (one per device, port and check) where a run
   // records both (scanengine/run.py GROUPED_COUNTS, the same map app/views.py reads; tests/test_next335_web_group.py ties them)
   const GROUPED_COUNTS = {findings: "checks"};
+  // M6b-win (the winreg stage): the same words as app/views.py COUNT_WORDS ("access denied 2").
+  const COUNT_WORDS = {approved: "approved host", attempted: "host tried", ok: "host read",
+    fragile_skipped: "fragile host skipped", not_windows: "non-Windows host skipped",
+    not_tried: "host not tried", remote_registry_started: "remote registry started",
+    remote_registry_not_restored: "remote registry not restored",
+    remote_registry_unknown: "remote registry state unknown",
+    failed_auth_failed: "authentication failed", failed_access_denied: "access denied",
+    failed_no_remote_registry: "no remote registry", failed_smb_unreachable: "SMB unreachable",
+    failed_timeout: "timed out", failed_other: "other failure"};
   const countsText = (counts) => Object.entries(counts || {})
     .filter(([key, value]) => !HIDDEN_COUNTS.includes(key)
       && !(key in GROUPED_COUNTS && GROUPED_COUNTS[key] in (counts || {}))
       && (value || !QUIET_COUNTS.some((end) => key.endsWith(end))))
     .map(([key, value]) => (key in TIME_COUNTS && typeof value === "number")
-      ? `${TIME_COUNTS[key]} ${durationText(value)}` : `${key.replace(/_/g, " ")} ${value}`)
+      ? `${TIME_COUNTS[key]} ${durationText(value)}`
+      : (key in COUNT_WORDS ? `${COUNT_WORDS[key]} ${value}` : `${key.replace(/_/g, " ")} ${value}`))
     .join(" · ");
   // The running step's own estimate (P2 §7.4, status.progress): a percent only when the server sent one, never past
   // its estimate (then the step "is taking longer than estimated", no figure), nothing when it sent neither.

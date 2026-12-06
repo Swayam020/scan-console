@@ -620,6 +620,17 @@ def test_a_stages_counts_are_words_and_a_quiet_zero_is_no_words_at_all():
         == "rule errors 2 · arp scan not privileged"          # a string count is a count too
 
 
+def test_winreg_counts_are_words_and_never_a_dict():
+    """M6b-win Task 8 (review F9): the winreg stage's counts are scalars, and each one is printed in
+    the words the page uses — "access denied 1", never "failed_access_denied 1" nor a Python dict."""
+    text = views.counts_text({"approved": 4, "attempted": 3, "ok": 2, "not_windows": 1,
+                              "remote_registry_unknown": 1, "failed_access_denied": 1})
+    assert "{" not in text and "}" not in text
+    assert text == ("approved host 4 · host tried 3 · host read 2 · "
+                    "non-Windows host skipped 1 · remote registry state unknown 1 · "
+                    "access denied 1")
+
+
 def test_the_run_page_prints_a_stage_row_with_those_counts(tmp_path, monkeypatch):
     """The row a reader sees, not the helper: a stage that parsed everything it read and lost
     nothing says what it found and keeps "rule_errors 0" and "unparsed 0" off the page."""
