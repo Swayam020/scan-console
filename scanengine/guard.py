@@ -308,6 +308,9 @@ SELF_FIX_WHY = ("quiet", "quiet_refused", "no_time")
 SELF_FIX_SIGNALS = NETWORK_SIGNALS + ("quiet_refused", "input_refused", "refused", "exit", "unknown")
 SELF_FIX_CHANGE_KEYS = frozenset((*KEYS, "targets", "lines", "cuts"))
 SELF_FIX_RECORD_KEYS = frozenset({"action", "signal", "family", "ip", "stage", "why", "count", "from", "to"})
+SELF_FIX_WORDS = {"signal": SELF_FIX_SIGNALS, "family": CUT_FAMILIES, "stage": SELF_FIX_STAGES,
+                  "why": SELF_FIX_WHY}
+SELF_FIX_MAX_INT = 10 ** 9                 # the most a SELF-FIX line's numbers may carry (bounded line length)
 DOOR_FAMILY_REFUSAL = "self-fix door: not a family and signal the doors act on"
 DOOR_HOST_REFUSAL = "self-fix door: not an in-scope address this run named, with a signal the doors act on"
 
@@ -317,34 +320,43 @@ def _intensity_value(intensity: Intensity, key: str) -> int:
     return cast(int, getattr(intensity, key))
 
 
+def _self_fix_word(value, words: tuple[str, ...]) -> bool:
+    """A vocabulary word by exact type: a str subclass whose __eq__ always says yes is not a word."""
+    return type(value) is str and value in words
+
+
+def _self_fix_keys(keys, allowed: frozenset[str]) -> bool:
+    """Every key a plain str from the allowed set: a subclass key is refused too (its __eq__ could lie)."""
+    return all(type(k) is str for k in keys) and not set(keys) - allowed
+
+
+def _self_fix_count(value) -> bool:
+    return type(value) is int and 0 <= value <= SELF_FIX_MAX_INT
+
+
 def _self_fix_ip(ip: str) -> bool:
     return type(ip) is str and parse_ipv4(ip) is not None and str(parse_ipv4(ip)) == ip
 
 
 def _self_fix_changes(value) -> bool:
-    return (type(value) is dict and not set(value) - SELF_FIX_CHANGE_KEYS
-            and all(type(v) is int and v >= 0 for v in value.values()))
+    return (type(value) is dict and _self_fix_keys(value, SELF_FIX_CHANGE_KEYS)
+            and all(_self_fix_count(v) for v in value.values()))
 
 
 def _self_fix_line(record) -> dict:
     """`Guard.audit_self_fix`'s check: the record as an audit line, or ValueError. Every field is a word from a fixed
-    list, a non-negative int, a canonical IPv4, or a small {change key: int} mapping, so a scanned host's text cannot
-    reach the line."""
-    if type(record) is not dict or set(record) - SELF_FIX_RECORD_KEYS:
+    list, a bounded non-negative int, a canonical IPv4, or a small {change key: int} mapping, so a scanned host's text
+    cannot reach the line."""
+    if type(record) is not dict or not _self_fix_keys(record, SELF_FIX_RECORD_KEYS):
         raise ValueError("self-fix record: not a record of fixed keys")
-    if record.get("action") not in SELF_FIX_ACTIONS:
+    if not _self_fix_word(record.get("action"), SELF_FIX_ACTIONS):
         raise ValueError("self-fix record: action is not a fixed word")
-    if "signal" in record and record["signal"] not in SELF_FIX_SIGNALS:
-        raise ValueError("self-fix record: signal is not a fixed word")
-    if "family" in record and record["family"] not in CUT_FAMILIES:
-        raise ValueError("self-fix record: family is not a fixed word")
-    if "stage" in record and record["stage"] not in SELF_FIX_STAGES:
-        raise ValueError("self-fix record: stage is not a fixed word")
-    if "why" in record and record["why"] not in SELF_FIX_WHY:
-        raise ValueError("self-fix record: why is not a fixed word")
+    for name, words in SELF_FIX_WORDS.items():
+        if name in record and not _self_fix_word(record[name], words):
+            raise ValueError(f"self-fix record: {name} is not a fixed word")
     if "ip" in record and not _self_fix_ip(record["ip"]):
         raise ValueError("self-fix record: ip is not a canonical IPv4")
-    if "count" in record and (type(record["count"]) is not int or record["count"] < 0):
+    if "count" in record and not _self_fix_count(record["count"]):
         raise ValueError("self-fix record: count is not a count")
     for key in ("from", "to"):
         if key in record and not _self_fix_changes(record[key]):
@@ -2550,8 +2562,16 @@ class Guard:
             if self._family_cuts[family] < 2:
                 self._family_cuts[family] += 1
                 floors = self._family_floors(family)
-                self._current = replace(self._current, **{key: max(floors[key], before[key] // 2)
-                                                          for key in keys})
+                # the floor, never above the value it came from: a start value under 1 (only hand-built code can make
+                # one) never rises to the floor's 1 (nit 4). Explicit keywords, never `**`: the AST pin that keeps a
+                # Scope.auto_fragile write out of every build reads a `replace(self._current, **kw)` as one (finding 1).
+                to = {key: min(before[key], max(floors[key], before[key] // 2)) for key in keys}
+                if family == "web":
+                    self._current = replace(self._current, web_rps=to["web_rps"],
+                                            web_device_rps=to["web_device_rps"])
+                else:
+                    self._current = replace(self._current, port_rate=to["port_rate"],
+                                            port_device_rate=to["port_device_rate"])
             after = {key: getattr(self._current, key) for key in keys}
         self._audit({"result": "SELF-FIX", "tool": SELF_FIX, "action": "slowed", "signal": signal,
                      "family": family, "from": before, "to": after})

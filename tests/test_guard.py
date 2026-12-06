@@ -2204,14 +2204,31 @@ def test_next392_the_real_guards_scrub_lock_is_the_one_its_scrubs_take(ctx, tmp_
 # Spec docs/superpowers/specs/2026-12-06-self-fixing-scans-design.md §5, tests 9.1 and 9.2a. The doors are built for
 # the classifier (624c2) and nothing calls them in production yet: these tests are their only caller.
 import inspect                                                                     # noqa: E402
-import random                                                                      # noqa: E402
+
+from hypothesis import HealthCheck, given, settings                                # noqa: E402
+from hypothesis import strategies as st                                            # noqa: E402
 
 from scanengine.grammar import NMAP_SCRIPTS, TESTSSL_MASS_MAX_LINES                 # noqa: E402
 from scanengine.intensity import (CEILINGS, KEYS, HTTPX_RPS_MAX, HTTPX_THREADS_MAX,   # noqa: E402
-                                  httpx_limits, naabu_rate, nmap_lone_rate, nmap_max_rate,
+                                  PRESETS, httpx_limits, naabu_rate, nmap_lone_rate, nmap_max_rate,
                                   nuclei_rl, slots_of)
 
 SIGNALS = ("no_answer", "lossy", "slow", "limited")
+# FUZZ1 settings (tests/test_fuzz_safety.py), kept modest: each example builds a Guard and vets real calls. The
+# tmp_path/ctx fixtures are safe to share across examples: every example builds its own Guard and reads no prior file.
+FUZZ = settings(max_examples=30, deadline=None, database=None,
+                suppress_health_check=[HealthCheck.too_slow, HealthCheck.filter_too_much,
+                                       HealthCheck.function_scoped_fixture])
+
+
+class AlwaysEqual(str):
+    """A str subclass whose __eq__ always says yes: the vocabulary checks must read its exact type, not its answer."""
+    __hash__ = str.__hash__
+
+    def __eq__(self, other):
+        return True
+
+    __ne__ = str.__ne__
 
 
 def self_fix_lines(tmp_path):
@@ -2363,6 +2380,16 @@ def test_624a_audit_self_fix_writes_a_fixed_line(ctx, tmp_path):
     {"action": "cleaned", "from": {"hosts": 3}},              # an unknown change key
     {"action": "cleaned", "from": 3},                          # not a mapping
     "not a dict",
+    {"action": AlwaysEqual("cleaned")},                        # a str subclass whose __eq__ always says yes (nit 5)
+    {"action": "cleaned", "stage": AlwaysEqual("tls")},
+    {"action": "cleaned", "signal": AlwaysEqual("slow")},
+    {"action": "cleaned", "why": AlwaysEqual("quiet")},
+    {"action": "host_slowed", "ip": "192.0.2.5", "signal": AlwaysEqual("slow")},
+    {AlwaysEqual("action"): "cleaned"},                        # a subclass key lies to the key check too
+    {"action": "cleaned", "from": {AlwaysEqual("targets"): 1}},
+    {"action": "cleaned", "count": 10 ** 4000},                # past the cap: a 4000-digit line is refused
+    {"action": "cleaned", "from": {"targets": 10 ** 4000}},
+    {"action": "cleaned", "count": 10 ** 9 + 1},
 ])
 def test_624a_audit_self_fix_refuses_anything_but_fixed_keys_and_values(ctx, tmp_path, record):
     g = Guard(ctx, tmp_path / "audit.jsonl", {})
@@ -2389,45 +2416,179 @@ def test_624a_an_over_cap_targets_file_raises_input_refused_and_starts_nothing(c
     assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
 
 
-def test_624a_property_any_cut_order_never_raises_a_rate(ctx, tmp_path):
-    """Test 9.1 (r1 P2/P5, r2 P6 as the seed): random intensities, signals and cut orders. Every derived per-call value
-    stays <= its start value; slots_of never changes; slots x per-call stays <= the lowered scan-wide value."""
-    rng = random.Random(20261206)
-    for trial in range(12):
-        vals = {key: rng.randint(1, CEILINGS[key] * 2) for key in KEYS if rng.random() < 0.6}
-        g = rate_guard_all(ctx, tmp_path, Intensity(preset=rng.choice(["today", "scale"]), **vals),
-                           name=f"audit-{trial}.jsonl")
-        start = g.current_intensity()
-        for ip in ("192.0.2.5", "192.0.2.6", "192.0.2.7"):
-            g.vet("nuclei", one_device_nuclei(ip))            # names them for the host door
-        for _ in range(6):
-            if rng.random() < 0.5:
-                g.slow_family(rng.choice(["web", "port"]), rng.choice(SIGNALS))
-            else:
-                g.slow_host(rng.choice(["192.0.2.5", "192.0.2.6", "192.0.2.7"]), rng.choice(SIGNALS))
-            cur = g.current_intensity()
-            for key in KEYS:
-                assert getattr(cur, key) <= getattr(start, key), (trial, key)
-            for fam in ("nuclei", "nmap"):
-                assert slots_of(cur, fam) == slots_of(start, fam), (trial, fam)
-            hosts = rng.randint(1, 64)
-            assert nuclei_rl(cur) <= nuclei_rl(start)
-            assert httpx_limits(cur) <= httpx_limits(start)
-            assert naabu_rate(cur, hosts) <= naabu_rate(start, hosts)
-            assert nmap_max_rate(cur, hosts) <= nmap_max_rate(start, hosts)
+def injected_values(g, ip="192.0.2.5"):
+    """The flags a real call leaves with, by shape: the one-address and multi-address calls the cuts reach. Element by
+    element (a dict, never a tuple), so `<=` can never pass on tuple order alone (finding 2's httpx -t case)."""
+    nuc = g.vet("nuclei", one_device_nuclei(ip))
+    h1 = g.vet("httpx", ["-u", f"http://{ip}:80", "-json"])
+    h2 = g.vet("httpx", ["-u", f"http://{ip}:80", "-u", "http://192.0.2.6:80", "-json"])
+    nmap_argv = g.vet("nmap", one_host_sv(ip))
+    return {"nuclei_rl": flag_value(nuc, "-rl"), "nuclei_c": flag_value(nuc, "-c"),
+            "httpx_one_rl": flag_value(h1, "-rl"), "httpx_one_t": flag_value(h1, "-t"),
+            "httpx_two_rl": flag_value(h2, "-rl"), "httpx_two_t": flag_value(h2, "-t"),
+            "nmap_rate": flag_value(nmap_argv, "--max-rate"),
+            "naabu_rate": int(g.vet("naabu", ["-host", ip])[-1])}
+
+
+def _cut_step(g, ip, action):
+    """One door call of the property's sequence; a refused call stays in the sequence (it must change nothing)."""
+    try:
+        if action == 0:
+            g.slow_host(ip, "no_answer")
+        elif action == 1:
+            g.slow_host(ip, "lossy")
+        elif action == 2:
+            g.slow_family("web", "slow")
+        elif action == 3:
+            g.slow_family("port", "no_answer")
+        elif action == 4:
+            g.slow_host("198.51.100.5", "slow")       # refused: out of this scope
+        else:
+            g.slow_family("tls", "slow")              # refused: no such family
+    except Refused:
+        pass
+
+
+def test_624a_a_sequence_of_cuts_and_refusals_only_lowers_every_injected_value(ctx, tmp_path):
+    """Finding 2's mutants, by a fixed sequence: two host cuts then a family cut (a recovery on the cut), then a
+    refused door (a recovery on the refusal), and an httpx -t that must not rise above its start after two cuts."""
+    g = rate_guard_all(ctx, tmp_path, SCALE)
+    ip = "192.0.2.5"
+    g.vet("nuclei", one_device_nuclei(ip))
+    base = injected_values(g, ip)
+    prev = dict(base)
+    steps = [lambda: g.slow_host(ip, "no_answer"), lambda: g.slow_host(ip, "lossy"),
+             lambda: g.slow_family("web", "slow"), lambda: g.slow_host("198.51.100.5", "slow"),
+             lambda: g.slow_family("tls", "slow"), lambda: g.slow_family("web", "limited"),
+             lambda: g.slow_family("port", "no_answer")]
+    for step in steps:
+        try:
+            step()
+        except Refused:
+            pass
+        now = injected_values(g, ip)
+        for name in base:
+            assert now[name] <= prev[name], (name, prev[name], now[name])
+            assert now[name] <= base[name], (name, now[name], base[name])
+        prev = now
+    assert now["nuclei_rl"] < base["nuclei_rl"]
+
+
+def test_624a_the_slot_floor_keeps_the_slots_times_per_call_within_the_lowered_rate(ctx, tmp_path):
+    """Finding 2 (c), probe P8: start // 4 below the slot count, so the floor binds. web_rps 40 with 16 nuclei slots
+    and port_rate 40 with 16 nmap slots, two cuts each: slots_of never changes and slots x per-call stays within the
+    lowered scan-wide value. Mutant no_floors (every floor 1) fails here."""
+    tight = Intensity(40, 10, 8, 40, 50, 16, 20, 16, preset="scale")     # web_rps 40 / 16 nuclei slots,
+    g = rate_guard_all(ctx, tmp_path, tight)                             # port_rate 40 / 16 nmap slots
+    start = g.current_intensity()
+    assert slots_of(start, "nuclei") == 16 and slots_of(start, "nmap") == 16
+    for _ in range(2):
+        g.slow_family("web", "no_answer")
+        cur = g.current_intensity()
+        rl = flag_value(g.vet("nuclei", one_device_nuclei()), "-rl")
+        assert slots_of(cur, "nuclei") == slots_of(start, "nuclei") == 16
+        assert rl == nuclei_rl(cur)
+        assert 16 * rl <= cur.web_rps, (cur.web_rps, rl)
+    for _ in range(2):
+        g.slow_family("port", "no_answer")
+        cur = g.current_intensity()
+        rate = flag_value(g.vet("nmap", one_host_sv()), "--max-rate")
+        assert slots_of(cur, "nmap") == slots_of(start, "nmap") == 16
+        assert rate == nmap_max_rate(cur, 1)
+        assert 16 * rate <= cur.port_rate, (cur.port_rate, rate)
+
+
+def test_624a_each_family_cut_reaches_every_injected_rate(ctx, tmp_path):
+    """Minor 3 / review finding 3: after each family cut the injected nuclei -rl/-c, httpx -rl/-t and nmap
+    --max-rate are current_intensity()'s values, for one-address and multi-address calls (mutant inject_from_start
+    must fail)."""
+    g = rate_guard_all(ctx, tmp_path, SCALE, name="scale-eq.jsonl")
+    for family in ("web", "port", "web", "port"):        # each family's two cuts
+        g.slow_family(family, "no_answer")
+        cur = g.current_intensity()
+        nuc = g.vet("nuclei", one_device_nuclei())
+        assert (flag_value(nuc, "-rl"), flag_value(nuc, "-c")) == (nuclei_rl(cur), cur.web_concurrency)
+        h1 = g.vet("httpx", ["-u", "http://192.0.2.5:80", "-json"])
+        h2 = g.vet("httpx", ["-u", "http://192.0.2.5:80", "-u", "http://192.0.2.6:80", "-json"])
+        assert (flag_value(h1, "-rl"), flag_value(h1, "-t")) == httpx_limits(cur)
+        assert (flag_value(h2, "-rl"), flag_value(h2, "-t")) == httpx_limits(cur)
+        assert flag_value(g.vet("nmap", one_host_sv()), "--max-rate") == nmap_max_rate(cur, 1)
+        multi = ["-sT", "-Pn", "-n", "-p", "443", "192.0.2.5", "192.0.2.6", "-oX", "versions.xml"]
+        assert flag_value(g.vet("nmap", multi), "--max-rate") == nmap_max_rate(cur, 2)
+        assert int(g.vet("naabu", ["-host", "192.0.2.5"])[-1]) == naabu_rate(cur, 1)
+        assert int(g.vet("naabu", ["-host", "192.0.2.5,192.0.2.6"])[-1]) == naabu_rate(cur, 2)
+    # a two-address nuclei call is one slot under `today`: its -rl is the current one there too
+    today = rate_guard_all(ctx, tmp_path, TODAY, name="today-eq.jsonl")
+    today.slow_family("web", "no_answer")
+    assert flag_value(today.vet("nuclei", two_device_nuclei()), "-rl") == nuclei_rl(today.current_intensity())
+
+
+def test_624a_a_self_fix_line_is_bounded_and_a_capped_int_is_refused(ctx, tmp_path):
+    """Nit 5: the ints are capped, so a line stays short; a value past the cap is refused before anything is written."""
+    g = Guard(ctx, tmp_path / "audit.jsonl", {})
+    g.audit_self_fix({"action": "cleaned", "count": 10 ** 9, "from": {"targets": 10 ** 9}})
+    line = (tmp_path / "audit.jsonl").read_text().splitlines()[-1]
+    assert len(line) < 256
+    with pytest.raises(ValueError):
+        g.audit_self_fix({"action": "cleaned", "count": 10 ** 9 + 1})
+    with pytest.raises(ValueError):
+        g.audit_self_fix({"action": "cleaned", "to": {"targets": 10 ** 9 + 1}})
+
+
+def test_624a_a_floor_never_raises_a_start_value_under_one(ctx, tmp_path):
+    """Nit 4: a start value under 1 (only hand-built code can make one; a site or an engagement refuses it) never
+    rises to the floor's 1: the min(before, ...) belt holds whatever the input."""
+    low = Intensity(0, 10, 8, 0, -4, 16, -4, 16, preset="scale")   # web_rps 0, port_rate 0, per-device keys -4
+    g = rate_guard_all(ctx, tmp_path, low)
+    keys = {"web": ("web_rps", "web_device_rps"), "port": ("port_rate", "port_device_rate")}
+    for family in ("web", "port"):
+        before = g.current_intensity()
+        g.slow_family(family, "no_answer")
+        after = g.current_intensity()
+        for key in keys[family]:
+            assert getattr(after, key) <= getattr(before, key), (family, key)
+
+
+def test_624a_self_fix_stages_are_the_pipeline_stages_plus_hv():
+    """Nit 6: SELF_FIX_STAGES is pipeline.STAGE_ORDER plus "hv"; a stage added there (623b) is caught here, not by a
+    ValueError at the first audit_self_fix(stage=...)."""
+    from scanengine import guard as guard_mod
+    from scanengine import pipeline
+    assert guard_mod.SELF_FIX_STAGES == (*pipeline.STAGE_ORDER, "hv")
+
+
+@FUZZ
+@given(data=st.data())
+def test_624a_property_any_cut_order_never_raises_a_rate(ctx, tmp_path, data):
+    """Test 9.1, FUZZ1 style (finding 2): random intensities, then a mixed sequence of host cuts, family cuts and
+    refused door calls. Every injected value is compared element by element with the PREVIOUS step's (never by tuple
+    order, so a rising -t is seen whatever -rl does); slots_of never changes; slots x per-call stays within the
+    lowered scan-wide rate."""
+    vals = {key: data.draw(st.integers(1, CEILINGS[key] * 2)) for key in KEYS}
+    g = rate_guard_all(ctx, tmp_path, Intensity(preset=data.draw(st.sampled_from(PRESETS)), **vals))
+    start = g.current_intensity()
+    ips = ("192.0.2.5", "192.0.2.6", "192.0.2.7")
+    for ip in ips:
+        g.vet("nuclei", one_device_nuclei(ip))            # names them for the host door
+    base = injected_values(g)
+    prev = dict(base)
+    for _ in range(data.draw(st.integers(1, 8))):
+        _cut_step(g, ips[data.draw(st.integers(0, len(ips) - 1))], data.draw(st.integers(0, 5)))
+        cur = g.current_intensity()
+        now = injected_values(g)
+        for name in base:
+            assert now[name] <= prev[name], (name, prev[name], now[name])
+            assert now[name] <= base[name], (name, now[name], base[name])
+        for key in KEYS:
+            assert getattr(cur, key) <= getattr(start, key), key
+        for fam in ("nuclei", "nmap"):
+            assert slots_of(cur, fam) == slots_of(start, fam), fam
+        assert slots_of(start, "nuclei") * nuclei_rl(cur) <= cur.web_rps
+        for hosts in (1, 2, 10):
+            assert slots_of(start, "nmap") * nmap_max_rate(cur, hosts) <= cur.port_rate
             assert nmap_lone_rate(cur, hosts) <= nmap_lone_rate(start, hosts)
-            assert httpx_limits(cur) <= (HTTPX_RPS_MAX, HTTPX_THREADS_MAX)
-            assert naabu_rate(cur, hosts) <= CEILINGS["port_rate"]
-            assert nmap_max_rate(cur, hosts) <= CEILINGS["port_device_rate"]
-            assert slots_of(cur, "nuclei") * nuclei_rl(cur) <= cur.web_rps
-            assert slots_of(cur, "nmap") * nmap_max_rate(cur, hosts) <= cur.port_rate
-            assert g.mass_parallel() == start.tls_parallel
-            # and the values a real call leaves with obey the same bar
-            argv = g.vet("nuclei", one_device_nuclei())
-            assert flag_value(argv, "-rl") <= nuclei_rl(start)
-            assert flag_value(argv, "-c") <= start.web_concurrency
-            httpx_argv = g.vet("httpx", ["-u", "http://192.0.2.5:80", "-json"])
-            assert (flag_value(httpx_argv, "-rl"), flag_value(httpx_argv, "-t")) <= httpx_limits(start)
-            nmap_argv = g.vet("nmap", one_host_sv())
-            assert flag_value(nmap_argv, "--max-rate") <= nmap_max_rate(start, 1)
-            assert g.vet("naabu", ["-host", "192.0.2.5"])[-1] == str(naabu_rate(cur, 1))
+        assert httpx_limits(cur) <= (HTTPX_RPS_MAX, HTTPX_THREADS_MAX)
+        assert naabu_rate(cur, 10) <= CEILINGS["port_rate"]
+        assert nmap_max_rate(cur, 10) <= CEILINGS["port_device_rate"]
+        assert g.mass_parallel() == start.tls_parallel
+        prev = now
