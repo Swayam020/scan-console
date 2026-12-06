@@ -12,9 +12,8 @@ answered (replies were being dropped), so a filtered port may be open. Only the 
   the analyst Changes page says "no longer answers (filtered)" only when there is one.
 
 Fix round r3: the LAN fold applies only to a row that has filtered ports and survives mixed
-str/int port values; the analyst Changes page carries the report's filtered caveat (the History
-compare page went with the old pages, NEXT 458a); the changes tile agrees for one port;
-filtered.json keeps only the fields its readers use.
+str/int port values; the analyst Changes page carries the report's filtered caveat; the changes tile agrees for one port; filtered.json keeps only the fields its
+readers use.
 
 Synthetic RFC 5737 addresses only."""
 import json
@@ -265,6 +264,17 @@ def test_report_filtered_sentence_agrees_for_one_port(tmp_path):
     assert "80 no longer answers (filtered)" in section
 
 
+def test_the_console_does_not_invent_a_filtered_count():
+    """R1 removed the not_rechecked count key entirely, so no reader shows such a count (the run page
+    went with NEXT 458a); the CLI's stage line is the console's remaining reader here."""
+    from app import views
+    from scanengine import cli
+    from scanengine.run import StageState
+    assert not hasattr(views, "COUNT_WORDS") or "not_rechecked" not in views.COUNT_WORDS
+    line = cli.stage_line("ports", StageState("done", counts={"gave_up": 0}))
+    assert "not_rechecked" not in line and "not rechecked" not in line
+
+
 # --- purge ----------------------------------------------------------------------------------------
 
 def test_filtered_json_is_derived_not_unclassified():
@@ -381,8 +391,7 @@ def test_filtered_json_keeps_only_the_fields_its_readers_use(tmp_path):
     """r3 NIT 2: no scripts/cert/tunnel in filtered.json (reviewer P5: +0.23 ms/host for full rows).
 
     Readers: inventory._filtered_ports (port, service, product, version, proto, cpes),
-    samehost._ports (port, proto), diff._filtered_keys (port, proto). The compare page's
-    _for_diff reader went with NEXT 458a; the feed's product comes from the inventory's ports."""
+    samehost._ports (port, proto), diff._filtered_keys (port, proto)."""
     cert = ('<script id="ssl-cert" output="..."><table><elem key="sha1">AA:BB</elem></table>'
             '</script>')
     (tmp_path / "ports.xml").write_text(nmap_xml(xhost(

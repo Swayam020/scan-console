@@ -1034,7 +1034,7 @@ def _unversioned(devices: list[dict]) -> dict:
 # NEXT 467 r1 (safety r0 MF-1): the resolver's own refusal phrases (scanengine/resolve.py's module constants) and the
 # fixed client words the LAN-served main report prints for each, in the one form the resolver writes it (with the
 # address parse_ipv4 accepts, or bare). The raw reason is engine text (paths, tool errors) and never prints on main;
-# it stays in the loopback annex's Appendix J (method.targets_refused). tests/test_next467_targets.py reads
+# it stays in the loopback annex's Appendix J (method.targets_refused). tests/test_target_names.py reads
 # resolve.py's phrase list from its source, so a new resolver reason fails until its words are named here; anything
 # else prints TARGET_REFUSAL_UNKNOWN.
 TARGET_REFUSAL_WORDS: dict[str, tuple[str | None, str | None]] = {
