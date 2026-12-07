@@ -129,13 +129,20 @@ class QsLauncher:
             if _carries_tag(pgid, self.tag):
                 _kill_group(pgid)
         # Bounded loop: sweep and kill until deadline (suite fix: a tool exec'd late needs more than
-        # one pass; a single sweep can miss it). Only break when the deadline approaches; keep
-        # sweeping because a tool can appear after an empty sweep.
+        # one pass; a single sweep can miss it). Exit early once 3 consecutive sweeps find no
+        # carrier (nothing to clean), else spin until deadline.
+        empty_sweeps = 0
         while time.monotonic() < deadline:
             carriers = env_carriers("FAKE_QS_TAG", self.tag)
-            for pid in carriers:
-                if _carries_tag(pid, self.tag):
-                    _kill_group(pid)
+            if not carriers:
+                empty_sweeps += 1
+                if empty_sweeps >= 3:
+                    break
+            else:
+                empty_sweeps = 0
+                for pid in carriers:
+                    if _carries_tag(pid, self.tag):
+                        _kill_group(pid)
             time.sleep(0.1)
         # Closing proof: every own child is reaped, and no tag carrier survives.
         assert wait_until(lambda: all(proc.poll() is not None for proc in self.procs), 2), \
@@ -310,14 +317,21 @@ class Plants:
                 if carries_env(pid, "FAKE_RUNS", run_marker):
                     _kill_group(pid)
         # Bounded loop: sweep and kill until deadline (suite fix: a tool exec'd late needs more than
-        # one pass; a single sweep can miss it). Only break when the deadline approaches; keep
-        # sweeping because a tool can appear after an empty sweep.
+        # one pass; a single sweep can miss it). Exit early once 3 consecutive sweeps find no
+        # carrier (nothing to clean), else spin until deadline.
         if marker:
+            empty_sweeps = 0
             while time.monotonic() < deadline:
                 carriers = env_carriers("FAKE_RUNS", marker)
-                for pid in carriers:
-                    if carries_env(pid, "FAKE_RUNS", marker):
-                        _kill_group(pid)
+                if not carriers:
+                    empty_sweeps += 1
+                    if empty_sweeps >= 3:
+                        break
+                else:
+                    empty_sweeps = 0
+                    for pid in carriers:
+                        if carries_env(pid, "FAKE_RUNS", marker):
+                            _kill_group(pid)
                 time.sleep(0.1)
         # Closing proof: every own child is reaped, and no marker carrier survives.
         assert wait_until(lambda: all(proc.poll() is not None for proc in self.procs), 2), \
@@ -1361,6 +1375,24 @@ def test_plants_close_cleans_a_tool_that_appears_after_the_first_sweep(tmp_path)
             late_tool.wait(timeout=5)
         except subprocess.TimeoutExpired:
             late_tool.kill()
+
+
+def test_plants_close_returns_quickly_when_nothing_is_left(tmp_path):
+    """NEXT 631 r3 suite fix: the bounded loop must exit early once 3 consecutive sweeps find no
+    carrier, not spin for the full CLOSE_GRACE deadline. A close with nothing to clean should
+    return in well under 2 seconds."""
+    plants = Plants(tmp_path)
+    runs = tmp_path / "runs"
+    run_dir = runs / OTHER_SITE / RUN_ID
+    run_dir.mkdir(parents=True)
+    plants.run_dirs.append(run_dir)
+    # No processes started, no marker carriers
+    start = time.monotonic()
+    plants.close()
+    elapsed = time.monotonic() - start
+    # 3 empty sweeps at 0.1 s each = ~0.3 s max, plus overhead
+    assert elapsed < 2.0, \
+        f"close with nothing to clean took {elapsed:.2f}s (should be < 2s)"
 
 
 def _unreadable_environ(monkeypatch) -> None:
