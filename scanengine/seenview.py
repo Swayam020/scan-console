@@ -34,7 +34,8 @@ def _read(run_dir) -> dict | None:
     """The parsed listen.json document, or None. Never raises; a link, a FIFO, an oversized or corrupt file is None."""
     try:
         path = Path(run_dir) / LISTEN_FILE
-        st = os.lstat(path)  # lstat: no TOCTOU on a FIFO's open, and no link traverse
+        st = os.lstat(path)  # lstat: a FIFO or symlink is refused before any read; a path swapped between the lstat and
+        # the read needs write access to the run folder and is not defended (review NIT-5)
         if not S_ISREG(st.st_mode) or st.st_size > _SIZE_CAP:
             return None
         raw = json.loads(path.read_text(encoding="utf-8"))

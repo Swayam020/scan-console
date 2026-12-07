@@ -34,8 +34,8 @@ UI = ROOT / "app" / "static" / "ui"
 # §9.1 and §9.3, verbatim (Swayam's call is the final wording; these are the spec's defaults)
 MEANS = "the device announced this about itself; nothing was checked"
 CELL = "Not identified yet — announces a printer service (seen, not checked)"
-LINE = ("3 more devices announced themselves on the network but did not answer the scan; they were not tested "
-        "(2 phones or tablets, 1 printer)")
+LINE = ("4 more devices announced themselves on the network but did not answer the scan; they were not tested "
+        "(3 phones or tablets, 1 printer)")
 ANNEX_WORD = "seen only by listening, not tested"
 NO_LINK = "Listening for devices was not used this time: the scan link is not an Ethernet network."
 LISTEN_ON = {"setting": True, "state": "done", "reason": None, "devices": 0, "chunks": 1}
@@ -170,17 +170,18 @@ def test_fixture_names_never_written_to_any_output(tmp_path):
     ctx = build_context(run_dir, site, rc.NOW)
     main = r5.text(render_main(ctx))
     annex = r5.text(render_annex(ctx))
-    # Grep every output: none should have any fixture name
-    outputs = [
-        ("inventory.json", (run_dir / "inventory.json").read_text()),
-        ("findings.json", (run_dir / "findings.json").read_text()),
-        ("main HTML", main),
-        ("annex HTML", annex),
-    ]
-    forbidden = ("Alice-iPhone", "DESKTOP-AB12CD", "TXT-MODEL-HERE", "SERVER-NAME", "00:11:22:33:44:55")
-    for name, text in outputs:
+    # Spec test 10: every file under the run folder, not a listed set (listen.json is where they may live); bytes compare
+    forbidden = tuple(s.encode() for s in ("Alice-iPhone", "DESKTOP-AB12CD", "TXT-MODEL-HERE", "SERVER-NAME",
+                                           "00:11:22:33:44:55"))
+    files = [p for p in run_dir.rglob("*") if p.is_file() and p.name != "listen.json"]
+    assert len(files) >= 2  # not vacuous: the run folder carries other files to grep
+    for path in files:
+        data = path.read_bytes()
         for bad in forbidden:
-            assert bad not in text, f"{name} contains forbidden fixture string '{bad}'"
+            assert bad not in data, f"{path.relative_to(run_dir)} contains forbidden fixture string {bad!r}"
+    for name, text in (("main HTML", main), ("annex HTML", annex)):
+        for bad in forbidden:
+            assert bad not in text.encode(), f"{name} contains forbidden fixture string {bad!r}"
 
 
 def _listen_reads(source):
@@ -251,13 +252,15 @@ def test_seen_only_excludes_discovered_and_mdns_only(tmp_path):
     mdns_only = _row("192.0.2.20", sources=[])  # no arp in sources
     mdns_only["sources"] = ["mdns"]  # mDNS only, not ARP
     arp_heard = _row("192.0.2.30")  # ARP sender
+    discovered_heard = _row(discovered_ip)  # MINOR-2: the discovered device is in listen.json too, as an ARP sender
     # Plant a run with a discovered device
     run_dir = rc.plant(tmp_path, listen=LISTEN_ON)
     # Add the discovered device to inventory.json
     inventory = json.loads((run_dir / "inventory.json").read_text())
     inventory.append({"id": discovered_ip, "ips": [discovered_ip], "role": "printer", "ports": []})
     (run_dir / "inventory.json").write_text(json.dumps(inventory), encoding="utf-8")
-    (run_dir / "listen.json").write_text(json.dumps(_listen([mdns_only, arp_heard])), encoding="utf-8")
+    (run_dir / "listen.json").write_text(json.dumps(_listen([mdns_only, arp_heard, discovered_heard])),
+                                         encoding="utf-8")
     ctx = build_context(run_dir, site, rc.NOW)
     # Only the ARP-heard row should be seen-only
     assert ctx["seen_only"] is not None
@@ -265,13 +268,16 @@ def test_seen_only_excludes_discovered_and_mdns_only(tmp_path):
     assert ctx["seen_only"]["rows"][0]["ip"] == "192.0.2.30"
     # The mDNS-only row is NOT in seen-only
     assert "192.0.2.20" not in str(ctx["seen_only"])
-    # Discovered device is NOT in seen-only
+    # The discovered device is NOT in seen-only (removing `row["ip"] not in found` fails on these rows/sentence). Its own
+    # address still appears in the inventory pages, as before; only the seen-only line must never count it.
     assert discovered_ip not in str(ctx["seen_only"])
+    assert discovered_ip not in ctx["seen_only"]["sentence"]
 
 
 def test_the_client_line_is_the_specified_sentence(tmp_path):
     site = _site(tmp_path)
-    rows = [_row("203.0.113.21", "phone"), _row("203.0.113.22", "phone"), _row("203.0.113.23", "printer")]
+    rows = [_row("203.0.113.21", "phone"), _row("203.0.113.22", "phone"), _row("203.0.113.23", "printer"),
+            _row("203.0.113.24", "tablet")]      # NIT-2: a tablet counts with the phones ("3 phones or tablets")
     ctx = build_context(rc.plant(tmp_path, artefacts=rc.run_files({"listen.json": _listen(rows)}),
                                  listen=LISTEN_ON), site, rc.NOW)
     main = r5.text(render_main(ctx))
@@ -324,7 +330,8 @@ def test_a_used_listener_says_so_without_defining_seen(tmp_path):
     ("done", None, False, None),                       # a missing/corrupt listen.json: no listener sentence
     ("listening", None, False, None),
     ("skipped", "no-link", True, NO_LINK),             # §9.5's own sentence
-    ("skipped", "no-link", False, NO_LINK),            # no capture file was ever made, and the sentence stays true
+    ("skipped", "no-link", False, None),               # _skip does write listen.json; missing/unreadable -> fail closed
+    ("LISTENING", "no-link", True, None),              # NIT-3: an unknown state prints nothing even for the one known id
     ("skipped", "no-rights", True, None),              # MINOR-1: the other skip phrases are builder words -> none
     ("skipped", "tools", True, None),
     ("paused", "paused", True, None),                  # MUST-FIX-2(a): "paused" is not printed
@@ -437,6 +444,15 @@ def test_a_symlinked_listen_json_is_refused(tmp_path):
     target.write_text(json.dumps(_listen([_row("192.0.2.80")])), encoding="utf-8")
     (run_dir / "listen.json").symlink_to(target)
     assert seenview.load(run_dir) == [] and seenview.present(run_dir) is False
+
+
+def test_an_oversized_listen_json_is_refused(tmp_path, monkeypatch):
+    """NIT-4: the size cap fails closed. The cap is monkeypatched small, so no 64 MiB file is ever written."""
+    doc = json.dumps(_listen([_row("192.0.2.81")]))       # valid JSON, larger than the patched cap
+    monkeypatch.setattr(seenview, "_SIZE_CAP", 64)
+    assert len(doc.encode()) > 64
+    (tmp_path / "listen.json").write_text(doc, encoding="utf-8")
+    assert seenview.load(tmp_path) == [] and seenview.present(tmp_path) is False
 
 
 # --- console: the piece through the LAN allow-list and both cells -------------------------------------------------------

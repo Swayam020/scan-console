@@ -382,15 +382,16 @@ def seen_words(cls) -> str:
 
 
 def seen_class_word(cls) -> str:
-    """One hint's class as the annex's class column says it: a singular class word. A hint with no class (or an
-    unknown one) reads "device", the same word the client line counts it as (review NIT-6)."""
+    """One hint's class as the annex's class column says it: a singular class word, "device" when the row has no class
+    or an unknown one. (The client line's parenthesis is a different place: it omits classless rows, review NIT-1.)"""
     return SEEN_CLASS_WORDS[cls][0] if cls in SEEN_CLASS_WORDS else SEEN_CLASS_WORDS["other"][0]
 
 
 def seen_class_list(classes) -> str:
     """§9.3: the client line's classes, e.g. "2 phones or tablets, 1 printer": one count per class word (phone and tablet
-    together), in a fixed order, a classless hint counted as "device". Empty when no row has a class, so an all-classless
-    line carries no redundant "(2 devices)" (review NIT-6)."""
+    together), in a fixed order. Classless rows are not counted here: the lead already counts every row as a device, so a
+    mixed line's parenthesis covers its classed rows only (review NIT-1). Empty when no row has a class, so an all-classless
+    line carries no redundant "(2 devices)"."""
     known = [cls for cls in classes if cls in SEEN_CLASS_WORDS]
     if not known:
         return ""
@@ -443,7 +444,7 @@ def listener_note(summary, data_ok: bool = False) -> str | None:
         return LISTEN_USED if data_ok else None     # no data file: no listener sentence
     rid = summary.get("reason")
     why = _LISTEN_SKIP.get(rid) if state == "skipped" and isinstance(rid, str) else None
-    return f"Listening for devices was not used this time: {why}." if why else None
+    return f"Listening for devices was not used this time: {why}." if why and data_ok else None
 
 
 GUESS_LABEL_MAX = 120     # r2c (review e173e520 MINOR-1): a label is cut before any pattern reads it, so its cost stays linear
