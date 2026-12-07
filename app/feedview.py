@@ -1229,7 +1229,23 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             # record of that stop in its manager (memory only), so its pages hold that run by this flag as LAN's do
             "stop_unconfirmed": stop_unconfirmed(run_dir),
             # NEXT 278 (pen ruling (a)): both views' one source for the version-not-exact note (model.portVersionNote)
-            "not_exact_recorded": reads and not_exact_recorded(raw_stages)}
+            "not_exact_recorded": reads and not_exact_recorded(raw_stages),
+            # NEXT 624c2 (spec §8): the run page's operator list of what the self-fix classifier saw and
+            # did. Loopback only: not in LAN_TOP and never built for the LAN (record-mode rows are not
+            # client report material).
+            "self_fix": None if lan else _self_fix_rows(status)}
+
+
+def _self_fix_rows(status):
+    """NEXT 624c2 (§8): run.json's `self_fix` as the console's operator list: mode and the three row
+    lists, each row kept only as a dict. Junk reads as None, as every run-file record does here."""
+    got = (status or {}).get("self_fix")
+    if not isinstance(got, dict):
+        return None
+    return {"mode": got.get("mode"),
+            "actions": [r for r in got.get("actions") or [] if isinstance(r, dict)],
+            "not_checked": [r for r in got.get("not_checked") or [] if isinstance(r, dict)],
+            "observed": [r for r in got.get("observed") or [] if isinstance(r, dict)]}
 
 
 def not_exact_recorded(raw_stages) -> bool:
