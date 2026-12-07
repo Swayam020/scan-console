@@ -202,11 +202,33 @@ def test_ssh_runs_after_tls_and_needs_ports():
     assert DEPENDS["ssh"] == "ports" and "ssh" in default_registry()
 
 
+def test_winreg_runs_after_smb_and_needs_it():
+    from scanengine.pipeline import DEPENDS, STAGE_ORDER, default_registry
+    assert STAGE_ORDER.index("winreg") == STAGE_ORDER.index("smb") + 1
+    assert DEPENDS["winreg"] == "smb" and "winreg" in default_registry()
+
+
+def test_winreg_skips_itself_when_the_site_has_no_cred_block(tmp_path):
+    """M6b-win Task 8: a standard run on a site that never asked for this has the stage skipped
+    with the site's reason, and every stage before it unchanged."""
+    from scanengine.stages import winreg
+    run = setup(tmp_path)
+    state = run_pipeline(new_state(["discover", "ports", "smb", "winreg"]), make_ctx(run), {},
+                         {"discover": ok(), "ports": ok(), "smb": ok(), "winreg": winreg.run})
+    assert state.stages["smb"].state == "done"
+    assert state.stages["winreg"].state == "skipped"
+    assert state.stages["winreg"].reason == "site has no cred: block"
+    assert state.state == "done"
+    saved = json.loads((run / "run.json").read_text())
+    assert saved["stages"]["winreg"]["state"] == "skipped"
+
+
 # --- M5 Task 8: the eight stages in the profiles ----------------------------------------------
 def test_profiles_select_the_m5_stages():
     import yaml
     from scanengine.pipeline import STAGE_ORDER
-    assert STAGE_ORDER == ("discover", "ports", "versions", "smb", "web", "login", "tls", "ssh", "fragile", "wazuh")
+    assert STAGE_ORDER == ("discover", "ports", "versions", "smb", "winreg", "web", "login",
+                           "tls", "ssh", "fragile", "wazuh")
     profiles = yaml.safe_load((CONFIG / "profiles.yml").read_text())
     assert profiles["quick"] == {"stages": ["discover", "ports", "web", "wazuh"],
                                  "top_ports": 100, "nuclei": False}      # web = httpx only

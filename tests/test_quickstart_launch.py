@@ -20,7 +20,12 @@ import pytest
 from app.manager import REPO_ROOT
 from app.quickstart_launch import (QUICKSTART_DIR, CallPaths, build_argv, call_paths, is_engine_argv,
                                    is_test_fake_argv, launch)
+from scanengine import pipeline
 from scanengine.site import load_site
+
+# the stages a real run plans, in the engine's order (test_manager_quickstart derives its pins the
+# same way): the fake's plan is held to this, never to a hand-written count
+REAL_STAGES = (*pipeline.STAGE_ORDER, "vulns", "analyse", *pipeline.POST_STAGES)
 
 FAKE = "tests/fake_quickstart.py"
 RUN_ID = "20261125_150000"
@@ -496,7 +501,8 @@ def test_fake_quickstart_honours_the_contract(fake):
     assert ran["run_id"] == run_d and ran["run_dir"] == str(fake.runs / site / run_d)
     assert ran["acknowledged"] is not None
     state = json.loads((fake.runs / site / run_d / "run.json").read_text())
-    assert state["state"] == "done" and state["site"] == site and len(state["stages"]) == 13
+    assert (state["state"] == "done" and state["site"] == site
+            and len(state["stages"]) == len(REAL_STAGES))
     assert int((fake.runs / site / run_d / "engine.pid").read_text()) == fake.procs[-1].pid
 
     repeat, run_e = fake.call()                                              # a second ask, unchanged

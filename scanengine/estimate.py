@@ -339,8 +339,22 @@ def _vulns(c: dict, i: Intensity) -> int | None:
     return max(1, math.ceil(hosts * VULNS_S_PER_OPEN_HOST))
 
 
+# winreg (minor 5): one host may hold the reader for its clause timeout, and a cut or a failed
+# restore adds the guard's 15 s SIGTERM grace and the reader's 5 s restore grace before the process
+# is gone. The host count is already capped at the clause's max_hosts.
+WINREG_GUARD_GRACE_S = 20
+
+
+def _winreg(c: dict, i: Intensity) -> int | None:
+    hosts = _int(c, "hosts")
+    timeout = _int(c, "timeout_s")
+    if hosts is None or timeout is None:
+        return None
+    return hosts * (timeout + WINREG_GUARD_GRACE_S)
+
+
 _MODELS = {"discover": _discover, "ports": _ports, "versions": _versions, "web": _web, "tls": _tls, "fragile": _fragile,
-           "report": _report, "vulns": _vulns}
+           "report": _report, "vulns": _vulns, "winreg": _winreg}
 
 
 def estimate(stage: str, counts_in: dict, i: Intensity) -> int | None:

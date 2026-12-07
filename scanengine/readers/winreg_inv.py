@@ -98,7 +98,10 @@ def _clear_abort() -> bool:
 
 
 def _raise_if_aborted() -> None:
-    if _ABORTED["set"]:
+    """A sticky abort is raised again — except while `read_host` is putting the service back: then
+    every step must still be sent, each has its own try, and the mark is cleared before each one, so
+    the step's own reply is what says whether the restore worked (r3 nit 1)."""
+    if _ABORTED["set"] and not _RESTORING["set"]:
         raise Abort("timeout")
 
 
@@ -275,8 +278,11 @@ def _restore(remote: Remote, was_type: str | None, start_tried: bool, started: b
     A call that fails is one honest `restored: false`
     and no exception: the read worked, and the service can be fixed by hand. It runs with the
     abort acknowledged, so the restore itself is not refused by the sticky signal flag."""
-    was_aborted = _clear_abort()
-    if was_aborted and hasattr(remote, "tighten_timeout"):
+    _clear_abort()
+    if hasattr(remote, "tighten_timeout"):
+        # ALWAYS, not only after an abort (r3 minor 1): a read that finished normally is followed by
+        # a restore whose every RPC would otherwise wait the full socket timeout N, and under the
+        # guard's SIGKILL at N+15 s that costs the out file. The speed-up itself is best-effort.
         remote.tighten_timeout()             # the guard kills at N+15 s: restore must fit inside it
     done = True
     stop = started
@@ -436,8 +442,9 @@ class ImpacketRemote(Remote):
         return self._dces[pipe]
 
     def tighten_timeout(self) -> None:
-        """After an abort, shorten the SMB socket's own timeout so the restore and the out-file
-        write fit inside the guard's N+15 s instead of each RPC waiting the full N."""
+        """Shorten the SMB socket's own timeout before every restore — after an abort and after a
+        read that finished normally alike — so the restore and the out-file write fit inside the
+        guard's N+15 s instead of each RPC waiting the full N. Best-effort: see `_restore`."""
         if self._smb is None:
             return
         try:

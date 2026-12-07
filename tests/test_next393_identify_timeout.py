@@ -276,8 +276,9 @@ def test_an_unexpected_identity_answer_fails_closed_as_wrong(found_all, monkeypa
     string (even the enum's own value "confirmed"), True: refused with the wrong-binary words."""
     monkeypatch.setattr(tools, "identity_check", lambda name, path, **kw: odd)
     infos = tools.inventory(probe=True, run=answer_by_argv())
+    # the binary rows; a script tool with no interpreter found is not probed at all (Task 6)
     assert all(i.rejected == f"not {n}: identity check failed" and not i.timed_out
-               for n, i in infos.items())
+               for n, i in infos.items() if n in tools.BINARIES)
     assert tools.paths(infos) == {}
 
 
@@ -296,8 +297,10 @@ def test_parallel_gives_the_same_answers_as_serial(found_all, monkeypatch):
     monkeypatch.setattr(tools, "PROBE_WORKERS", 1)
     serial = tools.inventory(probe=True, run=run)
     assert parallel == serial
-    assert list(parallel) == list(tools.BINARIES)                # the order a reader sees is kept
-    assert {n: (i.rejected, i.timed_out, i.version) for n, i in parallel.items()} == {
+    # the order a reader sees is kept: the binaries, then the script tools (Task 6)
+    assert list(parallel) == [*tools.BINARIES, *tools.SCRIPT_TOOLS]
+    assert {n: (i.rejected, i.timed_out, i.version)
+            for n, i in parallel.items() if n in tools.BINARIES} == {
         n: (BUSY_NXC, True, None) if n == "nxc"
         else ("not httpx: identity check failed", False, None) if n == "httpx"
         else (None, False, tools.version(n, f"/opt/{tools.BINARIES[n][0]}", run=run))
@@ -352,7 +355,7 @@ def test_the_pool_is_bounded(found_all, monkeypatch, workers):
         return base(argv, **kwargs)
     tools.inventory(probe=True, run=run)
     assert 2 <= peak[0] <= tools.PROBE_WORKERS
-    assert 2 <= tools.PROBE_WORKERS <= len(tools.BINARIES)
+    assert 2 <= tools.PROBE_WORKERS <= len(tools.BINARIES) + len(tools.SCRIPT_TOOLS)
 
 
 def test_an_error_in_one_probe_still_stops_the_inventory(found_all):

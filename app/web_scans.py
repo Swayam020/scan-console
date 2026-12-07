@@ -44,7 +44,8 @@ router = APIRouter()
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROFILES_FILE = REPO_ROOT / "config" / "profiles.yml"
 # The same tuple scanengine/pipeline.py defines; see the docstring for why it is copied here.
-STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "login", "tls", "ssh", "fragile", "wazuh")
+STAGE_ORDER = ("discover", "ports", "versions", "smb", "winreg", "web", "login", "tls", "ssh",
+               "fragile", "wazuh")
 PREVIEW_LIST_LIMIT = 1024          # a wider range than this is counted, not listed host by host
 LOG = logging.getLogger("scan-console.scans")
 # a refusal with no run to link (pen xhigh R3, MINOR-2): a SlotBusy, or another console's marker
@@ -84,6 +85,19 @@ def _profile_stages(profile: str) -> list[str]:
     entry = _profiles().get(profile)
     stages = entry.get("stages", []) if isinstance(entry, dict) else []
     return [s for s in stages if s in _shown_stages()]
+
+
+def _default_stages(profile: str, cred_methods: tuple[str, ...] = ()) -> list[str]:
+    """What the form ticks when it opens for this profile.
+
+    `winreg` is left out unless the chosen engagement's `credentialed:` clause carries the method
+    it logs in with (`scanengine.cli.CRED_METHOD`): the console always hands the ticked stages to
+    the engine as `--stages` (app/manager.py), and the engine reads a winreg there as an ask, so a
+    default that ticked it would refuse every standard run on an engagement written before the
+    clause existed (must-fix 1). The box stays offered (`_profile_stages`), just not ticked."""
+    from scanengine.cli import CREDENTIALED_STAGE, CRED_METHOD   # the engine's own names, once
+    return [s for s in _profile_stages(profile)
+            if s != CREDENTIALED_STAGE or CRED_METHOD in cred_methods]
 
 
 def _stage_options(profile: str, checked: list[str]) -> list[dict]:
@@ -192,23 +206,32 @@ def _engagements(site: Site, now: datetime) -> list[dict]:
             out.append({"id": f.stem, "selectable": False, "profiles": [], "ranges": [],
                         "hosts": [], "problems": [_engagement_reason(f.stem, exc)]})
             continue
-        # no needs_credentialed: a profile never names `winreg` explicitly, the stage skips itself
+        # no needs_credentialed: this judges the approval itself, not a stage somebody named
         problems = engagement_check(eng, site, None, eng.profiles[0], now=now)
         out.append({"id": eng.id, "selectable": not problems, "profiles": list(eng.profiles),
-                    "ranges": list(eng.ranges), "hosts": list(eng.hosts), "problems": problems})
+                    "ranges": list(eng.ranges), "hosts": list(eng.hosts), "problems": problems,
+                    # what the form's stage defaults may include (must-fix 1): winreg only when
+                    # the clause carries the method it needs
+                    "cred_methods": (tuple(eng.credentialed.methods)
+                                     if eng.credentialed is not None else ())})
     return out
 
 
 def _target_problems(eng: Engagement, site: Site, range_text: str, profile: str,
-                     now: datetime, names: list[str]) -> list[str]:
+                     now: datetime, names: list[str],
+                     needs_credentialed: str | None = None) -> list[str]:
     """Every reason this approval does not cover what the form posted to scan: the range once,
     then one host check per hostname — the same checks `scan run` runs, and it says a line the
     first time only, so a refusal here reads like the CLI's own. An empty range is no range to
-    check: an approval of names alone carries none, and a names-only run has no addresses."""
+    check: an approval of names alone carries none, and a names-only run has no addresses.
+    `needs_credentialed` is the method a stage the form ticked logs in with, judged exactly as
+    `scan run` judges a typed one (must-fix 1)."""
     target = range_text or None
-    problems = engagement_check(eng, site, target, profile, now=now)
+    problems = engagement_check(eng, site, target, profile, now=now,
+                                needs_credentialed=needs_credentialed)
     for name in names:
-        problems += [p for p in engagement_check(eng, site, target, profile, now=now, host=name)
+        problems += [p for p in engagement_check(eng, site, target, profile, now=now, host=name,
+                                                 needs_credentialed=needs_credentialed)
                      if p not in problems]                    # the shared lines are said once
     return problems
 
@@ -385,7 +408,7 @@ def new_scan(request: Request, site: str = "", profile: str = ""):
     ready = next((e for e in engagements if e["selectable"]), None)
     approved = ready["profiles"] if ready is not None else []
     profile = profile if profile in approved else (approved[0] if approved else "")
-    stages = _profile_stages(profile)
+    stages = _default_stages(profile, ready["cred_methods"] if ready is not None else ())
     # what a run of the form as it opens would be refused for, said on the page that would start it —
     # as what to fix (`gaps`, under its own heading), not as a refusal: nothing has been refused yet
     gaps = (_gate_lines(chosen, now, stages,
@@ -446,8 +469,11 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
     if not range and not names:                             # a run has to have a target
         errors.append("give a range or at least one hostname")
     if eng is not None:
-        # no needs_credentialed: a profile never names `winreg` explicitly, the stage skips itself
-        errors.extend(_target_problems(eng, chosen, range, profile, now, names))
+        # the form's checked stages reach the engine as `--stages`, so a ticked winreg IS an ask
+        # and the engine's own sentence refuses it here, before a run folder exists (must-fix 1)
+        from scanengine.cli import _needs_credentialed        # the one rule, not a second copy
+        errors.extend(_target_problems(eng, chosen, range, profile, now, names,
+                                       needs_credentialed=_needs_credentialed(",".join(stages))))
         profiles = list(eng.profiles)
     else:
         profiles = []

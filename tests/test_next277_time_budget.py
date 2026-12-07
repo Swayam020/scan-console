@@ -4,8 +4,8 @@ scan time budget. Plan: /data/agentic/briefs/next277/PLAN.md (pen rulings §8-§
 The API these tests expect from the build:
 - site.yml `time_budget_minutes: <int literal>` (15..1440), strict like hypervisor_read; `Site.time_budget_s` (None = no budget).
 - `prestart.budget_words(bound, discover_s, budget_s) -> dict`: {} with no budget, else `time_budget_s` and `time_budget_words`.
-- `StageContext.time_budget_s` (default None). The pipeline skips a stage in `pipeline.BUDGET_STAGES` (versions, smb, web, tls,
-  ssh) at its boundary when `used + estimate > min(budget, window left)`. `used` is the sum of the counted stages' own durations
+- `StageContext.time_budget_s` (default None). The pipeline skips a stage in `pipeline.BUDGET_STAGES` (versions, smb, winreg,
+  web, login, tls, ssh) at its boundary when `used + estimate > min(budget, window left)`. `used` is the sum of the counted stages' own durations
   (`pipeline.BUDGET_COUNTED`: discover, ports and the skippable ones) on `pipeline._monotonic`. The skip is state "skipped" with a
   reason starting "time budget:". An unknown estimate runs, with counts["time_budget"] == "not judged".
 - A budget skip makes the run partial (`pipeline.budget_skipped(state)`), it is listed by the report's failed_scan_stages, and a run
@@ -140,7 +140,65 @@ def test_6b_discover_ports_wazuh_and_analyse_are_never_budget_skipped(tmp_path, 
     assert {"discover", "ports", "wazuh"} <= set(ran)
     assert state.stages["analyse"].state == "done"
     assert set(pipeline.budget_skipped(state)) == {"versions", "smb", "web", "tls", "ssh"}
-    assert set(pipeline.BUDGET_STAGES) == {"versions", "smb", "web", "login", "tls", "ssh", "fragile"}
+    assert set(pipeline.BUDGET_STAGES) == {"versions", "smb", "winreg", "web", "login", "tls", "ssh", "fragile"}
+
+
+# -- minor 5: winreg spends the clause's timeout on every host; judge it and count its minutes ---------------------------
+def test_5_winreg_is_judged_by_the_budget_and_can_be_left_out(tmp_path, monkeypatch):
+    est = {"discover": 10, "ports": 10, "smb": 10, "winreg": 5000, "web": 10}
+    state, ran, _ = _budget_run(tmp_path, monkeypatch, 600, est,
+                                {"discover": 10, "ports": 10},
+                                stages=["discover", "ports", "smb", "winreg", "web"])
+    assert state.stages["winreg"].state == "skipped"
+    assert state.stages["winreg"].reason.startswith("time budget:")
+    assert "winreg" not in ran and "web" in ran
+
+
+def test_5b_the_time_a_winreg_run_took_counts_against_later_stages(tmp_path, monkeypatch):
+    est = {"discover": 0, "ports": 0, "smb": 0, "winreg": 100, "web": 10}
+    state, ran, _ = _budget_run(tmp_path, monkeypatch, 300, est, {"winreg": 400},
+                                stages=["discover", "ports", "smb", "winreg", "web"])
+    assert "winreg" in ran and state.stages["winreg"].state == "done"
+    assert state.stages["web"].state == "skipped"
+    assert state.stages["web"].reason.startswith("time budget:")
+
+
+def test_5c_the_winreg_estimate_counts_only_the_clauses_hosts_with_445(tmp_path):
+    """The counts_in winreg reads: the clause's approved hosts that have a confirmed 445/tcp (not
+    one without 445, not udp, not a host the scope now marks fragile), capped at max_hosts, and the
+    clause's own timeout."""
+    from datetime import date, datetime, timezone
+
+    from helpers import make_scope
+    from scanengine.engagement import Credentialed, Engagement
+    run = tmp_path / "run"
+    run.mkdir()
+    hosts = ["192.0.2.20", "192.0.2.21", "192.0.2.22", "192.0.2.23", "192.0.2.24"]
+    (run / "ports.json").write_text(json.dumps({
+        hosts[0]: [{"port": 445, "proto": "tcp"}],
+        hosts[1]: [{"port": 80, "proto": "tcp"}],
+        hosts[2]: [{"port": 445, "proto": "udp"}],
+        hosts[3]: [{"port": 445, "proto": "tcp"}],        # fragile below: never logged into
+        hosts[4]: [{"port": 445, "proto": "tcp"}],        # over max_hosts
+    }), encoding="utf-8")
+    eng = Engagement(id="2026-11-wr", site="test", approver_name="A", approver_role="Owner",
+                     approver_email="owner@example.com", approved_on=date(2026, 11, 16),
+                     start=datetime(2026, 11, 16, tzinfo=timezone.utc),
+                     end=datetime(2026, 11, 17, tzinfo=timezone.utc),
+                     ranges=("192.0.2.0/24",), profiles=("standard",), scope_sha256="0" * 64,
+                     credentialed=Credentialed(hosts=tuple(f"{ip}/32" for ip in hosts),
+                                               methods=("smb-registry",), timeout_s=90,
+                                               max_hosts=1))
+    scope = make_scope(["192.0.2.0/24"], fragile=["192.0.2.23/32"])
+    from scanengine.creds import SiteCreds
+    secret = tmp_path / "cred-secret"
+    secret.write_text("S3cret-planted-pw\n", encoding="utf-8")     # pragma: allowlist secret
+    secret.chmod(0o600)
+    ctx = make_ctx(run, engagement=eng, scope=scope,
+                   creds=SiteCreds(user="scan-svc", domain=None, secret_file=secret))
+    counts = pipeline._counts_in("winreg", new_state(["discover", "ports", "smb", "winreg"]), ctx)
+    assert counts["hosts"] == 1 and counts["timeout_s"] == 90
+    assert pipeline.estimate("winreg", counts, ctx.intensity) == 1 * (90 + 20)
 
 
 def test_7_a_running_stage_is_never_killed_and_the_next_is_judged_by_what_is_left(tmp_path, monkeypatch):

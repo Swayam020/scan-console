@@ -180,7 +180,8 @@ GAP_HEAD = "previous run not comparable: "
 GAP_RUN_WORDS = {"stopped": "the run stopped", "interrupted": "the run was interrupted",
                  "running": "the run is still running", "queued": "the run was queued"}
 # the engine's stage names (pipeline.STAGE_ORDER + "vulns", "analyse", POST_STAGES; a test keeps this in step: pipeline imports this module)
-GAP_STAGES = ("discover", "ports", "versions", "smb", "web", "login", "tls", "ssh", "fragile", "wazuh", "vulns", "analyse", "analyst", "report")
+GAP_STAGES = ("discover", "ports", "versions", "smb", "winreg", "web", "login", "tls", "ssh", "fragile", "wazuh", "vulns",
+              "analyse", "analyst", "report")
 GAP_FIXED = ("it covered another range", "it used another profile", "its run.json is unreadable",
              "the run ended partial", "the run did not finish")
 GAP_STAGE_RE = re.compile("its (?:" + "|".join(GAP_STAGES) + ") stage (?:failed|was partial)")

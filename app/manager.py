@@ -214,7 +214,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]        # the engine is launched 
 # tool per target, is tailed at whichever of its logs was written last
 STAGE_LOGS = {"discover": ("discover.log", "arp.txt"), "ports": ("naabu.log", "ports.log"),
               "versions": ("versions.log", "versions/*.log"), "smb": ("smb.log",),
-              "web": ("httpx.log", "web-pass-a.log", "web-pass-b.log"), "tls": ("tls/*.log",), "ssh": ("ssh/*.log",)}
+              "web": ("httpx.log", "web-pass-a.log", "web-pass-b.log"), "tls": ("tls/*.log",),
+              "ssh": ("ssh/*.log",), "winreg": ("winreg/*.log",)}
 TOOL_KILL_PASSES = 5        # re-reads of tool-pgids in a forced kill: a tool may still be starting
 LISTENER_TOOLS = frozenset({"tcpdump-listen", "tcpdump-listen-timer"})   # NEXT 495 §6.6: timeout leads the group; the
 #                             capture binary is its member. Kept here by name (the guard's LISTEN_TOOL/LISTEN_TIMER_TOOL);

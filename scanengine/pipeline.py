@@ -51,22 +51,25 @@ from scanengine.sitelock import LockHeld, acquire_print
 from scanengine.stages import (StageContext, confirmed_only, note_not_checked, quiet_snapshot,
                                usable)
 
-STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "login", "tls", "ssh", "fragile", "wazuh")
+STAGE_ORDER = ("discover", "ports", "versions", "smb", "winreg", "web", "login", "tls", "ssh",
+               "fragile", "wazuh")
 # web needs ports only: it takes candidates from versions.json when that stage ran, else from
 # ports.json, so the quick profile (no versions) still runs httpx. login follows web: its targets
-# are the web answers httpx already recorded (NEXT 409, CAM-DEFLOGIN-1N).
-DEPENDS = {"ports": "discover", "versions": "ports", "smb": "ports", "web": "ports",
-           "login": "web", "tls": "ports", "ssh": "ports", "fragile": "ports"}
+# are the web answers httpx already recorded (NEXT 409, CAM-DEFLOGIN-1N). winreg follows smb: it
+# reuses smb's per-host OS hint to skip hosts SMB named as not Windows (M6b-win).
+DEPENDS = {"ports": "discover", "versions": "ports", "smb": "ports", "winreg": "smb",
+           "web": "ports", "login": "web", "tls": "ports", "ssh": "ports", "fragile": "ports"}
 # NEXT 343 T8: `fragile` (the guard's tier doors on the devices it judged fragile) after ssh, so every other probe stage has
 # ended before a fragile device's first light read; it is after `ports`, so the auto-fragile block skips it (_blocks).
 
 
 def default_registry() -> dict:
     """The stage name to run-function map the pipeline uses when no registry is given."""
-    from scanengine.stages import discover, fragile, login, ports, smb, ssh, tls, versions, web, wazuh
+    from scanengine.stages import (discover, fragile, login, ports, smb, ssh, tls, versions, wazuh,
+                                   web, winreg)
     return {"discover": discover.run, "ports": ports.run, "versions": versions.run,
-            "smb": smb.run, "web": web.run, "login": login.run, "tls": tls.run, "ssh": ssh.run,
-            "fragile": fragile.run, "wazuh": wazuh.run}
+            "smb": smb.run, "winreg": winreg.run, "web": web.run, "login": login.run,
+            "tls": tls.run, "ssh": ssh.run, "fragile": fragile.run, "wazuh": wazuh.run}
 
 
 POST_STAGES = ("analyst", "report")     # after analyse, in this order; both need analyse done
@@ -93,7 +96,7 @@ HV_GRACE_S = 15.0                       # then each started read gets this long 
 # neither left out nor counted. The budget never sets guard.stopped, never kills a stage and changes no rate or timeout.
 # NEXT 343 T8 (v6 §5.3 R3-MF-2): `fragile` is judged by its phase bound (fragile_budget_minutes*60 + the guard's derived
 # 115.5 s overhead), not an estimate, and only while tiers are on (_fragile_gate).
-BUDGET_STAGES = ("versions", "smb", "web", "login", "tls", "ssh", "fragile")
+BUDGET_STAGES = ("versions", "smb", "winreg", "web", "login", "tls", "ssh", "fragile")
 BUDGET_COUNTED = ("discover", "ports") + BUDGET_STAGES
 _monotonic = time.monotonic                 # the budget's clock: a wall-clock jump never skips or admits a stage
 POLL_S = 0.2                            # how often a post stage looks at Stop while it waits
@@ -191,6 +194,26 @@ def _counts_in(name: str, state: RunState, ctx: StageContext) -> dict:
                 and isinstance(fragile, int) and not isinstance(fragile, bool)):
             with_open = max(0, with_open - fragile)
         return {"with_open": with_open, "basis": "share"}
+    if name == "winreg":
+        # minor 5: the stage logs into the clause's approved hosts that have a confirmed 445/tcp,
+        # at most max_hosts of them, and each may hold the reader for its timeout plus the guard's
+        # grace: the count the estimate bills. No cred block or no clause means the stage skips
+        # itself, so it is billed no time; a count that cannot be read is no estimate.
+        from scanengine.engagement import cred_hosts as _cred_hosts
+        from scanengine.stages import winreg as _winreg
+        if ctx.creds is None or ctx.engagement is None:
+            return {"hosts": 0, "timeout_s": 0, "basis": "exact"}
+        approved = _cred_hosts(ctx.engagement, ctx.scope, _winreg.METHOD)
+        if approved is None or ctx.engagement.credentialed is None:
+            return {"hosts": 0, "timeout_s": 0, "basis": "exact"}
+        try:
+            with_445 = _winreg._with_445(ctx)
+        except (OSError, ValueError, TypeError, AttributeError):
+            return {}
+        clause = ctx.engagement.credentialed
+        hosts = sum(1 for ip in approved if ip in with_445)
+        return {"hosts": min(hosts, clause.max_hosts), "timeout_s": clause.timeout_s,
+                "basis": "exact"}
     if with_open is not None and state.stages["ports"].state == "partial":
         # R29: a failed confirmation group's hosts get no deep probe, so the share counts only the
         # hosts with a confirmed port (ports' own with_open counts them all)

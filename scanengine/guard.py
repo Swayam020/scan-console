@@ -314,7 +314,7 @@ CUT_FAMILIES = ("web", "port")
 FAMILY_KEYS = {"web": ("web_rps", "web_device_rps"), "port": ("port_rate", "port_device_rate")}
 SELF_FIX_ACTIONS = ("slowed", "host_slowed", "quiet", "cleaned", "chunked", "re_called", "serialised",
                     "retried", "not_retried", "tool_fault")
-SELF_FIX_STAGES = ("discover", "ports", "versions", "smb", "web", "login", "tls", "ssh", "wazuh", "hv")
+SELF_FIX_STAGES = ("discover", "ports", "versions", "smb", "winreg", "web", "login", "tls", "ssh", "wazuh", "hv")
 SELF_FIX_WHY = ("quiet", "quiet_refused", "no_time")
 SELF_FIX_SIGNALS = NETWORK_SIGNALS + ("quiet_refused", "input_refused", "refused", "exit", "unknown")
 SELF_FIX_CHANGE_KEYS = frozenset((*KEYS, "targets", "lines", "cuts"))
