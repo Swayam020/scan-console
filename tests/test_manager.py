@@ -18,12 +18,13 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from app import manager as manager_module
 from app.manager import KILLED_BY_CONSOLE, RunInProgress, ScanManager, ScanRequest
-from helpers import carries_env
+from helpers import carries_env, env_carriers
 from scanengine.run import RunState, StageState
 
 FAKE_ENGINE = Path(__file__).resolve().parent / "fake_engine.py"
@@ -121,6 +122,7 @@ def tool_recorded(run_dir: Path) -> bool:
 ENGINE_TIMEOUT = 120.0                  # s: a python fake engine's hang guard, never a speed bound (NEXT 560)
 MARKER_WAIT = 30.0                      # s: how long a run's env marker may take to go (NEXT 610 nit 4)
 MARKER_POLL = 0.5                       # s: one env scan reads every /proc/<pid>/environ, so poll slowly
+KILL_GRACE = 10.0                       # s: SIGINT to an engine, its own stop, then SIGKILL (NEXT 631)
 
 
 def wait_for_engine(h, predicate, what: str, ceiling: float = ENGINE_TIMEOUT) -> None:
@@ -156,15 +158,6 @@ def tool_pgids(run_dir: Path) -> list[int]:
     return [int(x) for x in lines if x.isascii() and x.isdigit() and int(x) > 0]
 
 
-def env_carriers(name: str, value: str) -> list[int]:
-    """The live processes, this one aside, whose environment holds `name`=`value` (helpers.carries_env)."""
-    if not Path("/proc").is_dir():
-        return []
-    me = os.getpid()
-    return [pid for pid in (int(d.name) for d in Path("/proc").iterdir() if d.name.isdigit())
-            if pid != me and carries_env(pid, name, value)]
-
-
 def marker_carriers(pgids: list[int], name: str, value: str) -> list[int]:
     """NEXT 610 nit 5: which of `pgids` can be shown to carry `name`=`value`, read straight from
     /proc/<pid>/environ. carries_env turns an unreadable environ into "no marker" (hidepid, no
@@ -181,6 +174,26 @@ def marker_carriers(pgids: list[int], name: str, value: str) -> list[int]:
         if needle in environ.split(b"\0"):
             found.append(pid)
     return found
+
+
+def assert_marker_readable(run_dir: Path, name: str, value: str) -> None:
+    """NEXT 631 (610 nit 5, shared with test_manager_quickstart.py): before a stop, show that every
+    tool group the run recorded really carries `name`=`value`, read from /proc by marker_carriers.
+    Then the after-stop "none left" check cannot pass vacuously: an environ that cannot be read
+    fails here instead of turning every carrier into "no marker". Raises rather than passes. The
+    record is written as the tool execs and /proc lays that environment out a moment later (the
+    NEXT 324 window), so the read gets a bounded moment; an unusable environ still raises at once."""
+    recorded = tool_pgids(run_dir)
+    assert recorded, f"the run recorded no tool group: {run_dir / 'tool-pgids'}"
+
+    def proven() -> bool:
+        return set(recorded) <= set(marker_carriers(recorded, name, value))
+
+    if not wait_until(proven, 2):
+        carriers = marker_carriers(recorded, name, value)      # raises if an environ cannot be read
+        raise AssertionError(
+            f"recorded tool group(s) {sorted(set(recorded) - set(carriers))} of run {run_dir.name} "
+            f"do not carry this test's {name} marker")
 
 
 def _wait_no_carriers(name: str, value: str) -> bool:
@@ -317,6 +330,25 @@ class FakeProc:
         self.dead_groups.add(pgid)
 
 
+def _signal_own(pid: int, sig: int) -> None:
+    """Signal the pid's own group when it leads one (every engine and tool starts in a session of
+    its own, so its pid is its pgid), else the pid itself. A process that is already gone is gone."""
+    try:
+        if os.getpgid(pid) == pid:
+            os.killpg(pid, sig)
+        else:
+            os.kill(pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _marked_sigkill(pid: int, name: str, value: str) -> None:
+    """SIGKILL `pid` only while /proc shows it carrying `name`=`value`, read again right before the
+    signal (NEXT 631): a test kills only what it started, never a pid the kernel has since reused."""
+    if carries_env(pid, name, value):
+        _signal_own(pid, signal.SIGKILL)
+
+
 class Harness:
     """A ScanManager whose engine is tests/fake_engine.py, plus everything needed to take it down.
 
@@ -355,26 +387,49 @@ class Harness:
         return proc
 
     def kill_all(self) -> None:
-        """No child of this test outlives it: every tool group any run folder recorded, then every
-        engine we started (and, with it, whatever it left behind). A line that is not a pid names no
-        group to kill, and is the point of one test below, so it is walked past."""
-        for pgids in self.runs_root.rglob("tool-pgids"):
-            for line in pgids.read_text().split():
-                if not line.isdigit():
-                    continue
-                try:
-                    os.killpg(int(line), signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
+        """NEXT 631 (610 r1 minor 3): no child of this test outlives it, and nothing that is not its
+        own is ever signalled. Each live engine is SIGINTed first, as a real stop is, and given
+        KILL_GRACE (one shared deadline) to run its own stop handler (which kills the tool it
+        started); a SIGKILLed engine never gets to, and its tool lives in a session of its own, out
+        of the engine's group. Then a marker sweep SIGKILLs every process of this run still alive,
+        wherever it sits — a recorded pid need not be one of ours by now, so helpers.carries_env is
+        read again right before each signal and a stranger is left alone. Only then are engines that
+        ignored the SIGINT killed the same way. A harness that started nothing has nothing to reap
+        and does not scan /proc (nit 5)."""
+        if not self.procs:                       # nothing started: no child, no tool of ours (nit 5)
+            return
+        marker = str(self.runs_root)
+        for proc in self.procs:
+            if proc.poll() is None and carries_env(proc.pid, "FAKE_RUNS", marker):
+                _signal_own(proc.pid, signal.SIGINT)
+        deadline = time.monotonic() + KILL_GRACE
         for proc in self.procs:
             try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-            try:
-                proc.wait(timeout=30)
+                proc.wait(timeout=max(0.0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
-                proc.kill()
+                pass
+        for pid in env_carriers("FAKE_RUNS", marker):
+            _marked_sigkill(pid, "FAKE_RUNS", marker)
+        for proc in self.procs:
+            try:
+                proc.wait(timeout=KILL_GRACE)
+            except subprocess.TimeoutExpired:
+                _marked_sigkill(proc.pid, "FAKE_RUNS", marker)
+                try:
+                    proc.wait(timeout=KILL_GRACE)
+                except subprocess.TimeoutExpired:
+                    pass
+        # Every engine is reaped now, so nothing can start another tool after this scan (a tool in
+        # the NEXT 322 window was missed by the sweep above, its environ not laid out yet): sweep
+        # once more, then prove nothing of this run is left, as Run.close does (minor 2). An environ
+        # that cannot be read hides both the marker and the reason, so an own child left alive is
+        # named here: this teardown fails loudly, never returns silently (the review's probe D).
+        for pid in env_carriers("FAKE_RUNS", marker):
+            _marked_sigkill(pid, "FAKE_RUNS", marker)
+        assert wait_until(lambda: all(proc.poll() is not None for proc in self.procs), 2), \
+            f"the teardown left its own child(ren) alive: {[p.pid for p in self.procs if p.poll() is None]}"
+        assert wait_until(lambda: not env_carriers("FAKE_RUNS", marker), 5), \
+            f"a process of this run outlived its teardown: {env_carriers('FAKE_RUNS', marker)}"
 
 
 @pytest.fixture
@@ -397,8 +452,16 @@ def harness(runs_root):
         return h
 
     yield build
+    # NEXT 631 r3 nit 4: tear down every harness even if kill_all raises, then re-raise the first
+    # error (three tests build more than one harness; a loud failure must not leave later ones alive).
+    errors: list[AssertionError] = []
     for h in built:
-        h.kill_all()
+        try:
+            h.kill_all()
+        except AssertionError as e:
+            errors.append(e)
+    if errors:
+        raise errors[0]
 
 
 @pytest.fixture
@@ -441,17 +504,12 @@ def test_start_launches_the_engine_and_the_run_folder_appears(harness, runs_root
     assert status["state"] == "running"                     # the child lives, so this is the truth
     assert status["current_stage"] == "discover"            # the stage the engine put in "running"
     assert h.log_paths == [runs_root / SITE / f".{RUN_ID}.engine.log"]
-    # NEXT 610: the run is stopped before the test ends, so its tool can never outlive it. The engine
-    # starts the tool right after the first save, so wait for that record (a stalled write may lag the
-    # save), show each recorded group really carries this test's marker (so "none left" after the stop
-    # cannot pass vacuously, nit 5), then stop the run and show nothing of it is still alive.
+    # NEXT 610/631: the run is stopped before the test ends, so its tool can never outlive it. The
+    # engine starts the tool right after the first save, so wait for that record (a stalled write may
+    # lag the save), show each recorded group really carries this test's marker (so "none left" after
+    # the stop cannot pass vacuously), then stop the run and show nothing of it is still alive.
     wait_for_engine(h, lambda: tool_recorded(run_dir), "the tool record")
-    recorded = tool_pgids(run_dir)
-    assert recorded, f"the run recorded no tool group: {run_dir / 'tool-pgids'}"
-    carriers = marker_carriers(recorded, "FAKE_RUNS", str(runs_root))
-    assert set(recorded) <= set(carriers), (
-        f"recorded tool group(s) {sorted(set(recorded) - set(carriers))} of run {run_dir.name} do "
-        "not carry this test's FAKE_RUNS marker")
+    assert_marker_readable(run_dir, "FAKE_RUNS", str(runs_root))
     h.manager.stop(SITE, RUN_ID)
     assert h.manager.last_stop_failed is None, h.manager.last_stop_failed   # stop() says True whatever it found
     assert_no_tool_left(run_dir)
@@ -474,10 +532,13 @@ def test_a_stop_that_really_fails_is_named_and_never_taken_for_stopped(harness, 
 
 
 def test_the_marker_wait_is_thirty_seconds_and_polls_slowly(monkeypatch, tmp_path):
-    """NEXT 610 nit 4: one env scan reads every /proc/<pid>/environ (about 80 ms at 600 pids), so a
-    surviving carrier is looked for at MARKER_POLL (>= 0.5 s) and given up at MARKER_WAIT (30 s),
-    never at ENGINE_TIMEOUT's 120 s. The scan and the clock are injected; no process is involved."""
+    """NEXT 610 nit 4 / 631 nit 1: one env scan reads every /proc/<pid>/environ (about 80 ms at 600
+    pids), so a surviving carrier is looked for at MARKER_POLL (>= 0.5 s) and given up at MARKER_WAIT
+    (30 s), never at ENGINE_TIMEOUT's 120 s. The scan and the clock are injected, and the clock is
+    bound on this module only: a patch of the shared time module reaches every other thread in the
+    worker, where a straggling watcher's own sleep would land in `sleeps` and move the fake clock."""
     clock, sleeps = [0.0], []
+    real_sleep, real_monotonic = time.sleep, time.monotonic
     monkeypatch.setattr(sys.modules[__name__], "env_carriers", lambda name, value: [424242])
 
     def tick() -> float:
@@ -487,12 +548,15 @@ def test_the_marker_wait_is_thirty_seconds_and_polls_slowly(monkeypatch, tmp_pat
         sleeps.append(seconds)
         clock[0] += seconds
 
-    monkeypatch.setattr(time, "monotonic", tick)
-    monkeypatch.setattr(time, "sleep", sleep)
+    monkeypatch.setattr(sys.modules[__name__], "time",
+                        SimpleNamespace(monotonic=tick, sleep=sleep, time=time.time))
     with pytest.raises(AssertionError, match="outlived the stop"):
         assert_no_tool_left(tmp_path / "runs" / SITE / RUN_ID)     # no tool-pgids: only the marker wait
     assert sleeps and all(seconds >= MARKER_POLL >= 0.5 for seconds in sleeps)
     assert MARKER_WAIT == 30.0 and MARKER_WAIT <= clock[0] < MARKER_WAIT + MARKER_POLL
+    shared = sys.modules["time"]                       # what every other thread that imports time sees
+    assert shared.sleep is real_sleep and shared.monotonic is real_monotonic, \
+        "the fake clock leaked into the shared time module"
 
 
 def test_marker_carriers_reads_the_environment_and_fails_when_it_cannot():
@@ -506,6 +570,22 @@ def test_marker_carriers_reads_the_environment_and_fails_when_it_cannot():
         marker_carriers([dead_pid()], "FAKE_RUNS", "/a-run-root-that-is-not-here")
 
 
+def test_assert_marker_readable_proves_the_record_before_a_stop(tmp_path):
+    """NEXT 631 (610 nit 5, shared with the quickstart stops): the proof fails closed three ways — no
+    record at all, a recorded pid without the marker, and an environ that cannot be read."""
+    run_dir = plant_run(tmp_path / "runs", RUN_ID)
+    plant_pgids(run_dir, os.getpid())                     # this test's own process, readable
+    assert_marker_readable(run_dir, "PATH", os.environ["PATH"])
+    with pytest.raises(AssertionError, match="do not carry"):
+        assert_marker_readable(run_dir, "FAKE_RUNS", "/a-run-root-that-is-not-here")
+    with pytest.raises(AssertionError, match="cannot be read"):
+        assert_marker_readable(plant_pgids(plant_run(tmp_path / "runs", "20261112_150000"),
+                                          dead_pid()), "FAKE_RUNS", "/a-run-root-that-is-not-here")
+    (run_dir / "tool-pgids").write_text("")
+    with pytest.raises(AssertionError, match="no tool group"):
+        assert_marker_readable(run_dir, "PATH", os.environ["PATH"])
+
+
 def test_a_second_start_is_refused_while_one_is_running(harness, runs_root):
     h = harness()
     h.manager.start(request())
@@ -515,6 +595,90 @@ def test_a_second_start_is_refused_while_one_is_running(harness, runs_root):
     assert exc.value.site == SITE
     assert h.manager.active() == (SITE, RUN_ID)              # still the first run, unchanged
     assert len(h.procs) == 1                                 # the refusal launched nothing
+
+
+@pytest.mark.parametrize("env", [{"FAKE_RECORD_STALL": "20"},
+                                 {"FAKE_LEAVE_TOOL": "1", "FAKE_RECORD_STALL": "20"}],
+                         ids=["engine-stops-its-own", "engine-leaves-its-tool"])
+def test_the_teardown_reaches_a_tool_the_run_never_recorded(harness, runs_root, env):
+    """NEXT 631 (610 r1 minor 3, probes S/H): a tool exists for a moment before its pgid is in
+    tool-pgids, so no record names it when the test ends (FAKE_RECORD_STALL holds that window open).
+    The old teardown SIGKILLed the engine, whose tool lives in a session of its own, and it survived;
+    the teardown now SIGINTs the engine first, then kills what still carries this run's marker — so
+    even an engine that leaves its tool (FAKE_LEAVE_TOOL) leaves nothing behind."""
+    h = harness(env=env)
+    assert h.manager.start(request()) == (SITE, RUN_ID)
+    run_dir = runs_root / SITE / RUN_ID
+    engine = h.procs[0].pid
+    assert wait_until(lambda: [pid for pid in env_carriers("FAKE_RUNS", str(runs_root)) if pid != engine],
+                      30), "the tool never started"
+    assert not tool_recorded(run_dir), "the record was written before the teardown: the window closed"
+    h.kill_all()
+    if not env.get("FAKE_LEAVE_TOOL"):          # this engine stops itself on SIGINT and writes why
+        assert json.loads((run_dir / "run.json").read_text())["state"] == "stopped", \
+            "the teardown killed an engine that would have written its own stop (SIGINT comes first)"
+    assert wait_until(lambda: not env_carriers("FAKE_RUNS", str(runs_root)), 10), \
+        "a process of this test survived its teardown"
+
+
+def test_the_teardown_never_signals_a_process_that_does_not_carry_the_marker(harness, runs_root, monkeypatch):
+    """NEXT 631 (the review's probe B, in the teardown): a recorded pid, and a pid one /proc scan
+    returned, need not be this test's own by the time it signals — a reused number, or a run planted
+    by an earlier test. The old teardown SIGKILLed whatever tool-pgids named. Here a record names a
+    live stranger and the sweep is handed the same stranger's pid, as the scan would be if the
+    kernel reused it right after listing it: _marked_sigkill reads /proc/<pid>/environ again before
+    the signal and leaves the stranger alone."""
+    h = harness(env={"FAKE_LEAVE_TOOL": "1"})    # the engine exits on SIGINT, leaving its tool to the sweep
+    assert h.manager.start(request()) == (SITE, RUN_ID)
+    run_dir = runs_root / SITE / RUN_ID
+    wait_for_engine(h, lambda: tool_recorded(run_dir), "the tool record")
+    stranger = subprocess.Popen([SLEEP_BIN, "60"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+    with open(run_dir / "tool-pgids", "a") as f:     # a record that is not this test's process
+        f.write(f"{stranger.pid}\n")
+    real, calls = sys.modules[__name__].env_carriers, [0]
+
+    def carriers(name, value):                        # the scan saw the marker on a stranger's pid
+        calls[0] += 1
+        return real(name, value) + ([stranger.pid] if calls[0] == 1 else [])
+    monkeypatch.setattr(sys.modules[__name__], "env_carriers", carriers)
+    try:
+        h.kill_all()
+        assert not wait_until(lambda: stranger.poll() is not None, 2), \
+            "the teardown signalled a pid that does not carry its FAKE_RUNS marker"
+    finally:
+        try:
+            os.killpg(stranger.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            stranger.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            stranger.kill()
+
+
+def test_the_teardown_names_what_it_could_not_reap_when_environ_cannot_be_read(harness, runs_root,
+                                                                               monkeypatch):
+    """NEXT 631 minor 2 (the review's probe D): with every /proc/<pid>/environ unreadable no marker
+    can prove an engine or a tool is this test's, so nothing is signalled. The old teardown returned
+    as though it were done, leaving its own engine and the tool alive; now it fails loudly, naming
+    the child it left (the harness fixture's own teardown, with /proc readable again, reaps them)."""
+    h = harness()
+    assert h.manager.start(request()) == (SITE, RUN_ID)
+    run_dir = runs_root / SITE / RUN_ID
+    wait_for_engine(h, lambda: tool_recorded(run_dir), "the tool record")
+    real = Path.read_bytes
+
+    def read_bytes(self):
+        if str(self).startswith("/proc/") and str(self).endswith("/environ"):
+            raise PermissionError(13, "Permission denied (the hidepid stand-in)")
+        return real(self)
+    with monkeypatch.context() as patch:           # undone here, so the fixture's teardown reaps them
+        patch.setattr(Path, "read_bytes", read_bytes)
+        patch.setattr(sys.modules[__name__], "KILL_GRACE", 0.5)   # the waits are not the pin; keep it quick
+        with pytest.raises(AssertionError, match="left its own child"):
+            h.kill_all()
 
 
 def test_start_builds_the_engine_command_line_and_picks_a_free_run_id(harness, runs_root):

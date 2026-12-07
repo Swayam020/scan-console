@@ -26,6 +26,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -36,12 +37,12 @@ from app import manager as manager_module
 from app import quickstart_launch
 from app.manager import RunInProgress, ScanManager, SlotBusy, StaleAnswer, ToolLeftRunning
 from app.quickstart_launch import build_argv, call_paths, launch
-from helpers import carries_env
+from helpers import carries_env, env_carriers
 from scanengine import purge
 from scanengine.run import private_mkdir
 from test_manager import (CLOCK, OTHER_SITE, RANGE, REPO_ROOT, RUN_ID, SITE, alive,  # noqa: F401
-                          assert_no_tool_left, dead_pid, harness, plant_run, request, runs_root,
-                          tool_recorded, wait_until)
+                          assert_marker_readable, assert_no_tool_left, dead_pid, harness, plant_run,
+                          request, runs_root, tool_recorded, wait_until)
 
 FAKE = "tests/fake_quickstart.py"
 FAKE_ENGINE = REPO_ROOT / "tests" / "fake_engine.py"
@@ -59,6 +60,7 @@ OLD_ID = "20261101_080000"                  # a run started before this console
 WINDOW_ID = "20261205_210000"               # NEXT 246b: a call whose child is caught inside execve
 QDIR = ".quickstart"
 ANSWER_WAIT = 60.0
+CLOSE_GRACE = 10.0                  # s: SIGINT to a child, its own stop, then SIGKILL (NEXT 631)
 
 
 # --- launchers --------------------------------------------------------------------------------
@@ -101,12 +103,56 @@ class QsLauncher:
         return proc
 
     def close(self) -> None:
+        """NEXT 631 follow-up: nothing of these calls outlives the test, and nothing that is not ours
+        is killed. SIGINT first, as a real stop is, and a bounded wait, so the child's own stop
+        handler kills the tool it started (the tool leads a session of its own; a SIGKILLed child
+        never gets to). Then a recorded group is killed only while its leader still carries this
+        launcher's FAKE_QS_TAG, and a bounded loop sweeps and kills until a deadline (a tool exec'd
+        by an engine in its last moments needs more than one pass); every pid is read again right
+        before its signal. Own children are reaped first; an engine that needs to reap its tool does
+        so in CLOSE_GRACE. When environ is unreadable both marker proofs see nothing, so nothing can
+        be proven this launcher's; the own-child assert still cannot fire, because _kill SIGKILLs
+        and reaps every own child before it (NEXT 631 r3 nit 6). The sweep loop runs on its own 5 s
+        deadline, because the SIGINT wait above may already have spent CLOSE_GRACE (NEXT 631 r4 M1)."""
+        for proc in self.procs:
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGINT)
+        deadline = time.monotonic() + CLOSE_GRACE
+        for proc in self.procs:
+            try:
+                proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                pass
+        # Reap own children first, so a tool in the exec window started by a surviving child is
+        # caught by the scan below (NEXT 631 r3 nit 3, like kill_all's sweep ordering).
         for proc in self.procs:
             _kill(proc)
         for pgid in self._tool_groups():
             if _carries_tag(pgid, self.tag):
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(pgid, signal.SIGKILL)
+                _kill_group(pgid)
+        # Bounded loop on its OWN deadline (NEXT 631 r4 M1): the SIGINT wait above may already have
+        # spent CLOSE_GRACE on a child that ignores or is slow on SIGINT, and reusing that deadline
+        # would run zero sweeps and leave an unrecorded tool alive. Exit early once 3 consecutive
+        # sweeps find no carrier (nothing to clean), else spin until the deadline.
+        sweep_deadline = time.monotonic() + 5.0
+        empty_sweeps = 0
+        while time.monotonic() < sweep_deadline:
+            carriers = env_carriers("FAKE_QS_TAG", self.tag)
+            if not carriers:
+                empty_sweeps += 1
+                if empty_sweeps >= 3:
+                    break
+            else:
+                empty_sweeps = 0
+                for pid in carriers:
+                    if _carries_tag(pid, self.tag):
+                        _kill_group(pid)
+            time.sleep(0.1)
+        # Closing proof: every own child is reaped, and no tag carrier survives.
+        assert wait_until(lambda: all(proc.poll() is not None for proc in self.procs), 2), \
+            f"the close left its own child(ren) alive: {[p.pid for p in self.procs if p.poll() is None]}"
+        assert wait_until(lambda: not env_carriers("FAKE_QS_TAG", self.tag), 5), \
+            f"a process of this call outlived the close: {env_carriers('FAKE_QS_TAG', self.tag)}"
 
     def _tool_groups(self) -> set[int]:
         """Every group a run folder under the runs roots these calls were given recorded."""
@@ -163,6 +209,18 @@ def _kill(proc: subprocess.Popen) -> None:
         proc.wait(timeout=30)
     except subprocess.TimeoutExpired:
         proc.kill()
+
+
+def _kill_group(pid: int) -> None:
+    """SIGKILL the pid's own group when it leads one, else pid itself (NEXT 631: callers read the
+    pid's marker right before; a pid that is not a leader must never take its group down with it)."""
+    try:
+        if os.getpgid(pid) == pid:
+            os.killpg(pid, signal.SIGKILL)
+        else:
+            os.kill(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 class Plants:
@@ -225,18 +283,72 @@ class Plants:
         return proc
 
     def close(self) -> None:
+        """NEXT 631 follow-up: nothing of a plant outlives the test. SIGINT first, as a real stop is,
+        and a bounded wait, so an engine's own stop handler kills the tool it started. Then a
+        recorded tool-pgids line is killed only while it still carries that run's FAKE_RUNS marker
+        (a reused pid is someone else's), and a bounded loop sweeps and kills until a deadline (a
+        tool exec'd by an engine in its last moments needs more than one pass); every pid is read
+        again right before its signal. Own children are reaped first; an engine that needs to reap
+        its tool does so in CLOSE_GRACE. When environ is unreadable the recorded and marker proofs
+        see nothing; the own-child assert still cannot fire, because _kill SIGKILLs and reaps every
+        own child before it (NEXT 631 r3 nit 6). The sweep loop runs on its own 5 s deadline,
+        because the SIGINT wait above may already have spent CLOSE_GRACE (NEXT 631 r4 M1), and both
+        the sweep and the closing proof cover every runs root a plant recorded under (r3 N9)."""
+        if not self.procs and not self.run_dirs:
+            return
+        markers = {str(run_dir.parents[1]) for run_dir in self.run_dirs}
+        for proc in self.procs:
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGINT)
+        deadline = time.monotonic() + CLOSE_GRACE
+        for proc in self.procs:
+            try:
+                proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                pass
+        # Reap own children first, so a tool started by a surviving engine in the exec window
+        # is caught by the scan below (NEXT 631 r3 nit 3, same ordering as kill_all).
+        for proc in self.procs:
+            _kill(proc)
         for run_dir in self.run_dirs:                 # the fake engine's own sleep tool
+            run_marker = str(run_dir.parents[1])
             try:
                 lines = (run_dir / "tool-pgids").read_text().split()
             except OSError:
                 lines = []
             for line in lines:
                 try:
-                    os.killpg(int(line), signal.SIGKILL)
-                except (ValueError, ProcessLookupError, PermissionError):
-                    pass
-        for proc in self.procs:
-            _kill(proc)
+                    pid = int(line)
+                except ValueError:
+                    continue
+                if carries_env(pid, "FAKE_RUNS", run_marker):
+                    _kill_group(pid)
+        # Bounded loop on its OWN deadline (NEXT 631 r4 M1): the SIGINT wait above may already have
+        # spent CLOSE_GRACE on a child that ignores or is slow on SIGINT, and reusing that deadline
+        # would run zero sweeps and leave an unrecorded tool alive. Every runs root is swept (N9).
+        # Exit early once 3 consecutive sweeps find no carrier, else spin until the deadline.
+        sweep_deadline = time.monotonic() + 5.0
+        if markers:
+            empty_sweeps = 0
+            while time.monotonic() < sweep_deadline:
+                found = {marker: env_carriers("FAKE_RUNS", marker) for marker in markers}
+                if not any(found.values()):
+                    empty_sweeps += 1
+                    if empty_sweeps >= 3:
+                        break
+                else:
+                    empty_sweeps = 0
+                    for marker, carriers in found.items():
+                        for pid in carriers:
+                            if carries_env(pid, "FAKE_RUNS", marker):
+                                _kill_group(pid)
+                time.sleep(0.1)
+        # Closing proof: every own child is reaped, and no marker carrier survives in any runs root.
+        assert wait_until(lambda: all(proc.poll() is not None for proc in self.procs), 2), \
+            f"the close left its own child(ren) alive: {[p.pid for p in self.procs if p.poll() is None]}"
+        for marker in markers:
+            assert wait_until(lambda: not env_carriers("FAKE_RUNS", marker), 5), \
+                f"a process of this plant outlived the close: {env_carriers('FAKE_RUNS', marker)}"
 
 
 @pytest.fixture
@@ -363,6 +475,7 @@ def test_start_quickstart_refuses_while_a_run_is_active(qs, runs_root, tmp_path)
     run_dir = runs_root / SITE / run_id
     assert wait_until(lambda: (run_dir / "run.json").is_file())
     wait_tool(run_dir)                                    # NEXT 580b: a stop before the tool starts leaks it
+    assert_marker_readable(run_dir, "FAKE_RUNS", str(runs_root))     # NEXT 631: the proof before the stop
     with pytest.raises(RunInProgress) as refused:
         m.start_quickstart("start")
     assert (refused.value.site, refused.value.run_id, refused.value.here) == (SITE, run_id, True)
@@ -701,6 +814,7 @@ def test_classic_stop_reaches_a_quickstart_child(qs, runs_root):
     run_dir = runs_root / site / run_id
     wait_run(run_dir)
     wait_tool(run_dir)                                    # NEXT 580b: wait for the record, not the file
+    assert_marker_readable(run_dir, "FAKE_QS_TAG", qs.launcher.tag)  # NEXT 631: the proof before the stop
     assert m.active() == (site, run_id)
     assert m.stop(site, run_id) is True
     ran = answered(m)
@@ -718,6 +832,7 @@ def test_same_second_run_id_elsewhere_does_not_confuse_the_slot(qs, plants, runs
     child = qs.launcher.procs[-1]
     wait_run(runs_root / site / run_id)                    # no poll yet: the slot is unresolved
     wait_tool(runs_root / site / run_id)                   # NEXT 580b: the stop must find the tool recorded
+    assert_marker_readable(runs_root / site / run_id, "FAKE_QS_TAG", qs.launcher.tag)  # NEXT 631
     engine = plants.module_form()
     plant = plant_run(runs_root, run_id, site=FIRST_SITE, state="running", pid=engine.pid)
     assert FIRST_SITE < site                               # the plant's folder is met first
@@ -754,6 +869,7 @@ def test_the_child_gets_the_consoles_folders(qs, runs_root, harness, recorder, t
     run_dir = runs_root / SITE / run_id
     assert wait_until(lambda: (run_dir / "run.json").is_file())
     wait_tool(run_dir)                                         # NEXT 580b: a stop before the tool starts leaks it
+    assert_marker_readable(run_dir, "FAKE_RUNS", str(runs_root))     # NEXT 631: the proof before the stop
     assert h.manager.stop(site, run_id)                          # one scan at a time, in tests too
     assert_no_tool_left(run_dir, timeout=30)
 
@@ -779,6 +895,7 @@ def test_the_log_moves_into_the_site_and_quickstart_is_pruned(qs, runs_root):
     site_log = runs_root / site / f".{run_id}.engine.log"
     wait_run(runs_root / site / run_id)
     wait_tool(runs_root / site / run_id)                   # NEXT 580b: the stop must find the tool recorded
+    assert_marker_readable(runs_root / site / run_id, "FAKE_QS_TAG", qs.launcher.tag)  # NEXT 631
     assert paths.log.is_file() and not site_log.exists()   # nothing has looked at the slot yet
     assert m.active() == (site, run_id)                    # the first match moves the log
     assert site_log.is_file() and not paths.log.exists()
@@ -1089,6 +1206,297 @@ def test_a_failing_held_test_leaves_no_fake_tool(qs, runs_root):
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(tool, signal.SIGKILL)
     assert gone, "the fake tool's own session outlived QsLauncher.close()"
+
+
+def test_qs_launcher_close_never_signals_a_stranger_in_a_recorded_run(tmp_path):
+    """NEXT 631 follow-up (kill_all's fail-open, in this launcher's teardown): a recorded tool-pgids
+    line need not name this launcher's own process any more (a reused pid). close() kills a recorded
+    group only while its leader still carries this launcher's FAKE_QS_TAG."""
+    launcher = QsLauncher(tmp_path / "net.json")
+    runs = tmp_path / "runs"
+    run_dir = runs / SITE / RUN_ID
+    run_dir.mkdir(parents=True)
+    stranger = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+    (run_dir / "tool-pgids").write_text(f"{stranger.pid}\n")
+    launcher.envs.append({"SCAN_RUNS_DIR": str(runs)})
+    try:
+        launcher.close()
+        assert not wait_until(lambda: stranger.poll() is not None, 2), \
+            "QsLauncher.close signalled a pid that does not carry its FAKE_QS_TAG"
+    finally:
+        try:
+            os.killpg(stranger.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            stranger.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            stranger.kill()
+
+
+def test_qs_launcher_close_scan_rechecks_the_marker_before_each_kill(tmp_path, monkeypatch):
+    """NEXT 631 r3 minor 1: the scan loop in QsLauncher.close re-reads carries_env before each kill,
+    so a kernel-reused pid is never signalled (the same guard kill_all has)."""
+    launcher = QsLauncher(tmp_path / "net.json")
+    runs = tmp_path / "runs"
+    run_dir = runs / SITE / RUN_ID
+    run_dir.mkdir(parents=True)
+    stranger = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+    (run_dir / "tool-pgids").write_text(f"{stranger.pid}\n")
+    launcher.envs.append({"SCAN_RUNS_DIR": str(runs)})
+    real, calls = env_carriers, [0]
+
+    def patched_env_carriers(name, value):
+        calls[0] += 1
+        # First call returns the real carriers plus the stranger, so the scan sees it
+        return real(name, value) + ([stranger.pid] if calls[0] == 1 else [])
+    monkeypatch.setattr(sys.modules[__name__], "env_carriers", patched_env_carriers)
+    try:
+        launcher.close()
+        assert not wait_until(lambda: stranger.poll() is not None, 2), \
+            "QsLauncher.close scan signalled a pid that does not carry its FAKE_QS_TAG"
+    finally:
+        try:
+            os.killpg(stranger.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            stranger.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            stranger.kill()
+
+
+def test_plants_close_never_signals_a_stranger_recorded_in_a_run(tmp_path):
+    """NEXT 631 follow-up: the same fail-open in Plants.close — a tool-pgids line a run recorded need
+    not name that run's process any more. A recorded pid is killed only while it still carries the
+    run's FAKE_RUNS marker."""
+    plants = Plants(tmp_path)
+    runs = tmp_path / "runs"
+    run_dir = runs / OTHER_SITE / RUN_ID
+    run_dir.mkdir(parents=True)
+    plants.run_dirs.append(run_dir)
+    stranger = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+    (run_dir / "tool-pgids").write_text(f"{stranger.pid}\n")
+    try:
+        plants.close()
+        assert not wait_until(lambda: stranger.poll() is not None, 2), \
+            "Plants.close signalled a pid that does not carry its FAKE_RUNS marker"
+    finally:
+        try:
+            os.killpg(stranger.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            stranger.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            stranger.kill()
+
+
+def test_plants_close_scan_rechecks_the_marker_before_each_kill(tmp_path, monkeypatch):
+    """NEXT 631 r3 minor 1: the scan loop in Plants.close re-reads carries_env before each kill,
+    so a kernel-reused pid is never signalled (the same guard kill_all has). Plants.close needs a
+    run_dir to compute its marker, so register one."""
+    plants = Plants(tmp_path)
+    runs = tmp_path / "runs"
+    run_dir = runs / OTHER_SITE / RUN_ID
+    run_dir.mkdir(parents=True)
+    plants.run_dirs.append(run_dir)
+    stranger = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+    (run_dir / "tool-pgids").write_text(f"{stranger.pid}\n")
+    real, calls = env_carriers, [0]
+
+    def patched_env_carriers(name, value):
+        calls[0] += 1
+        # First call returns the real carriers plus the stranger, so the scan sees it
+        return real(name, value) + ([stranger.pid] if calls[0] == 1 else [])
+    monkeypatch.setattr(sys.modules[__name__], "env_carriers", patched_env_carriers)
+    try:
+        plants.close()
+        assert not wait_until(lambda: stranger.poll() is not None, 2), \
+            "Plants.close scan signalled a pid that does not carry its FAKE_RUNS marker"
+    finally:
+        try:
+            os.killpg(stranger.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            stranger.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            stranger.kill()
+
+
+def _close_rig(cls, tmp_path):
+    """A close harness with a marker its sweep looks for: Plants needs a run_dir to derive its
+    FAKE_RUNS marker, QsLauncher's tag is always set (NEXT 631 r3 N8)."""
+    if cls is Plants:
+        harness = Plants(tmp_path)
+        runs = tmp_path / "runs"
+        run_dir = runs / OTHER_SITE / RUN_ID
+        run_dir.mkdir(parents=True)
+        harness.run_dirs.append(run_dir)
+        return harness, "FAKE_RUNS", str(runs)
+    harness = QsLauncher(tmp_path / "net.json")
+    return harness, "FAKE_QS_TAG", harness.tag
+
+
+def _ignore_sigint_child(ready: Path) -> subprocess.Popen:
+    """An own child that ignores SIGINT and holds for good, so proc.wait spends the whole SIGINT
+    deadline on it (NEXT 631 r4 M1). `ready` proves the handler is installed before close runs."""
+    code = ("import pathlib, signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); "
+            f"pathlib.Path({str(ready)!r}).write_text('1'); time.sleep(60)")
+    return subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
+
+
+def _reap(*procs) -> None:
+    """SIGKILL each test-made process (and its group, when it leads one) and reap it."""
+    for proc in procs:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+@pytest.mark.parametrize("cls", [Plants, QsLauncher])
+def test_close_cleans_a_tool_that_appears_after_the_first_sweep(tmp_path, cls):
+    """NEXT 631 r3 suite fix, over both close harnesses (r3 N8): under load a tool exec'd by an
+    engine in its last moments can appear after the first env_carriers sweep. close now has a
+    bounded loop (deadline 5 s) that sweeps, kills, waits, and repeats; this test pins that loop."""
+    harness, name, value = _close_rig(cls, tmp_path)
+    # A tool that appears after the first sweep would have run; the bounded loop must find it.
+    late_tool = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 env={**os.environ, name: value},
+                                 start_new_session=True)
+    assert wait_until(lambda: carries_env(late_tool.pid, name, value), 5), \
+        "late tool never set its marker"
+
+    # The first env_carriers call sees nothing (the sweep ran before the tool); the rest see it.
+    real_env_carriers = env_carriers
+    call_count = [0]
+
+    def delayed_env_carriers(n, v):
+        call_count[0] += 1
+        if call_count[0] == 1:
+            return []
+        return real_env_carriers(n, v)
+
+    orig_env_carriers = sys.modules[__name__].env_carriers
+    sys.modules[__name__].env_carriers = delayed_env_carriers
+    try:
+        harness.close()
+        assert not alive(late_tool.pid), \
+            f"{cls.__name__}.close left late tool {late_tool.pid} alive (sweeps: {call_count[0]})"
+    finally:
+        sys.modules[__name__].env_carriers = orig_env_carriers
+        _reap(late_tool)
+
+
+@pytest.mark.parametrize("cls", [Plants, QsLauncher])
+def test_close_returns_quickly_when_nothing_is_left(tmp_path, cls):
+    """NEXT 631 r3 suite fix, over both close harnesses (r3 N8): the bounded loop must exit early
+    once 3 consecutive sweeps find no carrier, not spin for the full deadline. A close with nothing
+    to clean should return in well under 2 seconds."""
+    harness, _name, _value = _close_rig(cls, tmp_path)
+    # No processes started, no marker carriers
+    start = time.monotonic()
+    harness.close()
+    elapsed = time.monotonic() - start
+    # 3 empty sweeps at 0.1 s each = ~0.3 s max, plus overhead
+    assert elapsed < 2.0, \
+        f"{cls.__name__}.close with nothing to clean took {elapsed:.2f}s (should be < 2s)"
+
+
+@pytest.mark.parametrize("cls", [Plants, QsLauncher])
+def test_close_sweeps_after_a_child_spends_the_sigint_deadline(tmp_path, monkeypatch, cls):
+    """NEXT 631 r4 M1: the sweep loop has its own 5 s deadline. An own child that ignores SIGINT
+    spends the whole SIGINT deadline (CLOSE_GRACE, patched to 1 s here) in proc.wait; the old code
+    reused that spent deadline, ran zero sweeps and left an unrecorded tool (no tool-pgids line)
+    alive until the closing proof raised. The tool must be killed and close must return clean."""
+    monkeypatch.setattr(sys.modules[__name__], "CLOSE_GRACE", 1.0)
+    harness, name, value = _close_rig(cls, tmp_path)
+    ready = tmp_path / "sigint-ignored"
+    stubborn = _ignore_sigint_child(ready)
+    tool = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, env={**os.environ, name: value},
+                            start_new_session=True)
+    harness.procs.append(stubborn)                # an own child whose wait spends the deadline
+    assert wait_until(lambda: ready.is_file(), 10), "the own child never installed its SIGINT ignore"
+    assert wait_until(lambda: carries_env(tool.pid, name, value), 5), "tool never set its marker"
+    try:
+        start = time.monotonic()
+        harness.close()
+        elapsed = time.monotonic() - start
+        assert not alive(tool.pid), \
+            f"{cls.__name__}.close left the unrecorded tool {tool.pid} alive"
+        assert elapsed < 5.0, f"{cls.__name__}.close took {elapsed:.2f}s"
+    finally:
+        _reap(stubborn, tool)
+
+
+def _unreadable_environ(monkeypatch) -> None:
+    """Every read of /proc/<pid>/environ raises, as under hidepid: no marker can be proven for any
+    pid, so only a signal the child acts on itself can reach the tool it started."""
+    real = Path.read_bytes
+
+    def read_bytes(self):
+        if re.fullmatch(r"/proc/\d+/environ", str(self)):
+            raise PermissionError(13, "Permission denied (the hidepid stand-in)")
+        return real(self)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+
+
+def test_qs_launcher_close_stops_the_child_so_its_own_tool_goes_when_environ_is_unreadable(
+        qs, runs_root, monkeypatch):
+    """NEXT 631 follow-up (the review's probe D on this launcher): close() asks the child to stop
+    before it kills anything, as a real stop does, so the child's own handler kills its tool. With no
+    readable marker a recorded group cannot be proven this launcher's, and SIGKILL-first left the
+    tool behind; SIGINT-first leaves nothing."""
+    m = qs.build().manager
+    ask = call(m)
+    run_id = m.start_quickstart("confirm", ack=ask["object"]["screen"]["token"], answer=ask["run_id"])
+    run_dir = runs_root / ask["site"] / run_id
+    wait_run(run_dir)
+    wait_tool(run_dir)
+    tool = int((run_dir / "tool-pgids").read_text().split()[0])
+    # The environ is unreadable only for this close: the fixture's own teardown close runs after
+    # the context manager has undone the patch, so it can reap a survivor by tag (NEXT 631 r3 N5).
+    with monkeypatch.context() as mp:
+        _unreadable_environ(mp)
+        qs.launcher.close()
+    assert wait_until(lambda: not alive(tool), 10), \
+        "the tool outlived a close that could read no marker (the child's own stop must reach it)"
+
+
+def test_plants_close_stops_the_engine_first_so_its_tool_goes(plants, runs_root, monkeypatch):
+    """NEXT 631 follow-up: the same order in Plants.close. With no readable marker the recorded line
+    is no longer killed blind, so the engine's own stop handler, reached by SIGINT-first, is what
+    takes the tool."""
+    engine = plants.script_form(runs_root, OTHER_SITE, OLD_ID)
+    run_dir = runs_root / OTHER_SITE / OLD_ID
+    tool = int((run_dir / "tool-pgids").read_text().split()[0])
+    assert os.getpgid(tool) == tool != engine.pid and alive(tool)
+    # The environ is unreadable only for this close: the fixture's own teardown close runs after
+    # the context manager has undone the patch, so it can reap a survivor by marker (NEXT 631 r3 N5).
+    with monkeypatch.context() as mp:
+        _unreadable_environ(mp)
+        plants.close()
+    assert wait_until(lambda: not alive(tool), 10), \
+        "the plant's tool outlived a close with no readable marker (the engine's own stop must reach it)"
 
 
 # --- restart and the last thing that happened (pinned 10) -------------------------------------
@@ -1921,6 +2329,7 @@ def test_the_fake_run_lists_every_stage_a_real_run_plans(qs, runs_root):
     run_dir = runs_root / site / run_id
     wait_run(run_dir)
     wait_tool(run_dir)                                     # NEXT 580b: the stop must find the tool recorded
+    assert_marker_readable(run_dir, "FAKE_QS_TAG", qs.launcher.tag)     # NEXT 631: the proof before the stop
     stages = json.loads((run_dir / "run.json").read_text())["stages"]
     assert list(stages) == real and len(real) == 13
     assert [s["state"] for s in stages.values()] == ["running"] + ["queued"] * 12

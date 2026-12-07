@@ -34,6 +34,9 @@ Env switches (set by the test's launcher):
                             above the step's index (0-based), so a test lets a gap end by a file, not a wall clock
   FAKE_DONE_ON_SIGINT=1     on SIGINT kill the tool, finish: every stage and the run `done`, exit 0
                             (a scan that finished while it was being stopped)
+  FAKE_RECORD_STALL=SEC     sleep SEC between starting the tool and recording its pgid in tool-pgids:
+                            the window the 580b stop hits, where a live tool has no record to sweep
+                            (NEXT 631)
   FAKE_FIRST_SAVE_AFTER=SEC sleep SEC between engine.pid and the first run.json save: the gap in which the
                             folder exists and status() has no run.json to read, widened (NEXT 166)
   FAKE_ESTIMATE_S=SEC       the first stage's counts carry `estimate_s` SEC, as the pipeline records
@@ -276,11 +279,16 @@ def main(argv) -> int:
     tools: list[subprocess.Popen] = []              # filled once the first stage runs
 
     def spawn_tool() -> subprocess.Popen:
-        """One tool-like child, in its own session so its pid is its pgid, as the guard records it."""
+        """One tool-like child, in its own session so its pid is its pgid, as the guard records it.
+        The guard knows the tool from the instant it starts, so it is tracked here before the record
+        is written: a stop landing in that window still kills it (NEXT 631)."""
         tool = spawn_own(["sleep", "300"])
+        tools.append(tool)
+        record_stall = os.environ.get("FAKE_RECORD_STALL")    # NEXT 631: the window before the record
+        if record_stall is not None:
+            time.sleep(float(record_stall))
         with open(run_dir / "tool-pgids", "a") as pgids:           # pgid == pid: new session
             pgids.write(f"{tool.pid}\n")
-        tools.append(tool)
         return tool
 
     sigint_log = os.environ.get("FAKE_SIGINT_LOG")
