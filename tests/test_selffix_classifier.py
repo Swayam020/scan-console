@@ -783,12 +783,17 @@ def test_12_record_only_input_and_unknown_rows_never_reach_the_client_report():
 
 
 def test_nit5_junk_types_are_never_printed():
-    """NIT-5: `cut_short`, a quiet entry's `stage`, and an action's `at` and `changes` are checked
-    before they are printed; a wrong type prints nothing rather than raising or naming a field."""
+    """NIT-5/NIT-2: `cut_short`, a quiet key or entry, a quiet entry's `signals`, and an action's `at`,
+    `changes` and `signals` are checked before they are printed; a wrong type or a non-canonical
+    address prints nothing rather than raising or naming a field."""
     record = {"mode": "on",
               "quiet": {"192.0.2.10": {"stage": 7, "cause": "device", "signals": {}},
-                        "192.0.2.11": {"stage": 7, "cause": "link", "signals": {}}},
-              "cut_short": ["192.0.2.12", 7, None],
+                        "192.0.2.11": {"stage": 7, "cause": "link", "signals": {}},
+                        "192.0.2.007": {"stage": "web", "cause": "device",
+                                        "signals": {"no_answer": 2}},   # O29: non-canonical key
+                        "192.0.2.13": {"stage": "web", "cause": "device",
+                                       "signals": {"no_answer": "a"}}},  # NIT-2: wrong value type
+              "cut_short": ["192.0.2.12", "192.0.2.007", 7, None],       # O29c: non-canonical entry
               "actions": [
                   {"n": 1, "action": "slowed", "stage": "web", "family": "web", "at": 5,
                    "signals": {"no_answer": 1}, "changes": {"web_rps": [800, 400]}, "acted": True},
@@ -796,7 +801,11 @@ def test_nit5_junk_types_are_never_printed():
                    "signals": {"no_answer": 1}, "changes": {"web_rps": ["800", "400"]}, "acted": True},
                   {"n": 3, "action": "slowed", "stage": "web", "family": "web", "at": "now",
                    "signals": {"no_answer": 1}, "changes": [800, 400], "acted": True},
-                  {"n": 4, "action": "not_retried", "result": 7, "acted": True}]}
+                  {"n": 4, "action": "not_retried", "result": 7, "acted": True},
+                  {"n": 5, "action": "slowed", "stage": "web", "family": "web", "at": "now",
+                   "signals": ["no_answer"], "changes": {"web_rps": [800, 400]}, "acted": True},
+                  {"n": 6, "action": "host_slowed", "ip": "192.0.2.10", "signals": 7,
+                   "acted": True}]}
     assert selffix.method_lines(record) == []
     assert selffix.gap_lines(record) == [
         "192.0.2.12: not fully checked: the scan stopped testing it early."]
@@ -942,6 +951,56 @@ def test_a_large_earlier_log_does_not_hide_the_calls_own_lines(tmp_path):
     record = b.finish()
     assert [r["action"] for r in record["actions"]] == ["host_slowed"]
     assert not any(r["signal"] == "truncated" for r in record["observed"])
+
+
+# --- MINOR-1: a log not read whole is never a clean call (the device streak) -----------------------------------
+
+def _two_giveups_around(b, middle):
+    """Give-up, `middle` (a call fed between them), give-up: the actions show whether the middle call
+    reset the device's §4.5 streak. A reset leaves no quiet; no reset reaches quiet on the third call."""
+    args = ["-u", "http://192.0.2.10:80", "-json"]
+    give_up = GIVEUP.format(host="192.0.2.10", port=80)
+    b.model.start_stage("web")
+    b.feed("nuclei", args, text=give_up)
+    middle(b, args)
+    b.feed("nuclei", args, text=give_up)
+    return [r["action"] for r in b.finish()["actions"]]
+
+
+def test_a_truncated_read_never_resets_the_device_streak(tmp_path):
+    """MINOR-1: a slice past the cap is "unknown", not "clean". The truncated call neither resets the
+    streak nor marks the device quiet; the two give-ups around it still add up to a quiet mark."""
+    b = Bench(tmp_path)
+
+    def truncated(bench, args):
+        bench.feed("nuclei", args, text=GIVEUP.format(host="192.0.2.10", port=80)
+                   + "x" * (selffix.READ_CAP + 1))
+
+    assert _two_giveups_around(b, truncated) == ["host_slowed", "host_slowed", "quiet"]
+
+
+def test_an_unreadable_log_never_resets_the_device_streak(tmp_path):
+    """MINOR-1: an OSError read (a symlinked log is refused) is unknown too, never a clean call."""
+    b = Bench(tmp_path)
+    link = b.run / "link.log"
+    (b.run / "target.log").write_text(GIVEUP.format(host="192.0.2.10", port=80), encoding="utf-8")
+    link.symlink_to(b.run / "target.log")
+
+    def unreadable(bench, args):
+        bench.model.after("nuclei", args, link, 0, 0, None)
+
+    assert _two_giveups_around(b, unreadable) == ["host_slowed", "host_slowed", "quiet"]
+
+
+def test_a_whole_clean_log_still_resets_the_device_streak(tmp_path):
+    """PIN: a log read whole with no give-up is a clean call and does reset the streak, so the two
+    give-ups around it do not reach quiet (the MINOR-1 fix must not turn every call into "unknown")."""
+    b = Bench(tmp_path)
+
+    def clean(bench, args):
+        bench.feed("nuclei", args, text="")
+
+    assert _two_giveups_around(b, clean) == ["host_slowed", "host_slowed"]
 
 
 def test_an_httpx_output_file_outside_the_run_is_not_read(tmp_path):

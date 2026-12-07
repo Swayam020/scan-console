@@ -376,7 +376,7 @@ class Classifier:
         single = len(ips) == 1
         call = {"tool": tool, "family": TOOL_FAMILY.get(tool), "ips": ips, "single": single,
                 "one": next(iter(ips)) if single else None, "signals": Counter(), "signal_ips": {},
-                "timeout": False, "clean": None}
+                "timeout": False, "clean": None, "unread": False}
         if exc is not None:
             return self._from_exception(call, tool, exc)
         kind = _exit_kind(tool, rc, single)
@@ -392,10 +392,14 @@ class Classifier:
             self._nmap(call, path, size)
         elif tool == "httpx":
             self._httpx(call, args, urls, rc)
-        elif tool == "ssh-audit":
-            if single and parse_ssh_audit(self._since(path, size)) is not None:
+        elif tool == "ssh-audit" and single:
+            since = self._since(path, size)
+            if since is None:
+                call["unread"] = True
+            elif parse_ssh_audit(since) is not None:
                 call["clean"] = call["one"]
-        if not call["signals"] and single and tool in ("nuclei", "httpx", "naabu", "nmap", "testssl"):
+        if not call["signals"] and not call["unread"] and single \
+                and tool in ("nuclei", "httpx", "naabu", "nmap", "testssl"):
             call["clean"] = call["one"]
         return call
 
@@ -429,25 +433,31 @@ class Classifier:
             self._not_available[tool] = words
         return words
 
-    def _since(self, path, size) -> str:
-        """The text the call appended to its own log, from the pre-read offset (§4.1's reading rules).
-        At most READ_CAP bytes are taken; a slice past the cap is recorded once and acts on nothing."""
+    def _since(self, path, size) -> str | None:
+        """The text the call appended to its own log, from the pre-read offset (§4.1's reading rules), or
+        None when the log could not be read whole. At most READ_CAP bytes are taken; a slice past the cap
+        is recorded once and acts on nothing. None is "unknown", never a clean call (MINOR-1): a call whose
+        log could not be read whole is never marked clean, so it cannot reset the device's streak."""
         if path is None:
             return ""
         try:
             data, truncated = _read_regular_since(Path(path), size if type(size) is int else 0, READ_CAP)
         except (OSError, TypeError):
-            return ""
+            return None
         if truncated:
             self._observe("TOOL", "truncated")
-            return ""
+            return None
         return data.decode("utf-8", "replace")
 
     def _nuclei(self, call, path, size, urls) -> None:
         if self._version_words("nuclei"):
             return
         asked = {sock for url in urls if (sock := _socket(url)) and sock[1] is not None}
-        for line in self._since(path, size).split("\n"):
+        since = self._since(path, size)
+        if since is None:
+            call["unread"] = True                     # MINOR-1: an unread log is never a clean call
+            return
+        for line in since.split("\n"):
             if "Skipped" not in line:
                 continue
             try:
@@ -468,7 +478,11 @@ class Classifier:
         if self._version_words("nmap"):
             return
         seen: set = set()
-        for line in giveups.last_attempt(self._since(path, size)).split("\n"):
+        since = self._since(path, size)
+        if since is None:
+            call["unread"] = True                     # MINOR-1: an unread log is never a clean call
+            return
+        for line in giveups.last_attempt(since).split("\n"):
             for host, _cap in giveups.parse_nmap_rows(line):
                 ip = _canon_ip(host)
                 if ip in call["ips"]:
@@ -852,13 +866,15 @@ def method_lines(record) -> list[str]:
     for row in rows:
         if row.get("action") == "slowed" and row.get("family") in CUT_FAMILIES:
             changes = row.get("changes")
-            if not isinstance(row.get("at"), str) or not isinstance(changes, dict):
-                continue                              # NIT-5: never print an unchecked field
+            if (not isinstance(row.get("at"), str) or not isinstance(changes, dict)
+                    or not isinstance(row.get("signals"), dict)):
+                continue                              # NIT-5/NIT-2: never print an unchecked field
             for key, moved in changes.items():
                 if (isinstance(moved, list) and len(moved) == 2
                         and type(moved[0]) in (int, float) and type(moved[1]) in (int, float)):
                     out.append(_family_sentence(row, key, moved[0], moved[1]))
-    hosts = [r for r in rows if r.get("action") == "host_slowed" and isinstance(r.get("ip"), str)]
+    hosts = [r for r in rows if r.get("action") == "host_slowed" and isinstance(r.get("ip"), str)
+             and isinstance(r.get("signals"), dict)]
     if hosts:
         n = len({r["ip"] for r in hosts})
         tally = Counter()
@@ -895,8 +911,10 @@ def gap_lines(record, name_of=None) -> list[str]:
                        f"of the same device stopped answering.")
             continue
         signals = entry.get("signals") if isinstance(entry.get("signals"), dict) else {}
-        asked = int(signals.get("no_answer") or 0)
-        slow = int(signals.get("slow") or 0)
+        asked, slow = signals.get("no_answer"), signals.get("slow")
+        if (asked is not None and type(asked) is not int) or (slow is not None and type(slow) is not int):
+            continue                                  # NIT-2: a junk signal record prints nothing and never raises
+        asked, slow = asked or 0, slow or 0
         tail = f"so the scan stopped testing it after the {entry.get('stage')} step. Later checks were not run on it."
         if slow:
             out.append(f"{name_of(ip)}: got no answer to {_plural(asked, 'check')} or they timed out, {tail}")

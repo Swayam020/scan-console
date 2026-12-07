@@ -88,3 +88,17 @@ def test_a_second_line_is_refused_even_when_it_is_null(tmp_path, extra):
     raw_site(tmp_path, extra)
     with pytest.raises(SiteError, match=r"\(2 lines name it\)"):
         load_site("lab", root=tmp_path)
+
+
+@pytest.mark.parametrize("extra", [
+    'self_fix: on\n"self_fix": null\n',     # NIT-3: the quoted key matched only by the bare-name recipe
+    "self_fix: on\n'self_fix': ~\n",
+    "self_fix: on\n? self_fix\n",           # YAML's explicit/complex key, null value
+    'self_fix: on\n"self_fix":\n',
+])
+def test_a_quoted_or_complex_second_key_with_a_null_is_refused(tmp_path, extra):
+    """NIT-3: a quoted or complex second `self_fix` key with a null value is the same duplicate the
+    bare-key path refuses; the operator's `on` line is never silently dropped."""
+    raw_site(tmp_path, extra)
+    with pytest.raises(SiteError, match=r"\(2 lines name it\)"):
+        load_site("lab", root=tmp_path)
