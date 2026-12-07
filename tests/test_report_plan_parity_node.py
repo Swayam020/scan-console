@@ -320,7 +320,8 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind, lan):
         # NEXT 366: the p1 figure is one KEV CVE per device on both twins (build_plan also counts the banner-only KEV CVEs
         # whose banner item was dropped, so a dropped banner CVE still counts once on its device)
         assert plan["kev"] == js["kevPairs"] == py.kev_pairs
-        assert js["kevN"] + js["kevHeld"] == sum(1 for i in js["items"] if i["kev"])
+        # NEXT 641a: kevN (kevFixes) + kevHeld now counts ONLY confirmed KEV, not possible (banner-only)
+        assert js["kevN"] + js["kevHeld"] == sum(1 for i in js["items"] if i["kev"] and i["sure"])
     if kind == "kev_nofix":
         held = [i for i in js["items"] if i["nofix"]]
         assert held and all(i["kev"] for i in held) and js["kevHeld"] >= len(held), js

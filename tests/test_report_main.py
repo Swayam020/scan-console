@@ -234,8 +234,10 @@ def test_a_full_runs_headline_reach_and_figures(tmp_path):
     assert [(g["key"], g["value"]) for g in ctx["glance"]] == [("devices", 6), ("open", 4), ("kev", 1), ("internet", None),
                                                                ("fragile", 1)]
     ctx = _full(tmp_path / "pb", ("vulns.json", _nginx_product_build))
+    # NEXT 641a: the fixture has both a confirmed KEV (CVE-2023-44487) and a possible-KEV (CVE-2021-44228 from banner)
+    # so the headline now includes the possible clause
     assert ctx["plan"]["headline"] == {"lead": "", "hl": "Five fixes from this scan.",
-                                       "rest": " One is for a flaw attackers already use."}
+                                       "rest": " One is for a flaw attackers already use. One may be for a flaw attackers already use (version banner only, not confirmed)."}
     assert ctx["plan"]["reach"]["line"] == "The first 5 fixes reach 4 of the 4 devices with an open problem"
     assert [(g["key"], g["value"]) for g in ctx["glance"]] == [("devices", 6), ("open", 5), ("kev", 1), ("internet", None),
                                                                ("fragile", 1)]

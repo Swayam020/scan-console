@@ -82,7 +82,8 @@ export function buildPlan(feed, model) {
     }
     for (const it of items) if (it.kind !== 'vuln') {                  // NEXT 325b r1 MUST-1: the vuln-kev-confirmed finding's rows
       if (it.key === `f:${KEV_CONFIRMED_RULE}`) { const kr = s.headline.filter((r) => it.devs.has(r.device) && r.kev && honesty(r).confirmed); it.nofix = kr.length > 0 && kr.every(model.isNoFix); }
-      it.kevfix = it.kev && !it.nofix;
+      // NEXT 641a: only confirmed KEV (sure=true) counts as "attackers already use"
+      it.kevfix = it.kev && it.sure && !it.nofix;
     }
     const tier = (x) => (x.kev && x.sure ? 1 : x.sure && rankOf(x.level) >= 3 ? 2 : x.kev ? 3 : 4);
     items.sort((a, b) => tier(a) - tier(b) || rankOf(b.level) - rankOf(a.level) || b.sure - a.sure || b.devs.size - a.devs.size);
@@ -90,7 +91,8 @@ export function buildPlan(feed, model) {
     for (const it of items) { it.action = it.text; it.devices = it.devs; }
     items.info = [...info.values()];
     items.kevFixes = items.filter((x) => x.kevfix).length;          // report_plan.kev_fixes
-    items.kevHeld = items.filter((x) => x.kev && !x.kevfix).length;  // report_plan.kev_held
+    // NEXT 641a: only confirmed KEV (sure=true) counts in kevHeld, not possible (banner-only)
+    items.kevHeld = items.filter((x) => x.kev && x.sure && !x.kevfix).length;  // report_plan.kev_held
     // NEXT 366 (report_plan.kev_pairs): known-exploited CVEs once per device, not the fix lines. Every KEV row the plan
     // holds is one (CVE, device); a KEV finding that names one CVE adds its devices; banner-only KEV rows still count
     // when their banner item was dropped above (the CVE is still on the device: the possible list and Appendix H).

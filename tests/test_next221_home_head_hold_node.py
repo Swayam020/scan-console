@@ -24,8 +24,9 @@ assert HARNESS.count(_NOTES) == 1
 # a run stopped by hand: its end note (stopNote()), as the feed gives it; the head must not say it before the slot is read
 STOPPED = HARNESS.replace(_NOTES, "notes: [{ kind: 'stopped', text: 'The scan was stopped. The results are partial.' }], devices: new Map(), coverage: [] },")
 # NEXT 325b: plan.js counts the kev fixes on the array (items.kevFixes / kevHeld) and gives the held sentence (heldWords)
-PLAN = ("export const buildPlan = () => Object.assign([{ kev: true, kevfix: true, devs: new Map() }, { kev: true, kevfix: true, devs: new Map() },"
-        " { kev: false, devs: new Map() }], { kevFixes: 2, kevHeld: 0 });\n"
+# NEXT 641a: added sure property to indicate confirmed KEV (vs banner-only/possible)
+PLAN = ("export const buildPlan = () => Object.assign([{ kev: true, sure: true, kevfix: true, devs: new Map() }, { kev: true, sure: true, kevfix: true, devs: new Map() },"
+        " { kev: false, sure: false, devs: new Map() }], { kevFixes: 2, kevHeld: 0 });\n"
         f"export {{ heldWords }} from {json.dumps((UI / 'pages' / 'plan.js').as_uri())};\n")
 
 
@@ -63,6 +64,7 @@ def test_in_the_checking_window_the_headline_holds_its_figures(tmp_path):
 @needs_node
 def test_once_read_the_headline_gives_the_figures(tmp_path):
     out = _run(tmp_path)
+    # NEXT 641a: the test stub has only confirmed KEV (sure=true), so no possible clause in output
     assert unescape(out["h1"]) == "Three fixes from this scan. Two are for flaws attackers already use.", out
     assert out["lede"].startswith("9 devices found. 15 confirmed or likely vulnerability matches; 2 known-exploited"), out
 

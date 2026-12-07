@@ -120,8 +120,9 @@ def held_words(n: int, k: int, h: int) -> str:
     return f" {lead} attackers already use; no fix is released yet."
 
 
-def _headline(run_state: str, ran: bool, findings: list, n: int, k: int, h: int = 0) -> dict:
-    """home.js headline() for an ended run: `lead` + highlighted `hl` + `rest` (one highlighted phrase per page)."""
+def _headline(run_state: str, ran: bool, findings: list, n: int, k: int, h: int = 0, kp: int = 0) -> dict:
+    """home.js headline() for an ended run: `lead` + highlighted `hl` + `rest` (one highlighted phrase per page).
+    kp (NEXT 641a): count of possible-KEV items (banner-only) for the optional clause."""
     if run_state in STOP_NOTE:
         first = STOP_NOTE[run_state].split(".")[0] + "."
         words = first.split(" ")
@@ -135,7 +136,9 @@ def _headline(run_state: str, ran: bool, findings: list, n: int, k: int, h: int 
     second = ("" if not k else (" It is for a flaw attackers already use." if n == 1 else
                                 f" {'Both' if n == 2 else 'All'} are for flaws attackers already use.") if k == n
               else f" {num_word(k)} {_pl(k, 'is for a flaw', 'are for flaws')} attackers already use.")
-    return {"lead": "", "hl": first, "rest": second + held_words(n, k, h)}
+    # NEXT 641a: optional clause for possible KEV (version banner only, not confirmed)
+    possible_clause = "" if not kp else " One may be for a flaw attackers already use (version banner only, not confirmed)."
+    return {"lead": "", "hl": first, "rest": second + held_words(n, k, h) + possible_clause}
 
 
 def finding_means(rule, level) -> str:
@@ -210,6 +213,7 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict, kb=None
     # counts a known-exploited CVE once per device, not the k/h fix-line counts
     k = report_plan.kev_fixes(plan.items) if ran else 0
     h = report_plan.kev_held(plan.items) if ran else 0
+    kp = report_plan.kev_possible(plan.items) if ran else 0  # NEXT 641a: possible KEV count for the optional clause
     kev_pairs = plan.kev_pairs if ran else 0
     # R1 A1 (v1's action table, §9b item 12): a finding about SIEM agents and no device counts its agents, never "0 devices"
     agents: dict = {}
@@ -280,7 +284,7 @@ def plan_of(run, devices: list, findings: list, rows, vctx, areas: dict, kb=None
             "unchecked_why": None if ran else unchecked_why(run.state, areas.get("vulns"), True),
             "unchecked_plain": None if ran else unchecked_why(run.state, areas.get("vulns"), False),
             "reach": {"steps": steps, "all": everyone, "line": line},
-            "headline": _headline(run.state, ran, findings, n, k, h)}
+            "headline": _headline(run.state, ran, findings, n, k, h, kp)}
 
 
 def _worst_by_device(plan: dict) -> dict:

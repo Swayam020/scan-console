@@ -75,8 +75,14 @@ def kev_fixes(items: list) -> int:
 
 
 def kev_held(items: list) -> int:
-    """plan.js items.kevHeld: known-exploited plan problems with no fix released yet for their known-exploited flaws."""
-    return sum(1 for it in items if it.kev and not it.kevfix)
+    """plan.js items.kevHeld: confirmed KEV plan problems with no fix released yet for their known-exploited flaws.
+    NEXT 641a: only confirmed (sure=True) KEV items count, not possible (banner-only) ones."""
+    return sum(1 for it in items if it.kev and it.sure and not it.kevfix)
+
+
+def kev_possible(items: list) -> int:
+    """NEXT 641a: count of possible KEV items (banner-only, not confirmed)."""
+    return sum(1 for it in items if it.kev and not it.sure)
 
 
 def kev_pair_set(items: list, extra=()) -> set:
@@ -406,7 +412,8 @@ def _set_item_text(items, rows) -> None:
                 kr = [r for r in rows or [] if isinstance(r, dict) and r.get("device") in it.devs and r.get("kev")
                       and tier_of(r) == "confirmed"]
                 it.nofix = bool(kr) and all(is_no_fix(r) for r in kr)
-            it.kevfix = it.kev and not it.nofix
+            # NEXT 641a: only confirmed KEV (sure=True) counts as "attackers already use"
+            it.kevfix = it.kev and it.sure and not it.nofix
 
 
 def _disambiguate_titles(items) -> None:
