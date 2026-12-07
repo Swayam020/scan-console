@@ -10,7 +10,6 @@ clock and the load reader are fakes (no load generators, no real waiting).
 import json
 import math
 import re
-from pathlib import Path
 
 import pytest
 
@@ -364,16 +363,12 @@ def test_the_sentence_is_plain_and_never_claims_the_network_was_slow():
 
 # --- the raw keys stay out of every stage-count reader -------------------------------------------------
 
-def test_load_keys_are_in_the_one_hidden_tuple_and_its_js_twin():
+def test_load_keys_are_in_the_one_hidden_tuple():
+    """NEXT 458a: the old run page's HIDDEN_COUNTS and its app.js twin went with the page; the one tuple
+    every kept reader uses is scanengine.run.COUNTS_NOT_SHOWN."""
     from scanengine.run import COUNTS_NOT_SHOWN
     keys = {"load_1m", "load_5m", "load_15m", "load_cores"}
     assert keys <= set(COUNTS_NOT_SHOWN)
-    from app.views import HIDDEN_COUNTS
-    assert set(HIDDEN_COUNTS) == set(COUNTS_NOT_SHOWN)
-    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text()
-    listed = set(re.findall(r'"([^"]+)"', re.search(r"const HIDDEN_COUNTS = \[([^\]]*)\]", js).group(1)))
-    assert listed == set(COUNTS_NOT_SHOWN)
-    assert keys <= listed
 
 
 def test_the_cli_stage_line_and_both_report_pages_leave_the_raw_load_keys_out(tmp_path):

@@ -19,9 +19,12 @@ import time
 
 import pytest
 
-from app.console import load_run, runs_under, unreadable_runs
+from fastapi.testclient import TestClient
+
+from app.main import create_app
 from scanengine.run import RUN_ID_RE
 from scanengine.sitelock import LOCK_FILE, LockHeld, SiteLock, acquire
+from test_site import make_site
 
 SITE = "lab"
 
@@ -73,9 +76,11 @@ def test_no_run_listing_sees_the_lock_file_as_a_run(tmp_path):
     root = tmp_path / "runs"
     lock = acquire(root / SITE, shared=False)
     try:
-        assert load_run(lock_of(root / SITE)) is None
-        assert runs_under(root, SITE) == []
-        assert unreadable_runs(root, SITE) == []
+        (root.parent / "sites").mkdir()
+        make_site(root.parent / "sites", SITE)
+        client = TestClient(create_app(root, root.parent / "sites"), base_url="http://127.0.0.1:8765")
+        (site,) = client.get("/api/sites").json()["sites"]       # the console's run list (/ui)
+        assert site["runs"] == [] and site["latest_run"] is None
     finally:
         lock.release()
 

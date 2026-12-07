@@ -14,7 +14,7 @@ A held site is an answer the operator sees and can act on, never a stall and nev
 the report POST is a 409 naming the site, as is the analyst POST — `analyst.status: running` is a
 promise this process means to keep, so it is written under the same shared lock and refused before
 anything is written — and an analyst whose site a purge took after the request was accepted is one
-more `failed:` status line the run page already shows and can be asked again after. What a held site
+more `failed:` status line the analyst page already shows and can be asked again after. What a held site
 costs a request that finds the site free is one `flock`: the cases in `tests/test_web_report.py` and
 `tests/test_analyst_run.py` pin both writers unchanged, and are the "no lock held" half of this file.
 
@@ -148,7 +148,7 @@ def test_the_report_post_holds_the_site_while_it_writes_and_frees_it_afterwards(
         return pdf_path
 
     monkeypatch.setattr(report, "render_pdf", fake_pdf)
-    assert post(client, app).status_code == 303
+    assert post(client, app).status_code == 204
     # NEXT 168: both prints (report.pdf, then annex.pdf) run under the site lock
     assert seen == [DONE_ID, DONE_ID] and (run_dir / "report.pdf").is_file() and (run_dir / "annex.pdf").is_file()
     assert isinstance(acquire(site_dir(tmp_path), shared=False), SiteLock)   # free again
@@ -175,7 +175,7 @@ def test_a_scan_holding_the_site_shared_does_not_block_the_report_post(tmp_path,
         resp = post(client, app)
     finally:
         holder.release()
-    assert resp.status_code == 303
+    assert resp.status_code == 204
     assert (run_dir / "report.html").is_file() and (run_dir / "report.pdf").is_file()
 
 
@@ -200,8 +200,8 @@ def test_a_purge_holding_the_site_answers_the_analyst_post_with_409_and_writes_n
             assert not (run_dir / name).exists()                   # nothing was written into the site
     finally:
         holder.release()
-    page = client.get(f"/runs/{SITE}/{DONE_ID}").text
-    assert "Ask the analyst" in page                               # the button is still offered
+    page = client.get(f"/runs/{SITE}/{DONE_ID}/analyst").text
+    assert "Ask the analyst" in page                               # the button is still offered (the analyst page, NEXT 458a)
     assert ask(client, app).status_code == 303                     # the operator asks again …
     assert (run_dir / "analyst.status").read_text() == "done"      # … and this time it works
     assert isinstance(acquire(site_dir(tmp_path), shared=False), SiteLock)   # nothing was left held
@@ -211,7 +211,7 @@ def test_a_purge_that_walks_in_after_the_request_fails_the_analyst_the_operator_
         tmp_path, monkeypatch):
     """The other half of taking the lock twice: the request found the site free and wrote `running`,
     and a purge took the site in the moment before the thread started. That is one more status line,
-    the same channel as any other failure, so the run page shows a failed analyst and re-offers it
+    the same channel as any other failure, so the analyst page shows a failed analyst and re-offers it
     rather than a spinner nothing will ever end — and the model is never asked about a folder that is
     being emptied. `web_analyst.acquire` is the seam: the first acquire (the request) is the real one,
     the second (the thread) is the site a purge has just taken."""
@@ -231,8 +231,8 @@ def test_a_purge_that_walks_in_after_the_request_fails_the_analyst_the_operator_
     assert (run_dir / "analyst.status").read_text() == BUSY_ANALYST
     for name in ("analyst.json", "analyst.md", "analyst.raw.txt"):
         assert not (run_dir / name).exists()                       # nothing was written into the site
-    page = client.get(f"/runs/{SITE}/{DONE_ID}").text
-    assert f"Analyst {BUSY_ANALYST}" in page                       # the failure, on the run page …
+    page = client.get(f"/runs/{SITE}/{DONE_ID}/analyst").text
+    assert f"Analyst {BUSY_ANALYST}" in page                       # the failure, on the analyst page …
     assert "Ask the analyst" in page                               # … and asking again is offered
     assert client.get(f"/runs/{SITE}/{DONE_ID}/analyst/status").json() == {"status": BUSY_ANALYST}
     assert taken == [site_dir(tmp_path), site_dir(tmp_path)]       # the request, then the thread

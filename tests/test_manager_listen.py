@@ -153,7 +153,7 @@ def test_with_the_timer_row_removed_nothing_is_signalled_and_tools_gone_is_false
 def test_a_dead_engine_stop_kills_the_listener_group(runs_root, fake_proc):
     run_dir = plant_run(runs_root, RUN_ID, state="running", stages={"web": StageState(state="running")},
                         tools=listener_rows("/opt/tcpdump"))
-    (run_dir / "engine.pid").write_text("0\n")
+    (run_dir / "engine.pid").unlink()          # a dead engine: no pid proving one lives (0 is "cannot tell", round 3)
     (run_dir / "tool-pgids").write_text("5000\n")
     fake = fake_proc(leaders={5000}, exes={5000: "/usr/bin/timeout"},
                      argvs={5000: ["/usr/bin/timeout", "-s", "TERM", "-k", "5", "70", "/opt/tcpdump"]})

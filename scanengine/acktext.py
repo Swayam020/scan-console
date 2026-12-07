@@ -1,6 +1,6 @@
 """The one sentence that says what authorised a free run (D-24a, ONECLICK Task 5), read from the
 `authorisation` record run.json holds (scanengine.authority): the report's cover and the console's
-run page print it, so the two cannot word it differently."""
+Settings page print it, so the two cannot word it differently."""
 from datetime import datetime
 
 # the module's own month names, never the process locale's (strftime %b would follow a server set to another language)

@@ -55,6 +55,20 @@ class CloudRefusal(Exception):
         super().__init__(f"{code}: {detail}" if detail else code)
 
 
+def refusal_text(exc: CloudRefusal) -> str:
+    """The one rendering of a gate refusal: its message (the code and any fixed detail), nothing else.
+
+    Never a traceback and never frame locals (464b r3 carry): the frames of `run_account_gate`,
+    `read_aws_credentials` and `parse_helper_output` hold the source secret, the external id or the
+    helper's line as local variables, so a renderer that captured locals (traceback capture_locals,
+    rich show_locals or similar) would print them. This function reads neither chain field and its
+    text is clean, but a refusal may still carry a chain: `approval_stale` is raised inside its
+    `except` with `from None`, and a caller that runs the gate inside its own handler gets that
+    exception as an unsuppressed `__context__`. Never render a refusal with a traceback or
+    `exc_info`; the runner calls `run_account_gate` outside any `except` block (464c r2 nit 5)."""
+    return str(exc)
+
+
 @dataclass(frozen=True)
 class CloudBlock:
     """An engagement's approved cloud accounts and regions, normalised (sorted, each once)."""
@@ -444,6 +458,9 @@ HELPER_EXPIRY_DETAIL = ("the assumed session's expiry is outside the expected wi
                         "(check this machine's clock)")
 HELPER_REFUSED_DETAIL = "the account gate helper refused"
 HELPER_FAILED_DETAIL = "the account gate helper did not answer"
+# The runner's own refusals (the seam to §5's guard door): one code may pass through, and always with
+# THIS fixed detail, never the runner's text (which may hold the helper's line: 464c r2 minor 1).
+RUNNER_REFUSAL_DETAILS = {"helper_timeout": "the helper did not answer in time"}
 HELPER_OK_FIELDS = frozenset({
     "version", "ok", "account", "arn", "user_id", "access_key_id", "secret_access_key",
     "session_token", "expiration", "role_assumed",
@@ -716,12 +733,23 @@ def run_account_gate(site, eng, now, run_helper) -> GateResult:
                             additions_policy_sha256=pinned_additions_sha256(),
                             write_actions=SIMULATE_WRITE_ACTIONS)
     line = _BAD_PAYLOAD
+    passed_through = None
     try:
         line = run_helper(request, HELPER_TIMEOUT_SECONDS)
-    except CloudRefusal:
-        raise
+    except CloudRefusal as exc:
+        # only the CODE, and only one RUNNER_REFUSAL_DETAILS names: never the runner's own detail,
+        # which may carry the helper's line (the session secret on it). A subclass with no .code, an
+        # unknown code and a runner's other exception all become helper_failed with its fixed
+        # detail. The fresh refusal is raised after the block, so its chain never rides along
+        # either (464b r3 nit 3, 464c r2 minor 1).
+        code = getattr(exc, "code", None)
+        passed_through = (code if isinstance(code, str) and code in RUNNER_REFUSAL_DETAILS
+                          else "helper_failed")
     except Exception:  # broad: any runner failure is a named refusal, never its text
         pass
+    if passed_through is not None:
+        raise CloudRefusal(passed_through,
+                           RUNNER_REFUSAL_DETAILS.get(passed_through, HELPER_FAILED_DETAIL))
     if line is _BAD_PAYLOAD:
         # raised outside the except block: a TimeoutExpired or other exception's text never becomes __context__ (m4)
         raise CloudRefusal("helper_failed", HELPER_FAILED_DETAIL)

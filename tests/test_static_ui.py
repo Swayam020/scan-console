@@ -260,7 +260,7 @@ def test_frame_imports_the_scan_page_only_on_loopback():
     assert body.index("if (route === 'scan')") < body.index("if (!boot.snapshot)")   # a fresh machine has no finished scan
     assert "scanMod.mount(host, PAGE_CTX)" in body
     top = frame.split("function wireTop() {")[1].split("\n}\n")[0]
-    assert "scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState, callRefused: endTabCall })" in top
+    assert "scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState, callRefused: () => { endTabCall(); stopBox?.update(); }, stopAsked: () => { stopBox?.update(); } })" in top   # NEXT 468 r1: the refusal also has the top bar's Stop read again
     assert "Starting a scan from this page comes with a later release." not in frame   # the P1 Soon handler is gone
     assert "scanMod.runCard(scanState)" in frame and "scanState?.phase === 'running'" in frame
 
@@ -1057,9 +1057,10 @@ def test_next101_m3_a_409_is_its_own_toast_not_could_not_be_made():
     # NEXT 101 M3: a print already under way (a second tab, the 'slow' re-enable) is 409; say so
     net = (UI / "net.js").read_text()
     post = net[net.index("export const postForm"):]
-    # only the being-made 409 is 'busy': a purge, a still-running run or a ReportError 409 stays a failure
-    assert "if (r.status !== 409) return false;" in post and "r.json().catch(() => null)" in post
-    assert "j.detail.startsWith('a report is being made') ? 'busy' : false" in post
+    # only the being-made 409 is 'busy': a purge, a still-running run or a ReportError 409 is a failure, which since NEXT 458a
+    # carries the server's own detail ({detail}: tests/test_ui_reports_links_node.py runs it)
+    assert "r.json().catch(() => null)" in post
+    assert "if (r.status === 409 && d !== null && d.startsWith('a report is being made')) return 'busy';" in post
     assert post.index("r.json()") < post.index("'busy'")
     reports = (UI / "pages" / "reports.js").read_text()
     make = reports[reports.index("async function makeReport()"):]
@@ -1096,7 +1097,7 @@ def test_dashboard_card_links_to_the_live_dashboard():
     assert "data-call" not in own and "callBtn" not in own and "send(" not in own
     users = [f.name for f in list(UI.rglob("*.js")) + list(SCAN_PAGE_DIR.rglob("*.js"))
              if "postAnswer(" in f.read_text() and f.name != "net.js"]
-    assert sorted(users) == ["page.js", "runstop.js", "uistop.js"], users   # the two Stops (P2b) and the Scan page's click (item 9), loopback bundle
+    assert sorted(users) == ["page.js", "uistop.js"], users   # the /ui Stop (the run page's runstop.js went, 458a) and the Scan page's click (item 9)
 
 
 # -- T06A review (27 Nov): print keeps the run-state words; every font carries its licence; the CSS fetches nothing outside ----------
