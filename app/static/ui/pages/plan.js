@@ -66,7 +66,7 @@ export function buildPlan(feed, model) {
       const pr = [...it.prods], n = it.cves.size;
       if (it.text === FIX_LINE) it.text = fixLine(it.rows);   // item 4 #23: one CVE or many; NEXT 325: a no-fix row is never told to update
       it.nofix = it.rows.length > 0 && it.rows.every(model.isNoFix);   // NEXT 325b: no fix released for any of its rows (report_plan nofix)
-      it.kevfix = it.rows.some((r) => r.kev && !model.isNoFix(r));     // r1 NIT-1: a kev row a fix clears (report_plan kevfix)
+      it.kevfix = it.rows.some((r) => r.kev && honesty(r).confirmed && !model.isNoFix(r));     // NEXT 641a: only confirmed-tier KEV counts (report_plan kevfix)
       it.title = `${pr.length ? pr.slice(0, 2).join(' and ') + (pr.length > 2 ? ` and ${pr.length - 2} more` : '') : 'Affected software'}: ${plural(n, 'known vulnerability', 'known vulnerabilities')}`;
     }
     // NEXT 506 r1 (review 4e50552f minor): two raw package strings can share one short title

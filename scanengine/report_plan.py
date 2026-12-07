@@ -404,7 +404,7 @@ def _set_item_text(items, rows) -> None:
             if it.text == FIX_LINE:                                 # plan.js: one CVE or many (item 4 #23), no fix released (325)
                 it.text = fix_line(it.rows)
             it.nofix = bool(it.rows) and all(is_no_fix(r) for r in it.rows)   # plan.js it.nofix
-            it.kevfix = any(r.get("kev") and not is_no_fix(r) for r in it.rows)   # r1 NIT-1: a kev row a fix clears
+            it.kevfix = any(r.get("kev") and tier_of(r) == "confirmed" and not is_no_fix(r) for r in it.rows)   # NEXT 641a: only confirmed-tier KEV counts as "attackers already use"
             head = (" and ".join(pr[:2]) + (f" and {len(pr) - 2} more" if len(pr) > 2 else "")) if pr else "Affected software"
             it.title = f"{head}: {n} {'known vulnerability' if n == 1 else 'known vulnerabilities'}"
         else:
