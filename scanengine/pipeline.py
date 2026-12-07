@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import cast
 
 from scanengine import analyst, autofragile, cdn, estimate as estimates, giveups, exceptions as site_exceptions, \
-    hvread, inventory, listen, loadavg, report, rules, samehost, vulns
+    hvread, inventory, listen, loadavg, report, rules, samehost, selffix, vulns
 from scanengine.analyse import analyse
 from scanengine.analyst_validate import AnalystError
 from scanengine.grammar import Refused
@@ -329,10 +329,13 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
     state.intensity = asdict(clamp_to_ceiling(ctx.intensity)[0])   # the first save below records it
     blocked = _apply_recorded(state, ctx)   # why the deep stages may not run, or None
     listener = None
+    classifier = _self_fix_start(state, ctx)   # NEXT 624c2: wraps ctx.guard in record mode, else None
     try:
         listener = listen.begin(state, ctx)  # NEXT 495: the listener's thread, if this run listens (§6.1, MINOR 1)
-        blocked, vulns_devices = _stages(state, ctx, oui_table, registry, blocked, listener)
+        blocked, vulns_devices = _stages(state, ctx, oui_table, registry, blocked, listener, classifier)
     finally:
+        if classifier is not None:
+            state.self_fix = classifier.finish()   # §8: the record, even when a stage stopped the run
         if listener is not None:
             listener.finish()               # §6.4: the Event and the join on every exit path, before analyse
     final = state.stages["analyse"]
@@ -365,8 +368,38 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
     return state
 
 
+def _self_fix_start(state, ctx):
+    """NEXT 624c2: the classifier and its guard proxy, or None. Only `record` runs: the site load refuses `on`
+    until 624d, and a context without a site (a test, an import) records nothing. A classifier that cannot be
+    built is no classifier: self-fix must never fail a run."""
+    site = getattr(ctx, "site", None)
+    if getattr(site, "self_fix", "off") != "record":
+        return None
+    classifier = selffix.Classifier.open(ctx.guard, getattr(state, "tools", None) or {}, ctx.run_dir)
+    if classifier is None:
+        return None
+    ctx.guard = selffix.Observer(ctx.guard, classifier)
+    return classifier
+
+
+def _window_left(guard):
+    """The authorised window's seconds left, or None when unknown (the guard's own best effort)."""
+    try:
+        got = guard.window_left() if callable(getattr(guard, "window_left", None)) else None
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None
+    return got if type(got) in (int, float) else None
+
+
+def _self_fix_fold(classifier, name: str, stage) -> None:
+    """After a stage: its left-out quiet rows, the rows a failed or stopped stage lost (C4, never versions,
+    whose own failed rows say it), and the ports stage's observed `filtered_after_open` (§4.8). The record
+    call never raises (C6: the fragile stage's own rows stay out; the list is not widened)."""
+    classifier.fold(name, stage.counts, stage.state)
+
+
 def _stages(state, ctx, oui_table: dict, registry: dict, blocked: str | None,
-            listener: "listen.Listener") -> tuple[str | None, list | None]:
+            listener: "listen.Listener", classifier=None) -> tuple[str | None, list | None]:
     """The stage loop and the vulns step, moved out of run_pipeline so its own try/finally can end the listener
     (§6.4: finish after the vulns stage and before analyse). `blocked` is the first why-the-deep-stages-may-not-run
     reason, carried in and out; listener tracks the hand-off and Stop for the passive listener (NEXT 495)."""
@@ -374,6 +407,7 @@ def _stages(state, ctx, oui_table: dict, registry: dict, blocked: str | None,
     budget_s = getattr(ctx, "time_budget_s", None)
     used = 0.0                              # the counted stages' own monotonic durations (BUDGET_COUNTED)
     for name in STAGE_ORDER:
+        ctx.fix_until = ctx.fix_allowance = None
         stage = state.stages.get(name)
         if stage is None:
             continue
@@ -400,7 +434,9 @@ def _stages(state, ctx, oui_table: dict, registry: dict, blocked: str | None,
         try:
             cin = _counts_in(name, state, ctx)
             basis = cin.get("basis")
-            est = estimate(name, cin, ctx.intensity)
+            # NEXT 624c2 (§6): budget judgement on the current values, not the run's opening ones
+            live = classifier.current() if classifier is not None else None
+            est = estimate(name, cin, live or ctx.intensity)
         except Exception:  # broad: best effort: an estimate must never stop a scan stage; None means it runs
             est = None
         extra: dict[str, object] = {} if est is None else {"estimate_s": est}
@@ -456,11 +492,18 @@ def _stages(state, ctx, oui_table: dict, registry: dict, blocked: str | None,
         ctx.report_counts = report_counts
         ctx.revise_estimate = revise_estimate
         t0 = _monotonic()
+        if classifier is not None:              # NEXT 624c2 (§6, §8): the stage's own fix deadline and allowance
+            classifier.start_stage(name)
+            ctx.fix_until = selffix.fix_until(t0, _window_left(ctx.guard),
+                                              None if budget_s is None else budget_s - used)
+            ctx.fix_allowance = selffix.allowance(est)
         _attempt(stage, lambda: registry[name](ctx))
         if name in BUDGET_COUNTED:
             used += max(0.0, _monotonic() - t0)
         stage.finished = now_iso()
         stage.counts = dict(stage.counts or {}) | extra
+        if classifier is not None:
+            _self_fix_fold(classifier, name, stage)
         if name == "fragile":
             _fragile_record(state, ctx, stage)
         if name == "web":

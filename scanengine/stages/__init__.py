@@ -172,6 +172,11 @@ class StageContext:
     # None = the site's `listen:` is off (or an old context); the pipeline starts no thread then either way.
     listen_setup: object | None = None
     listen_skip: tuple[str, str] | None = None
+    # NEXT 624c2 (spec §6): the stage's one fix deadline (monotonic seconds, min of the window left and the
+    # budget left, None when neither is known) and the time a stage may spend on fixes (max(300 s, 25% of its
+    # estimate)). Both None when the classifier did not run; 624d's doors read them, 624c2 only sets them.
+    fix_until: float | None = None
+    fix_allowance: int | None = None
 
     @property
     def label(self) -> str:
