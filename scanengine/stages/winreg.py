@@ -22,9 +22,9 @@ import subprocess
 from scanengine.creds import CredError, read_one_line
 from scanengine.engagement import cred_hosts
 from scanengine.grammar import WINREG_INV_SCRIPT
-from scanengine.guard import secret_leaks
-from scanengine.stages import (StageContext, StageResult, confirmed_only, unusable_reason,
-                              usable)
+from scanengine.guard import QuietRefused, secret_leaks
+from scanengine.stages import (QUIET, StageContext, StageResult, confirmed_only, note_not_checked,
+                              quiet_snapshot, unusable_reason, usable, without_quiet)
 
 STAGE = "winreg"
 TOOL = "winreg-inv"
@@ -44,6 +44,26 @@ NOT_TRIED = "not tried: the run stopped"
 # the reader's fixed error set, in the order the reason line lists them
 ERROR_KINDS = ("auth-failed", "access-denied", "no-remote-registry", "smb-unreachable",
                "timeout", "other")
+
+
+def _quiet_now(ctx: StageContext, ip: str) -> bool:
+    """§4.5, read again before each call: an unreadable set counts as quiet (fail closed, never probe)."""
+    quiet = quiet_snapshot(ctx.guard)
+    return quiet is None or ip in quiet
+
+
+def _try_one(ctx: StageContext, ip: str, clause, password: str, quiet_rows: list[dict]) -> dict | None:
+    """The host's object, or None when it is quiet now. A mark that landed after the stage's read, or
+    a gate QuietRefused between the re-read and the call, is recorded quiet and makes no call: never a
+    failure and never the stage's timeout."""
+    if _quiet_now(ctx, ip):
+        quiet_rows.append({"item": ip, "why": QUIET})
+        return None
+    try:
+        return _read_one(ctx, ip, clause, password)
+    except QuietRefused:
+        quiet_rows.append({"item": ip, "why": QUIET})
+        return None
 
 
 def _fragile_in_clause(clause, scope) -> int:
@@ -206,6 +226,9 @@ def run(ctx: StageContext) -> StageResult:
     with_445 = _with_445(ctx)
     smb = _smb_rows(ctx)
     todo, not_tried, not_windows = _candidates(approved, with_445, smb, clause)
+    # NEXT 624b (§4.5): the stage-level filter, and again before each host's call below: a mark that
+    # lands between two hosts is filtered in the loop, never left to the (624c1) gate.
+    todo, quiet_rows = without_quiet(ctx.guard, todo)
     (ctx.run_dir / OUT_DIR).mkdir(exist_ok=True)      # the guard opens the log, it makes no folder
     # minor 4: a service password that sits inside an argument (user, domain, address, out path)
     # would make the guard refuse every host and paint the matching argument <redacted>, hinting
@@ -222,8 +245,10 @@ def run(ctx: StageContext) -> StageResult:
     try:
         while left:
             ip = left[0]
-            record = _read_one(ctx, ip, clause, password)
+            record = _try_one(ctx, ip, clause, password, quiet_rows)   # NEXT 624b (§4.5)
             left = left[1:]
+            if record is None:               # a mark that landed after the stage's read: not checked
+                continue
             hosts.append(record)
             kind = _failure_kind(record)
             if kind is not None:
@@ -247,6 +272,7 @@ def run(ctx: StageContext) -> StageResult:
                             + [{"ip": ip, "reason": OVER_MAX} for ip in not_tried])})
         counts = _counts(approved, todo, hosts, failed, fragile, not_windows,
                          len(left) + len(not_tried))     # cut short and over max are both "not tried"
+        note_not_checked(counts, quiet_rows)             # §4.5: left out, never failed, never a timeout
     if err is not None:
         err.counts = counts           # pipeline._attempt keeps a Stopped's counts (NEXT 255)
         raise err
