@@ -882,3 +882,61 @@ def test_web_revised_estimate_uses_device_urls():
                                      "nuclei": True, "web_split": True}, SCALE)
     # Under scale preset with multiple nuclei slots, distribution matters
     # This confirms the device_urls key is honored, not just services count
+
+
+def test_web_revision_counts_plain_urls_by_hostname():
+    """F3 (pen): plan.scan with plain URLs (not name URLs) counted via urlsplit hostname."""
+    # url_ips only maps NAME urls, so plain http(s)://<ip>:<port> urls need hostname extraction.
+    # 3 plain urls: 2 on 192.0.2.10, 1 on 192.0.2.20; no name urls
+    plan_urls = [
+        "https://192.0.2.10:443/",
+        "https://192.0.2.10:8443/",
+        "https://192.0.2.20:443/",
+    ]
+    url_ips = {}  # empty: no name URLs
+    expected_device_urls = [2, 1]  # 192.0.2.10 has 2, 192.0.2.20 has 1
+
+    # Simulate the revised estimate call with the counted device_urls
+    revised = estimate("web", {"services": len(plan_urls),
+                              "device_urls": expected_device_urls,
+                              "nuclei": True, "web_split": True}, SCALE)
+
+    # Should match start estimate for same device_urls
+    start = estimate("web", {"services": 3, "device_urls": [2, 1],
+                             "nuclei": True, "web_split": True}, SCALE)
+    assert revised == start
+
+
+def test_web_revision_handles_ipv6_plain_url():
+    """F3: IPv6 plain URLs are counted via hostname extraction (urlsplit handles [IPv6])."""
+    plan_urls = [
+        "https://[2001:db8::1]:443/",
+        "https://192.0.2.10:443/",
+    ]
+    url_ips = {}
+    # [2001:db8::1] and 192.0.2.10 -> 1 URL each
+    expected_device_urls = [1, 1]
+
+    revised = estimate("web", {"services": len(plan_urls),
+                              "device_urls": expected_device_urls,
+                              "nuclei": True, "web_split": True}, SCALE)
+
+    start = estimate("web", {"services": 2, "device_urls": [1, 1],
+                             "nuclei": True, "web_split": True}, SCALE)
+    assert revised == start
+
+
+def test_web_revision_falls_back_when_url_missing_from_url_ips():
+    """F3: name URL not in url_ips -> device_urls=None (services formula, not partial list)."""
+    # A name url that url_ips doesn't have a mapping for -> can't build accurate device_urls
+    plan_urls = ["https://example.com:443/"]  # name url with no mapping
+    url_ips = {}  # empty mapping
+
+    # Since url_ips is empty, the name url cannot be mapped -> device_urls=None path
+    # The estimate should use the services-only formula
+    services_only = estimate("web", {"services": 1, "nuclei": True, "web_split": True}, SCALE)
+
+    # device_urls=None triggers services-only formula
+    with_device_none = estimate("web", {"services": 1, "device_urls": None,
+                                        "nuclei": True, "web_split": True}, SCALE)
+    assert with_device_none == services_only

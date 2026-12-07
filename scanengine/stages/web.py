@@ -738,17 +738,26 @@ def run(ctx: StageContext) -> StageResult:
         # NEXT 641b: revise web estimate once carry planning shows how many services to really scan
         if plan.carried:  # only revise when some were carried (plan.scan is fewer than original)
             elapsed = int(time.monotonic() - stage_t0)
-            # Compute the same device_urls shape as the stage-start estimate uses (pipeline._exact_inputs)
-            # so the revised estimate matches the model that would be used for the same input count.
+            # Compute the same device_urls shape as the stage-start estimate (pipeline._exact_inputs).
+            # url_ips maps only NAME urls; plain urls (scheme://<ip>:<port>) need hostname extraction.
             scan_device_urls: dict[str, int] = {}
+            device_urls_valid = True
             for url in plan.scan:
-                ip = (url_ips or {}).get(url)
+                ip = (url_ips or {}).get(url)  # name url -> ip
+                if ip is None:
+                    # plain url: extract hostname (an IP address, IPv6 included)
+                    parts = urlsplit(url)
+                    ip = parts.hostname
                 if ip:
                     scan_device_urls[ip] = scan_device_urls.get(ip, 0) + 1
+                else:
+                    # Cannot map this url to a device -> fall back to services formula
+                    device_urls_valid = False
+                    break
             revised = stage_estimate("web",
                                      {"services": len(plan.scan),
-                                      "device_urls": list(scan_device_urls.values()),
-                                      "nuclei": bool(ctx.profile.get("nuclei", False)),
+                                      "device_urls": list(scan_device_urls.values()) if device_urls_valid else None,
+                                      "nuclei": nuclei,
                                       "web_split": per_device},
                                      ctx.intensity)
             if revised is not None:
