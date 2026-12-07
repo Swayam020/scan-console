@@ -50,6 +50,7 @@ from (giveups.REGEX_VERSIONS); any other version makes the calls exactly as befo
 give_up_budget, give_up_stopped (one row per socket, with the call it stopped in), give_up_skipped_calls/_urls.
 """
 import contextlib
+import ipaddress
 import subprocess
 import threading
 import time
@@ -745,9 +746,18 @@ def run(ctx: StageContext) -> StageResult:
             for url in plan.scan:
                 ip = (url_ips or {}).get(url)  # name url -> ip
                 if ip is None:
-                    # plain url: extract hostname (an IP address, IPv6 included)
-                    parts = urlsplit(url)
-                    ip = parts.hostname
+                    # plain url: extract hostname (must be a valid IP address, IPv6 included)
+                    try:
+                        parts = urlsplit(url)
+                        host = parts.hostname
+                        # F4a: accept valid IP address only (ipaddress.ip_address validates)
+                        # multi-address NAME urls are not IPs -> falls back to services formula
+                        if host:
+                            ipaddress.ip_address(host)  # raises ValueError if not an IP
+                            ip = host
+                    except (ValueError, TypeError):
+                        # F4b: malformed URL, non-IP hostname, or urlsplit raised -> fallback
+                        ip = None
                 if ip:
                     scan_device_urls[ip] = scan_device_urls.get(ip, 0) + 1
                 else:
