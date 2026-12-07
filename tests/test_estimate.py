@@ -31,6 +31,12 @@ THOUSAND = {"discover": {"targets": 1024}, "ports": {"hosts": 1000, "ports": 100
             "versions": {"with_open": 700}, "web": {"with_open": 700, "web_split": True},
             "tls": {"with_open": 700}}
 
+# NEXT 641b: office counts from the 7 Dec run (16 web services, 11 carried -> 5 scanned)
+OFFICE_WEB_16_SERVICES = {"with_open": 16, "services": 16, "web_split": True}
+OFFICE_WEB_5_SERVICES = {"with_open": 5, "services": 5, "web_split": True}
+# vulns: office run 7 Dec had ~11 hosts with open ports, actual 10-11s
+OFFICE_VULNS = {"with_open": 11}
+
 
 def total(counts: dict, i) -> int:
     return sum(estimate(stage, c, i) for stage, c in counts.items())
@@ -743,3 +749,43 @@ def test_quick_bills_the_name_urls_httpx_probes():                  # NEXT 72 re
     assert estimate("web", c | {"device_urls": [6]}, SCALE) == math.ceil(6 * 28 / 91)
     assert estimate("web", c | {"device_urls": [6]}, SCALE) > estimate("web", c, SCALE)
     assert estimate("web", c | {"device_urls": "6"}, SCALE) == estimate("web", c, SCALE)
+
+
+# NEXT 641b: test the fixed behavior -------------------------------------------------
+
+def test_web_estimate_uses_scanned_count_when_carried_known(tmp_path, monkeypatch):
+    """Web: bill only 5 services (not 16) when 11 of 16 are carried from baseline.
+
+    The fix is in pipeline._exact_inputs via _baseline_web_counts which passes
+    scanned count as "services" instead of total count. Estimate should use that.
+    Using TODAY intensity because SCALE uses many slots and doesn't vary until services > slots.
+    """
+    # Using TODAY (1 slot) since SCALE (16 slots) doesn't vary until services > 16
+    from scanengine.intensity import TODAY
+    # When pipeline detects baseline has carried services, it passes scanned count as services
+    cin = {"with_open": 16, "services": 5, "web_split": True}
+    est = estimate("web", cin, TODAY)
+    # TODAY: 5 services -> ~659s, 16 services -> ~2107s
+    # Should be closer to 5 services worth
+    assert est <= 800  # roughly 5 services worth
+
+
+def test_web_estimate_unchanged_when_baseline_unknown(tmp_path, monkeypatch):
+    """Web: estimate unchanged when baseline doesn't exist (no carried info)."""
+    # Without baseline, pipeline passes regular "services" count (no effective_services)
+    # Using TODAY to show service count difference
+    from scanengine.intensity import TODAY
+    cin = {"with_open": 16, "services": 16, "web_split": True}
+    est = estimate("web", cin, TODAY)
+    # TODAY: 16 services -> ~2107s
+    assert est >= 2000  # roughly 16 services worth
+
+
+def test_vulns_estimate_within_2x_of_actual():
+    """Vulns: estimate within 2x of actual 10-11s for 11 hosts (actual office run 7 Dec)."""
+    # At office scan (7 Dec): 11 hosts, actual 10-11s
+    # Estimate should be around 10-11s, definitely within 2x (not 111s like before)
+    est = estimate("vulns", OFFICE_VULNS, SCALE)
+    # If calibrated correctly, estimate should be ~10-11s (not 111s)
+    assert est <= 22  # within 2x of 11s
+    assert not over_twice(est, 11)  # over_twice should be False
