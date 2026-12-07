@@ -953,14 +953,18 @@ def test_finish_isolation_and_an_nmap_call_is_not_delayed(tmp_path, monkeypatch)
                                       "discover.log", timeout=30, exclusive=True)
 
     finish = threading.Event()
+    before = pgids(tmp_path / "run")
     lt = threading.Thread(target=listener)
     lt.start()
-    assert wait_for(lambda: pgids(tmp_path / "run"))
+    assert wait_for(lambda: pgids(tmp_path / "run") != before)    # this thread's own chunk process, not an older pid
     nt = threading.Thread(target=nmap_call)
     at = time.monotonic()
     nt.start()
     assert wait_for(started.exists, timeout=5)
-    assert wait_for(listener_side.exists, timeout=5)              # side is written after the pcap: the chunk to cut has content
+    # side is written last (after the pcap is flushed to the memfd), so once it exists the chunk has content to cut:
+    # setting finish earlier cut an empty memfd and the decoder never ran (suite next623b/next624b, 7 Dec). Bounded
+    # 10 s, not a sleep: a loaded VM only delays the wait, it cannot skip the content.
+    assert wait_for(listener_side.exists, timeout=10)
     assert time.monotonic() - at < 3 and lt.is_alive()           # the listener's slot is its own family
     finish.set()
     lt.join(20)

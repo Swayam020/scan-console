@@ -10,6 +10,7 @@ import ast
 import copy
 import hashlib
 import json
+import re
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -304,6 +305,37 @@ def _timed(devs, table, roles):
     t0 = time.thread_time()                       # the pass's own CPU: a loaded VM or xdist neighbours do not count
     likely_roles.timeline(devs, ready=STD[:-2], fragile_judged=True, rules=table, role_rules=roles)
     return time.thread_time() - t0
+
+
+# A fixed regex + allocation loop, a same-thread yardstick for the test below (NEXT 638): an absolute thread-CPU cap
+# flaked at load ~30 (0.599 s over 0.101 s quiet, suite 7 Dec) because an oversubscribed VM inflates even thread time
+# (cache/TLB pressure, more cycles per operation). This loop does the same kind of work (regex over strings, list/dict
+# churn, a working set larger than L2), so the same load inflates both and the RATIO stays usable, while a 10x slower
+# pass body raises the ratio 10x without moving the yardstick.
+_REF_WORDS = ([f"HOST-{i}-windows-server-2019-{i * 7 % 1000}" for i in range(2000)]
+              + ["DC01", "WS-7", "Windows Server 2019 Standard", "Hikvision", "printer", "linux server"] * 1800)
+_REF_PATTERNS = tuple(re.compile(p) for p in
+                      (r"^dc\d+$", r"win(?:dows)?", r"server", r"linux", r"cam|hikvision", r"^ws-?\d+$"))
+
+
+def _reference_cpu(rounds=5):
+    """The yardstick's own cheapest thread CPU over `rounds` runs: never an input of the code under test."""
+    best = None
+    for _ in range(rounds):
+        t0 = time.thread_time()
+        hits = []
+        for word in _REF_WORDS:
+            for pattern in _REF_PATTERNS:
+                match = pattern.search(word)
+                if match:
+                    hits.append((word, match.start()))
+        tally = {}
+        for i, (word, _) in enumerate(hits):
+            key = word[-4:]
+            tally[key] = tally.get(key, 0) + i
+        spent = time.thread_time() - t0
+        best = spent if best is None else min(best, spent)
+    return best
 
 
 def _count_matches(monkeypatch, devs, table, roles):
@@ -939,9 +971,11 @@ def test_red12_varied_devices_the_feeds_pass_has_a_measured_cap(monkeypatch):
     label adds about 159): the same seeded pass now makes 10142 matches (3042 likely-table) - at most one more per
     likely-table evaluation per new rule, never an extra pass. Time on a shared VM is not steady (a fixed reference loop read 46-127 ms
     quiet), so the cap is on the work: at most 11360 matches (~1.12x the new measured value, the same headroom as 10000
-    over 8899), plus a loose 0.5 s CPU guard. The count catches an algorithmic loss (the unchanged-stage skip, a re-scan
-    per stage), not constant factors: r1 without the hit reuse made 9292 matches; the vendor patterns compiled once only
-    show in time, which the CPU guard bounds loosely. The pass runs only when a stage finishes or a done stage's data
+    over 8899). The count catches an algorithmic loss (the unchanged-stage skip, a re-scan per stage), not constant
+    factors: r1 without the hit reuse made 9292 matches; the vendor patterns compiled once only show in time. That time
+    is bounded against a same-thread yardstick (_reference_cpu), not an absolute cap (NEXT 638: the old 0.5 s cap flaked
+    at load ~30, 0.599 s). Quiet on the merged base, 7 Dec: pass ~151 ms, yardstick ~17.5 ms, ratio ~8.6; the cap is
+    60x the yardstick (7x quiet), and an exactly 10x slower pass body makes the ratio ~82 and fails (checked 7 Dec). The pass runs only when a stage finishes or a done stage's data
     changes (r3: the memo compares stripped views), never for a stage still streaming its findings
     (test_r3_findings_of_a_stage_not_done_yet_do_not_rerun_the_pass)."""
     devs = _varied()
@@ -955,7 +989,9 @@ def test_red12_varied_devices_the_feeds_pass_has_a_measured_cap(monkeypatch):
     monkeypatch.setattr(likely_roles, "matches", lm)
     monkeypatch.setattr(rules, "matches", rm)
     best = min(_timed(devs, table, roles) for _ in range(5))
-    assert best < 0.5, best
+    reference = _reference_cpu()
+    assert best <= 60 * reference, (best, reference)        # NEXT 638: load-normalised, still catches a 10x slower body
+    assert best < 3.0, best                                 # a hang backstop whatever the machine's speed
 
 
 def test_r3_findings_of_a_stage_not_done_yet_do_not_rerun_the_pass(tmp_path, monkeypatch):
