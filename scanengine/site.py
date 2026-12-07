@@ -333,6 +333,9 @@ class Site:
     # site.yml `default_login_read: true` (NEXT 409, CAM-DEFLOGIN-1N): the vendor default-login read
     # runs only on a site that turned it on, on Swayam's go; absent, null or false is off (no read)
     default_login_read: bool = False
+    # site.yml `listen: true` (NEXT 495, §2): the passive listener runs only on a site that turned it on;
+    # absent, null or false is off, and a v1 default of off is binding (Swayam, 6 Dec: §14 defaults)
+    listen: bool = False
     # site.yml `time_budget_minutes: <n>` (NEXT 277, TIME-BUDGET-S-30N), in seconds; None = no budget, today's run
     time_budget_s: int | None = None
     # site.yml `fragile_mode`, `fragile_deep`, `fragile_ot_light`, `fragile_budget_minutes` (NEXT 343 T9); the cautious
@@ -516,6 +519,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
     no_deny_list = _no_deny_list(cfg.get("no_deny_list"), f)
     hypervisor_read = _hypervisor_read(cfg.get("hypervisor_read"), f, raw_text)
     default_login_read = _default_login_read(cfg.get("default_login_read"), f, raw_text)
+    listen = _listen_read(cfg.get("listen"), f, raw_text)
     time_budget_s = _time_budget(cfg.get("time_budget_minutes"), raw_text, f)
     try:
         # read by hand like report.*, with its own unknown-key check (site.yml has none overall)
@@ -569,7 +573,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
                 report_cover_note=report_text["cover_note"],
                 notices=notices, coverage=coverage, retention=retention,
                 extra_ports=extra_ports, no_deny_list=no_deny_list, hypervisor_read=hypervisor_read,
-                default_login_read=default_login_read,
+                default_login_read=default_login_read, listen=listen,
                 time_budget_s=time_budget_s, fragile=fragile,
                 cloud_deny=cloud_deny, cloud_cred=cloud_cred, creds=creds)
 
@@ -847,6 +851,24 @@ def _default_login_read(value, f, text: str) -> bool:
     m = _LOGIN_READ_LINE.match(lines[0]) if len(lines) == 1 else None
     if not isinstance(value, bool) or m is None or m.group(1) != ("true" if value else "false"):
         raise SiteError(f"{f}: default_login_read must be the word true or false, on one line, got {value!r}"
+                        + (f" ({len(lines)} lines name it)" if len(lines) > 1 else ""))
+    return value
+
+
+_LISTEN_KEY = re.compile(r"^listen\b.*$", re.MULTILINE)
+_LISTEN_LINE = re.compile(r"\Alisten:[ \t]*(true|false)[ \t]*(#.*)?\r?\Z")
+
+
+def _listen_read(value, f, text: str) -> bool:
+    """site.yml's optional `listen:` (NEXT 495, §2): the same strict rule as hypervisor_read — the literal word true
+    or false only, on exactly one line; absent or null is off. Anything else refuses the site (a "yes" or 1 never
+    starts a capture by accident), and the v1 default is off (Swayam, 6 Dec: §14 defaults)."""
+    if value is None:
+        return False
+    lines = _LISTEN_KEY.findall(text)
+    m = _LISTEN_LINE.match(lines[0]) if len(lines) == 1 else None
+    if not isinstance(value, bool) or m is None or m.group(1) != ("true" if value else "false"):
+        raise SiteError(f"{f}: listen must be the word true or false, on one line, got {value!r}"
                         + (f" ({len(lines)} lines name it)" if len(lines) > 1 else ""))
     return value
 
