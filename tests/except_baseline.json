@@ -2,7 +2,7 @@
  "files": {
   "app/manager.py": 0,
   "scanengine/guard.py": 3,
-  "scanengine/pipeline.py": 5
+  "scanengine/pipeline.py": 2
  },
  "paths": [
   "scanengine",

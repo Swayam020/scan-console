@@ -318,13 +318,12 @@ def _fragile(c: dict, i: Intensity) -> int | None:
 _MODELS = {"discover": _discover, "ports": _ports, "versions": _versions, "web": _web, "tls": _tls, "fragile": _fragile, "report": _report}
 
 
-# vulns (NEXT 513, NEXT 641b): the local KB lookup. Original calibration: 380 s for 62 hosts with
-# open ports (one network, one KB size: UNKNOWN-ENV-30N). Re-calibrated on office scan 2026-12-07:
-# 10-11 s actual for 11 open hosts -> ~1 s per host. The lookup's per-service SQLite work dominates,
-# and a service only exists on a host with an open port, so `with_open` is the count this model
-# follows (a share of the open hosts, as versions/web/tls do). The stage records its own split
-# (inventory_build_s / lookup_s) so this can be re-measured.
-VULNS_S_PER_OPEN_HOST = 10 / 11  # re-calibrated on 2026-12-07 office scan
+# vulns (NEXT 513): the local KB lookup. The one calibration point is measured on one real run:
+# 380 s for 62 hosts with open ports (one network, one KB size: UNKNOWN-ENV-30N). The lookup's
+# per-service SQLite work dominates, and a service only exists on a host with an open port, so
+# `with_open` is the count this model follows (a share of the open hosts, as versions/web/tls do).
+# The stage records its own split (inventory_build_s / lookup_s) so this can be re-measured.
+VULNS_S_PER_OPEN_HOST = 380 / 62
 
 
 def _vulns(c: dict, i: Intensity) -> int | None:

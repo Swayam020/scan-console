@@ -250,18 +250,7 @@ def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
                 names = len(ctx.scope.name_addresses.names_for(ip))
                 bare = 1 if ctx.scope.in_site(ip) or not names else 0
                 per_device[ip] = per_device.get(ip, 0) + bare + names
-            total_services = len(cands)
-            # NEXT 641b: if a valid baseline exists, use its carried/scanned split to estimate only
-            # the services that will really be probed (not carried forward from a previous run)
-            baseline_counts = _baseline_web_counts(ctx)
-            if baseline_counts is not None:
-                carried, scanned = baseline_counts
-                # total = carried + scanned; we bill only the scanned ones
-                effective_services = scanned
-            else:
-                effective_services = total_services
-            return {"services": effective_services, "device_urls": list(per_device.values()),
-                    "basis": "exact", "web_total_services": total_services}
+            return {"services": len(cands), "device_urls": list(per_device.values())}
         if name == "tls":
             from scanengine.stages import tls
             todo = tls.targets(ctx)
@@ -285,33 +274,6 @@ def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
     except Exception:  # broad: best effort: an unreadable run file gives no exact count; the caller uses the spec shares
         return None
     return None
-
-
-def _baseline_web_counts(ctx: StageContext) -> tuple[int, int] | None:
-    """Read the previous run's web-services.json to get (carried, scanned) counts.
-    Returns None if no valid baseline exists or the file cannot be read."""
-    if not ctx.profile_name or ctx.full_web:
-        return None
-    try:
-        from scanengine.webcarry import load_baseline  # broad: optional module may not exist
-    except Exception:
-        return None
-    # load_baseline needs templates info - pass empty dict if unavailable
-    try:
-        baseline, why = load_baseline(ctx.run_dir, ctx.label, ctx.profile_name, None, templates={},
-                                      scope_sha256=ctx.scope_sha256)  # broad: baseline may be invalid
-        if baseline is None:
-            return None
-    except Exception:
-        return None
-    # baseline run is valid; count carried vs scanned from its web-services.json
-    try:
-        services = json.loads((ctx.run_dir.parent / baseline.run_id / "web-services.json").read_text())  # broad: malformed JSON or missing file
-        carried = sum(1 for v in services.values() if v.get("carried_from"))
-        scanned = sum(1 for v in services.values() if not v.get("carried_from"))
-        return carried, scanned
-    except Exception:
-        return None
 
 
 def _seconds(stage) -> int | None:
