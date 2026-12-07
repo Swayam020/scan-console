@@ -66,6 +66,7 @@ import json
 from scanengine import giveups, webcarry, webgroup
 from scanengine.estimate import estimate as stage_estimate
 from scanengine.grammar import NUCLEI_RAW_KEYS
+from scanengine.guard import Stopped
 from scanengine.intensity import slots_of
 
 from scanengine.nuclei_pass_a import (
@@ -769,8 +770,6 @@ def run(ctx: StageContext) -> StageResult:
                                                  if webcarry.line_service_url(o) not in plan.carried)}
         # NEXT 641b: revise web estimate once carry planning shows how many services to really scan
         if plan.carried:  # only revise when some were carried (plan.scan is fewer than original)
-            # local import: the guard module imports the stages package (see _no_raw)
-            from scanengine.guard import Stopped
             try:
                 elapsed = int(time.monotonic() - stage_t0)
                 # Compute the same device_urls shape as the stage-start estimate (pipeline._exact_inputs).

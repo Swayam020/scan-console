@@ -292,7 +292,8 @@ def _counts(approved, todo, hosts, failed, fragile, not_windows,
     every scalar, and "not_checked" (a list of rows, added by note_not_checked) when a host was left
     out quiet. `attempted` is the hosts the stage set out to read, minus any the per-host re-read or
     gate found quiet (a not_checked row). On a cut the untried rest stays in attempted and is also
-    counted in not_tried."""
+    counted in not_tried; not_tried also holds the over-max hosts (:161, :276), which attempted never
+    counts."""
     counts: dict[str, int | list] = {
         "approved": len(approved),
         "attempted": len(todo) - quiet_dropped,
