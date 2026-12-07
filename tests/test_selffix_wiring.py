@@ -21,13 +21,13 @@ import pytest
 from helpers import FakeGuard, make_ctx, nmap_xml, tool_infos, xhost, xport
 from scanengine import pipeline, report, report_main, selffix
 from scanengine.area_words import CHECKED
-from scanengine.intensity import TODAY
+from scanengine.intensity import TODAY, Intensity
 from scanengine.pipeline import run_pipeline
 from scanengine.report_main import WORST_WORD, _no_fix_word, not_reached
 from scanengine.stages import StageResult, ports
 from test_pipeline import new_state, ok, setup
 from test_selffix_classifier import GIVEUP, TOOLS, StubGuard
-from test_stages import naabu_then_nmap
+from test_stages import LIVE, naabu_then_nmap
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
 GIVE = "Skipped 192.0.2.10:80 from target list as found unresponsive 2 times\n"
@@ -117,7 +117,11 @@ def test_the_stage_gets_its_fix_deadline_and_allowance(tmp_path, monkeypatch):
     assert t_before + 120 <= seen["fix_until"] <= time.monotonic() + 120
 
 
-def test_the_budget_judgement_reads_the_lowered_values(tmp_path, monkeypatch):
+def test_the_budget_judgement_reads_the_guards_current_values(tmp_path, monkeypatch):
+    """MINOR-1 (spec §6 :364): the judgement asks `ctx.guard.current_intensity()` each stage, never
+    the classifier's simulated table. The six timeouts make the classifier record a cut to 150 in
+    `record` mode while the guard stays at 300; then the fake lowers itself to 120 the way a 624d
+    door would, and the ports judgement must follow the guard: 120, not the classifier's 150."""
     run = setup(tmp_path)
     fake = FakeGuard(run)
 
@@ -142,13 +146,16 @@ def test_the_budget_judgement_reads_the_lowered_values(tmp_path, monkeypatch):
                 c.guard.call("nmap", ["-sT", f"192.0.2.{10 + n}"], f"ports/p{n}.log", timeout=30)
             except subprocess.TimeoutExpired:
                 pass
+        fake.current_intensity = lambda: Intensity(port_rate=120)
         return StageResult("done")
 
     run_pipeline(new_state(["discover", "ports"]), ctx, {}, {"discover": discover, "ports": ok()})
-    assert seen == [("discover", 300), ("ports", 150)]
+    assert seen == [("discover", 300), ("ports", 120)]
 
 
-def test_a_failed_stage_still_records_the_quiet_addresses_it_lost(tmp_path):
+def test_a_failed_stage_records_no_quiet_row_it_did_probe(tmp_path):
+    """MINOR-3: under `record` the web stage did probe the addresses, so its failure derives no
+    "not checked" row; 624d's `on` run keeps them (classifier test C4 holds that half)."""
     run = setup(tmp_path)
     fake = FakeGuard(run)
     fake.handler = handler_that_writes_giveups(run)
@@ -163,9 +170,89 @@ def test_a_failed_stage_still_records_the_quiet_addresses_it_lost(tmp_path):
 
     finished = run_pipeline(state, ctx, {}, {"discover": nuclei_stage(2), "ports": ok(), "web": web})
     assert finished.stages["web"].state == "failed"
-    assert {"stage": "web", "item": "192.0.2.10", "why": "quiet"} in finished.self_fix["not_checked"]
-    # and never a row for a stage the classifier keeps out (versions says so itself; fragile is out)
+    assert finished.self_fix["not_checked"] == []
     assert all(row["stage"] != "fragile" for row in finished.self_fix["not_checked"])
+
+
+# --- pen R2b MINOR-6: one real stage, three settings; main's behaviour is the golden --------------------------------
+
+GOLDEN_TOP = 1000
+
+
+def golden_ports(tmp_path, tag, site):
+    """The real ports stage through the pipeline on canned tools: its argv, its stable counts and the
+    report's appendix gaps. `site` None is main (no `self_fix` key at all)."""
+    base = tmp_path / tag
+    base.mkdir()
+    run = setup(base)
+    (run / "hosts.json").write_text(json.dumps(LIVE))
+    fake = naabu_then_nmap(
+        run, [("192.0.2.2", 445), ("192.0.2.2", 22), ("192.0.2.3", 443)],
+        xml=nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh") + xport(445, "microsoft-ds")),
+                     xhost("192.0.2.3", ports=xport(443, "https"))))
+    ctx = make_ctx(run, fake, profile={"top_ports": GOLDEN_TOP},
+                   tools=tool_infos("nmap", "naabu"))
+    if site is not None:
+        ctx.site = site
+    state = run_pipeline(new_state(["discover", "ports"]), ctx, {},
+                         {"discover": ok(), "ports": ports.run})
+    counts = {k: v for k, v in state.stages["ports"].counts.items()
+              if k not in ("actual_s", "auto_fragile_s") and not k.startswith("load_")}
+    return list(fake.calls), counts, report._scan_gaps(state)
+
+
+def test_14_the_golden_is_mains_for_off_and_record(tmp_path):
+    """MINOR-6: `off` sends and records exactly what main does; `record` sends the same argv (it wraps
+    the guard but changes no argument) and its report is main's too. Only the run.json `self_fix`
+    record differs, and this test does not compare that."""
+    main = golden_ports(tmp_path, "main", None)
+    off = golden_ports(tmp_path, "off", SimpleNamespace(self_fix="off"))
+    record = golden_ports(tmp_path, "record", record_site())
+    assert main[0] == off[0] == record[0]        # argv
+    assert main[1] == off[1] == record[1]        # stable counts
+    assert main[2] == off[2] == record[2]        # the report's appendix gaps
+    assert len(main[0]) == 3                     # the golden really ran the real stage
+
+
+# --- pen R2b NIT-2/NIT-3: the pipeline leaves nothing behind --------------------------------------------------------
+
+def test_nit2_a_raising_finish_does_not_skip_the_listeners_finish(tmp_path, monkeypatch):
+    """NIT-2 (mutant O23): `classifier.finish()` has its own try, so its raise never skips
+    `listener.finish()`."""
+    run = setup(tmp_path)
+    fake = FakeGuard(run)
+    ctx = make_ctx(run, fake)
+    ctx.site = record_site()
+    finished = []
+
+    class StubListener:
+        def finish(self, timeout=None):
+            finished.append("finish")
+
+        def handoff_done(self, failed):
+            pass
+
+    monkeypatch.setattr(pipeline.listen, "begin", lambda state, ctx: StubListener())
+
+    def boom(self):
+        raise RuntimeError("record")
+
+    monkeypatch.setattr(selffix.Classifier, "finish", boom)
+    state = run_pipeline(new_state(["discover"]), ctx, {}, {"discover": ok()})
+    assert state.self_fix is None
+    assert finished == ["finish"]
+
+
+def test_nit3_the_fix_deadline_does_not_outlive_the_stage_loop(tmp_path):
+    """NIT-3 (mutant O19): wazuh is the last name in STAGE_ORDER, so no later iteration clears its
+    deadline; after the loop both values must be None."""
+    run = setup(tmp_path)
+    fake = FakeGuard(run)
+    fake.window_left = lambda: 120.0
+    ctx = make_ctx(run, fake)
+    ctx.site = record_site()
+    run_pipeline(new_state(["wazuh"]), ctx, {}, {"wazuh": ok()})
+    assert ctx.fix_until is None and ctx.fix_allowance is None
 
 
 # --- the client report and the console --------------------------------------------------------------------------
@@ -230,18 +317,53 @@ def test_the_console_keeps_only_rows_that_are_dicts():
 # spec §9.3c's list, with the line numbers shifted by the parts built since (checked by the AST walk):
 # versions per-host (was versions.py:117), ports confirm (387), login (109), pipeline's loud clause
 # (106), the tier build (628) and a hypervisor read (701), the web pool abort (1066).
+# MINOR-10 (spec §9.3c): the allow-list is the WHOLE set of broad handlers in the files 624d's
+# `except QuietRefused` clauses touch, per qualified function, as a multiset (two `except Exception`
+# in one function are two entries). Exact equality: a new `except Exception` anywhere in one of these
+# files fails this test until it is named here deliberately (mutant O30). `Refused`, `QuietRefused`
+# and `InputRefused` count as broad too: a handler naming one can swallow a refusal.
+BROAD_REFUSAL_TYPES = frozenset({"Refused", "QuietRefused", "InputRefused", "Exception",
+                                 "BaseException", "<bare>"})
+
 ALLOW = {
-    "scanengine/stages/versions.py": {"one": [{"Exception"}]},
-    "scanengine/stages/ports.py": {"_confirm": [{"Refused"}]},
-    "scanengine/stages/login.py": {"run": [{"Refused"}]},
-    "scanengine/pipeline.py": {"_attempt": [{"Refused"}, {"Exception"}],
-                               "_tier_build": [{"Refused"}, {"Exception"}],
-                               "worker": [{"Exception"}]},
-    "scanengine/stages/web.py": {"run": [{"BaseException"}]},
+    "scanengine/stages/versions.py": {
+        "_keep_finished": [["Exception"]],
+        "_run_per_host.one": [["Exception"]],
+        "_stopped_with_finished": [["Exception"]],
+    },
+    "scanengine/stages/ports.py": {"_confirm": [["Refused"]]},
+    "scanengine/stages/login.py": {"run": [["Refused"]]},
+    "scanengine/pipeline.py": {
+        "_apply_recorded": [["Exception"]],
+        "_attempt": [["Exception"], ["Refused"]],
+        "_backstop": [["Exception"]],
+        "_classified_with": [["Exception"]],
+        "_exact_inputs": [["Exception"]],
+        "_fragile_gate": [["Exception"]],
+        "_fragile_record": [["Exception"]],
+        "_hand_off": [["Exception"]],
+        "_hv_reads": [["Exception"], ["Exception"]],
+        "_hv_reads.worker": [["Exception"]],
+        "_hv_results": [["BaseException"]],
+        "_load_counts": [["Exception"]],
+        "_over_budget": [["Exception"]],
+        "_plan_copy_now": [["Exception"]],
+        "_post_stage": [["Exception"], ["Exception"]],
+        "_record_raw_left": [["Exception"]],
+        "_stages": [["Exception"], ["Exception"]],
+        "_tier_build": [["Exception"], ["Refused"]],
+        "_tiers_on": [["Exception"]],
+        "_until_stopped.target": [["BaseException"]],
+        "_vulns_stage": [["Exception"], ["Exception"]],
+        "run_pipeline": [["Exception"], ["Exception"]],
+    },
+    "scanengine/stages/web.py": {"run": [["BaseException"], ["Exception"]]},
 }
 
 
 def handlers_by_function(path: Path) -> dict[str, list[set[str]]]:
+    """Every `except` in the file: qualified enclosing function name -> its type names (`<bare>` for a
+    bare except). Qualified, so a nested `worker` never collides with a top-level one."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     parents = {}
     for node in ast.walk(tree):
@@ -249,34 +371,41 @@ def handlers_by_function(path: Path) -> dict[str, list[set[str]]]:
             parents[child] = node
 
     def function_of(node):
+        names = []
         cur = node
         while cur in parents:
             parent = parents[cur]
             if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                return parent.name
+                names.append(parent.name)
             cur = parent
-        return None
+        return ".".join(reversed(names))
 
     out: dict[str, list[set[str]]] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.ExceptHandler):
-            name = function_of(node)
             kinds = {"<bare>"} if node.type is None else {
                 n.id if isinstance(n, ast.Name) else n.attr for n in ast.walk(node.type)
                 if isinstance(n, (ast.Name, ast.Attribute))}
-            out.setdefault(name, []).append(kinds)
+            out.setdefault(function_of(node), []).append(kinds)
+    return out
+
+
+def broad_handlers(path: Path) -> dict[str, list[list[str]]]:
+    out: dict[str, list[list[str]]] = {}
+    for function, handlers in handlers_by_function(path).items():
+        broad = [sorted(kinds & BROAD_REFUSAL_TYPES) for kinds in handlers
+                 if kinds & BROAD_REFUSAL_TYPES]
+        if broad:
+            out[function] = broad
     return out
 
 
 def test_3c_the_preexisting_broad_refusal_handlers_are_exactly_the_allow_list():
     root = Path(__file__).resolve().parents[1]
-    for name, functions in ALLOW.items():
-        got = handlers_by_function(root / name)
-        for function, expected in functions.items():
-            found = got.get(function) or []
-            for kinds in expected:
-                assert any(kinds <= handler for handler in found), (name, function, kinds, found)
-            assert not any("QuietRefused" in handler for handler in found), (name, function)
+    for name, expected in ALLOW.items():
+        got = broad_handlers(root / name)
+        assert {fn: sorted(kinds) for fn, kinds in got.items()} == \
+               {fn: sorted(kinds) for fn, kinds in expected.items()}, name
 
 
 def test_3c_no_handler_in_the_classifier_swallows_a_refusal():

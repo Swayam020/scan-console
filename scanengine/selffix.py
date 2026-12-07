@@ -55,6 +55,7 @@ BLOCK_DEVICES = 5                 # §4.8: same block page on 5+ devices
 SILENT_CALLS = 10                 # §4.8: went_silent over the last 10 calls
 SILENT_DEVICES = 5
 SLOW_TOOLS = ("nuclei", "httpx", "nmap", "testssl", "ssh-audit")
+NO_PROBE_STAGES = ("wazuh",)      # pipeline.NO_PROBE_STAGES: never probes a host, so it loses no "not checked" row
 TOOL_FAMILY = {"nuclei": "web", "httpx": "web", "naabu": "port", "nmap": "port"}
 DEFAULT_PORT = {"http": 80, "https": 443}
 CLASS_ORDER = ("INPUT", "TOOL", "CONGESTION", "DEVICE", "BLOCK")
@@ -164,7 +165,8 @@ def _exit_kind(tool: str, rc, single: bool):
 
 def fix_until(stage_start, window_left=None, budget_left=None):
     """§6: the stage's one fix deadline, or None when neither limit is known. It can only shorten a call:
-    stage start + min(window_left, budget_s - used). A bool or a negative value is not a duration."""
+    stage start + min(window_left, budget_s - used). A bool is not a duration; a negative limit puts the
+    deadline in the past, so every fix call fails closed."""
     limits = [x for x in (window_left, budget_left) if type(x) in (int, float)]
     return stage_start + min(limits) if limits else None
 
@@ -263,13 +265,16 @@ class Classifier:
 
     def note_not_checked(self, stage: str, rows) -> None:
         """§8: fold a stage's left-out rows into the record, with the stage name; a row is kept only with a
-        fixed why word and an address-shaped item, and duplicates are dropped."""
+        fixed why word and an address-shaped item, and duplicates are dropped. A stage that never probes
+        (NO_PROBE_STAGES) loses no check, so it writes no row."""
+        if stage in NO_PROBE_STAGES:
+            return
         with self._lock:
             for row in rows or []:
                 if not isinstance(row, dict):
                     continue
                 item, why = row.get("item"), row.get("why")
-                if not isinstance(item, str) or why not in SELF_FIX_WHY:
+                if not isinstance(item, str) or _canon_ip(item) is None or why not in SELF_FIX_WHY:
                     continue
                 key = (stage, item, why)
                 if key in self._seen_not_checked:
@@ -281,7 +286,7 @@ class Classifier:
         """C4: a stage that raised (other than versions) lost the rows its filters would have written. The
         classifier can still say which addresses were already quiet when the stage began, from its own
         quiet record; those rows are derived here and never let a probe through (records only)."""
-        if stage == "versions" or stage not in SELF_FIX_STAGES:
+        if stage == "versions" or stage in NO_PROBE_STAGES or stage not in SELF_FIX_STAGES:
             return []
         here = SELF_FIX_STAGES.index(stage)
         with self._lock:
@@ -296,7 +301,8 @@ class Classifier:
         try:
             if name != "fragile":
                 self.note_not_checked(name, (counts or {}).get("not_checked"))
-            if state in ("failed", "stopped"):
+            if state in ("failed", "stopped") and self.mode == "on":
+                # MINOR-3: only an acted run marks addresses quiet; under `record` the stage did probe them
                 self.note_not_checked(name, self.raise_path_rows(name))
             if name == "ports":
                 self.observe_ports()
@@ -469,7 +475,7 @@ class Classifier:
                     key = ip if call["single"] else None
                     if key not in seen:
                         seen.add(key)
-                        self._add(call, "lossy", ip if call["single"] else ip)
+                        self._add(call, "lossy", ip)
                 else:
                     self._unattributed += 1
 
@@ -845,8 +851,12 @@ def method_lines(record) -> list[str]:
     out = []
     for row in rows:
         if row.get("action") == "slowed" and row.get("family") in CUT_FAMILIES:
-            for key, moved in (row.get("changes") or {}).items():
-                if isinstance(moved, list) and len(moved) == 2:
+            changes = row.get("changes")
+            if not isinstance(row.get("at"), str) or not isinstance(changes, dict):
+                continue                              # NIT-5: never print an unchecked field
+            for key, moved in changes.items():
+                if (isinstance(moved, list) and len(moved) == 2
+                        and type(moved[0]) in (int, float) and type(moved[1]) in (int, float)):
                     out.append(_family_sentence(row, key, moved[0], moved[1]))
     hosts = [r for r in rows if r.get("action") == "host_slowed" and isinstance(r.get("ip"), str)]
     if hosts:
@@ -878,8 +888,8 @@ def gap_lines(record, name_of=None) -> list[str]:
     quiet = record.get("quiet") if isinstance(record.get("quiet"), dict) else {}
     out = []
     for ip, entry in sorted((ip, e) for ip, e in quiet.items() if isinstance(e, dict) and e.get("cause") != "link"):
-        if not _canon_ip(ip):
-            continue                                  # only a canonical address is ever printed
+        if not _canon_ip(ip) or not isinstance(entry.get("stage"), str):
+            continue                                  # only a canonical address and a checked stage print
         if isinstance(entry.get("via"), str) and _canon_ip(entry["via"]):
             out.append(f"{name_of(ip)}: not checked after the {entry.get('stage')} step: another address "
                        f"of the same device stopped answering.")
@@ -892,12 +902,13 @@ def gap_lines(record, name_of=None) -> list[str]:
             out.append(f"{name_of(ip)}: got no answer to {_plural(asked, 'check')} or they timed out, {tail}")
         else:
             out.append(f"{name_of(ip)}: got no answer to {_plural(asked, 'check')}, {tail}")
-    links = Counter(e.get("stage") for e in quiet.values() if isinstance(e, dict) and e.get("cause") == "link")
+    links = Counter(e.get("stage") for e in quiet.values()
+                    if isinstance(e, dict) and e.get("cause") == "link" and isinstance(e.get("stage"), str))
     for stage, n in sorted(links.items(), key=lambda item: str(item[0])):
         out.append(f"{n} device{' was' if n == 1 else 's were'} not checked after the {stage} step: many devices "
                    f"stopped answering at about the same time; this can also mean the scanner's own connection "
                    f"was struggling.")
-    for ip in sorted(ip for ip in record.get("cut_short") or [] if isinstance(ip, str)):
+    for ip in sorted(ip for ip in record.get("cut_short") or [] if _canon_ip(ip)):
         out.append(f"{name_of(ip)}: not fully checked: the scan stopped testing it early.")
     rows = [r for r in record.get("actions") or [] if isinstance(r, dict)]
     no_time = sum(1 for r in rows if r.get("action") == "not_retried" and r.get("result") == "not checked: no time left")
@@ -912,13 +923,14 @@ def gap_lines(record, name_of=None) -> list[str]:
 
 
 def gap_ips(record) -> dict:
-    """The addresses §7.4 joins to the no-fix words: quiet devices and items read "not checked"; a
-    cut_short device reads "not fully checked". Only an acted record contributes."""
+    """The addresses §7.4 joins to the no-fix words: quiet devices and every item read "not checked" (any
+    why word: quiet, no_time, quiet_refused, ...); a cut_short device reads "not fully checked". Only an
+    acted record contributes."""
     if not acted(record):
         return {"quiet_ips": [], "cut_short_ips": []}
     quiet = {ip for ip in (record.get("quiet") or {}) if _canon_ip(ip)}
     for row in record.get("not_checked") or []:
-        if isinstance(row, dict) and row.get("why") == "quiet" and _canon_ip(row.get("item")):
+        if isinstance(row, dict) and _canon_ip(row.get("item")):
             quiet.add(row["item"])
     return {"quiet_ips": sorted(quiet),
             "cut_short_ips": sorted(ip for ip in record.get("cut_short") or [] if _canon_ip(ip))}

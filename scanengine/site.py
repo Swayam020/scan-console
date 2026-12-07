@@ -891,9 +891,9 @@ def _self_fix_read(value, f, text: str) -> str:
     line, quoted or bare. Absent is "record", the v1 default (the classifier records, nothing acts). `on` is
     refused until 624d lifts it, in either spelling: YAML 1.1 reads a bare `on` as a boolean, so the file's own
     line is read again rather than trusting the loaded value (C2). Any other value refuses the site."""
-    if value is None:
-        return "record"
     lines = _SELF_FIX_KEY.findall(text)
+    if value is None and len(lines) <= 1:
+        return "record"                       # absent, or one null line: the key's own default
     m = _SELF_FIX_LINE.match(lines[0]) if len(lines) == 1 else None
     word = next((group for group in (m.groups()[:3] if m else ()) if group), None)
     if word is None:

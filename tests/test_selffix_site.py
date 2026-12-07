@@ -75,3 +75,16 @@ def test_a_second_line_naming_the_key_is_refused(tmp_path):
     raw_site(tmp_path, "self_fix: record\nself_fix: off\n")
     with pytest.raises(SiteError, match=r"\(2 lines name it\)"):
         load_site("lab", root=tmp_path)
+
+
+@pytest.mark.parametrize("extra", [
+    "self_fix: record\nself_fix:\n",        # a null second line loads None but still names the key
+    "self_fix: on\nself_fix: ~\n",
+    "self_fix: off\nself_fix: null\n",
+])
+def test_a_second_line_is_refused_even_when_it_is_null(tmp_path, extra):
+    """MINOR-7: the lone-null default is for a file with one line naming the key, not for a null
+    that follows a real setting; the refusal names both lines."""
+    raw_site(tmp_path, extra)
+    with pytest.raises(SiteError, match=r"\(2 lines name it\)"):
+        load_site("lab", root=tmp_path)

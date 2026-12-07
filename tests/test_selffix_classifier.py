@@ -9,13 +9,21 @@ offset, as `Observer` passes it) and a stub guard that records any door call. Th
 refusals, doors and quiet set are 624a/624b/c1's tests; here the guard is a recorder, so a door call
 fails the "record calls no door" test instead of being silently accepted.
 """
+import inspect
 import json
 import subprocess
 import threading
+import time
+from datetime import datetime
 from pathlib import Path
 
+import pytest
+
+from helpers import make_scope
 from scanengine import selffix
-from scanengine.guard import SELF_FIX_STAGES, WindowEnded
+from scanengine.grammar import Ctx, Refused
+from scanengine.guard import (Guard, QuietRefused, SELF_FIX_STAGES, SELF_FIX_WHY, Stopped,
+                              WindowEnded)
 from scanengine.intensity import TODAY, Intensity
 
 TOOLS = {"nuclei": {"version": "3.11.1"}, "nmap": {"version": "7.92"}}
@@ -439,6 +447,58 @@ def test_15_a_stopped_call_is_ignored_not_recorded(tmp_path):
     assert record["actions"] == [] and record["unattributed"] == 0
 
 
+# --- pen R2b MINOR-4: the Observer is identity-, argument- and signature-faithful ---------------------------------
+
+# every exception category a call can carry through the observer: the quiet refuse, a plain refusal,
+# the two stops, a timeout and an abort. The result must be the very object the guard raised.
+CARRIED_EXCEPTIONS = [
+    QuietRefused("quiet gate"),
+    Refused("a plain refusal"),
+    Stopped(),
+    WindowEnded(),
+    subprocess.TimeoutExpired("nmap", 30),
+    KeyboardInterrupt(),
+]
+
+
+@pytest.mark.parametrize("exc", CARRIED_EXCEPTIONS, ids=lambda exc: type(exc).__name__)
+def test_15_the_same_exception_object_comes_back_for_every_category(tmp_path, exc):
+    """MINOR-4: a bare `raise`, never `raise type(exc)(...)`, a copy or a wrapper."""
+    guard = ReaderGuard(call_raises=exc)
+    model = selffix.Classifier(guard, TOOLS, tmp_path)
+    with pytest.raises(BaseException) as caught:
+        selffix.Observer(guard, model).call("nmap", ["-sT", "192.0.2.10"], "n.log")
+    assert caught.value is exc
+    assert guard.called == 1
+
+
+def test_15_every_argument_reaches_the_guard_unchanged(tmp_path):
+    """MINOR-4: a forwarding spy sees tool, args, log name, timeout, exclusive and env_extra exactly."""
+    seen = {}
+
+    class Spy(ReaderGuard):
+        def call(self, tool, args, log_name, timeout=None, *, exclusive=False, env_extra=None):
+            seen.update(tool=tool, args=list(args), log_name=log_name, timeout=timeout,
+                        exclusive=exclusive, env_extra=dict(env_extra or {}))
+            return 0
+
+    guard = Spy()
+    args = ["-u", "http://192.0.2.10:80", "-json"]
+    assert selffix.Observer(guard, selffix.Classifier(guard, TOOLS, tmp_path)).call(
+        "nuclei", args, "web/n.log", 12.5, exclusive=True,
+        env_extra={"A": "1", "B": None}) == 0
+    assert seen == {"tool": "nuclei", "args": args, "log_name": "web/n.log", "timeout": 12.5,
+                    "exclusive": True, "env_extra": {"A": "1", "B": None}}
+
+
+def test_15_the_observer_call_takes_exactly_the_guards_parameters():
+    """MINOR-4: a new `Guard.call` parameter, or a narrower Observer signature, must fail here."""
+    def surface(function):
+        return [(p.name, p.kind, p.default)
+                for p in inspect.signature(function).parameters.values()]
+    assert surface(selffix.Observer.call) == surface(Guard.call)
+
+
 # --- §9 test 16: another tool version reads "not available" and acts on nothing ---------------------------------
 
 def test_16_another_nuclei_version_acts_on_nothing(tmp_path):
@@ -526,6 +586,8 @@ def test_c3_a_quiet_address_quiets_every_address_of_its_mac(tmp_path):
 # --- C4/C6: the stage record calls ------------------------------------------------------------------------------
 
 def test_c4_raise_path_rows_come_from_the_classifiers_own_quiet_record(tmp_path):
+    """MINOR-3: under `record` the failed stage really did probe those addresses, so its raise path
+    derives no "not checked" row; only an acted run (mode `on`) lost them."""
     b = Bench(tmp_path)
     b.model.start_stage("ports")
     for _ in range(2):
@@ -536,7 +598,19 @@ def test_c4_raise_path_rows_come_from_the_classifiers_own_quiet_record(tmp_path)
     assert b.model.raise_path_rows("versions") == []         # versions' own rows say it
     assert b.model.raise_path_rows("fragile") == []          # pinned out of the list
     b.model.fold("web", {}, "failed")
-    assert b.finish()["not_checked"] == [{"stage": "web", "item": "192.0.2.10", "why": "quiet"}]
+    assert b.finish()["not_checked"] == []
+
+
+def test_c4_an_acted_run_writes_the_raise_path_rows(tmp_path):
+    """The other half of MINOR-3: 624d's `on` run keeps the record the stage lost to its failure."""
+    b = Bench(tmp_path, mode="on")
+    b.model.start_stage("ports")
+    for _ in range(2):
+        b.feed("testssl", ["--quiet", "192.0.2.10:443"], rc=246)
+    b.model.start_stage("web")
+    b.model.fold("web", {}, "failed")
+    assert b.finish()["not_checked"] == [{"stage": "web", "item": "192.0.2.10",
+                                          "why": "quiet"}]
 
 
 def test_c6_the_fragile_stage_is_skipped_and_the_list_is_not_widened(tmp_path):
@@ -551,14 +625,28 @@ def test_c6_the_fragile_stage_is_skipped_and_the_list_is_not_widened(tmp_path):
 
 
 def test_not_checked_rows_keep_only_fixed_words_and_are_deduped(tmp_path):
+    """NIT-4: an item that is not an address is dropped as well as a made-up why or a non-string."""
     b = Bench(tmp_path)
     b.model.note_not_checked("web", [
         {"item": "192.0.2.10", "why": "quiet"},
         {"item": "192.0.2.10", "why": "quiet"},
         {"item": "192.0.2.11", "why": "made up"},
+        {"item": "192.0.2.10:443", "why": "quiet"},
+        {"item": "a device", "why": "quiet"},
         {"item": 7, "why": "quiet"},
         "junk"])
     assert b.finish()["not_checked"] == [{"stage": "web", "item": "192.0.2.10", "why": "quiet"}]
+
+
+def test_nit7_a_no_probe_stage_writes_no_not_checked_row(tmp_path):
+    """NIT-7: wazuh probes no host, so it cannot have lost one; the tuple is the pipeline's own."""
+    from scanengine import pipeline
+    assert selffix.NO_PROBE_STAGES == pipeline.NO_PROBE_STAGES
+    b = Bench(tmp_path)
+    b.model.start_stage("wazuh")
+    b.model.note_not_checked("wazuh", [{"item": "192.0.2.10", "why": "quiet"}])
+    b.model.fold("wazuh", {"not_checked": [{"item": "192.0.2.11", "why": "quiet"}]}, "done")
+    assert b.finish()["not_checked"] == []
 
 
 # --- §9 test 12: records and report words -----------------------------------------------------------------------
@@ -577,7 +665,7 @@ def test_12_the_200_row_cap_counts_the_drop(tmp_path):
     b = Bench(tmp_path)
     b.model.start_stage("tls")
     for n in range(205):
-        b.timeout("testssl", ["--quiet", f"10.0.{n // 256}.{n % 256}:443"])
+        b.timeout("testssl", ["--quiet", f"192.0.2.{n}:443"])      # MINOR-11: documentation addresses
     record = b.finish()
     assert len(record["actions"]) == 200 and record["actions_dropped"] == 5
     assert [r["n"] for r in record["actions"]] == list(range(1, 201))
@@ -694,6 +782,27 @@ def test_12_record_only_input_and_unknown_rows_never_reach_the_client_report():
     assert selffix.method_lines(record) == [] and selffix.gap_lines(record) == []
 
 
+def test_nit5_junk_types_are_never_printed():
+    """NIT-5: `cut_short`, a quiet entry's `stage`, and an action's `at` and `changes` are checked
+    before they are printed; a wrong type prints nothing rather than raising or naming a field."""
+    record = {"mode": "on",
+              "quiet": {"192.0.2.10": {"stage": 7, "cause": "device", "signals": {}},
+                        "192.0.2.11": {"stage": 7, "cause": "link", "signals": {}}},
+              "cut_short": ["192.0.2.12", 7, None],
+              "actions": [
+                  {"n": 1, "action": "slowed", "stage": "web", "family": "web", "at": 5,
+                   "signals": {"no_answer": 1}, "changes": {"web_rps": [800, 400]}, "acted": True},
+                  {"n": 2, "action": "slowed", "stage": "web", "family": "web", "at": "now",
+                   "signals": {"no_answer": 1}, "changes": {"web_rps": ["800", "400"]}, "acted": True},
+                  {"n": 3, "action": "slowed", "stage": "web", "family": "web", "at": "now",
+                   "signals": {"no_answer": 1}, "changes": [800, 400], "acted": True},
+                  {"n": 4, "action": "not_retried", "result": 7, "acted": True}]}
+    assert selffix.method_lines(record) == []
+    assert selffix.gap_lines(record) == [
+        "192.0.2.12: not fully checked: the scan stopped testing it early."]
+    assert selffix.gap_ips(record)["cut_short_ips"] == ["192.0.2.12"]
+
+
 def test_12_no_scanned_host_text_reaches_a_self_fix_line():
     record = {"mode": "on",
               "quiet": {"192.0.2.10": {"stage": "web", "at": "<b>14:32</b>", "cause": "device",
@@ -714,17 +823,33 @@ def test_12_gap_ips_names_the_quiet_and_cut_short_addresses_only():
               "quiet": {"192.0.2.10": {"stage": "web", "cause": "device", "signals": {}},
                         "192.0.2.99": {"stage": "web", "cause": "device", "signals": {}}},
               "cut_short": ["192.0.2.11", "192.0.2.98"],
-              "not_checked": [{"stage": "web", "item": "192.0.2.12", "why": "quiet"}]}
-    assert selffix.gap_ips(record) == {"quiet_ips": ["192.0.2.10", "192.0.2.12", "192.0.2.99"],
-                                       "cut_short_ips": ["192.0.2.11", "192.0.2.98"]}
+              "not_checked": [{"stage": "web", "item": "192.0.2.12", "why": "quiet"},
+                              {"stage": "tls", "item": "192.0.2.13", "why": "no_time"},
+                              {"stage": "web", "item": "a device", "why": "quiet"}]}
+    assert selffix.gap_ips(record) == {
+        "quiet_ips": ["192.0.2.10", "192.0.2.12", "192.0.2.13", "192.0.2.99"],
+        "cut_short_ips": ["192.0.2.11", "192.0.2.98"]}
     assert selffix.gap_ips({"mode": "record", "quiet": {"192.0.2.10": {}}, "cut_short": ["192.0.2.11"]}) \
         == {"quiet_ips": [], "cut_short_ips": []}
+
+
+@pytest.mark.parametrize("why", SELF_FIX_WHY)
+def test_12_gap_ips_takes_every_not_checked_why_word(why):
+    """MINOR-2: whatever the reason it was not checked, the address was not reached (§7.4, probe P7)."""
+    record = {"mode": "on", "not_checked": [{"stage": "web", "item": "192.0.2.12", "why": why}]}
+    assert selffix.gap_ips(record)["quiet_ips"] == ["192.0.2.12"]
 
 
 # --- §9 test 17: concurrency -------------------------------------------------------------------------------------
 
 def test_17_thirty_two_threads_number_their_rows_without_gaps(tmp_path):
-    b = Bench(tmp_path)
+    """MINOR-5: the clock yields inside the row lock (probe P5), so a row's number and its append can
+    interleave if the lock is lost; 32 threads x 2 calls must still be rows 1..64, no gap, no repeat."""
+    def sleepy():
+        time.sleep(0.0005)
+        return datetime(2026, 12, 7, 14, 32)
+
+    b = Bench(tmp_path, clock=sleepy)
     b.model.start_stage("tls")
     start = threading.Barrier(32)
 
@@ -742,8 +867,52 @@ def test_17_thirty_two_threads_number_their_rows_without_gaps(tmp_path):
     record = b.finish()
     assert record["observer"] == "ok"
     numbers = [r["n"] for r in record["actions"]]
-    assert numbers == list(range(1, len(numbers) + 1))
+    assert numbers == list(range(1, len(numbers) + 1))              # gap-free and unique
+    assert len(numbers) >= 64                                       # every call left a row
     assert json.loads(json.dumps(record)) == record                 # every record row is JSON
+
+
+def test_17_thirty_two_threads_through_the_observer_over_a_real_guard(tmp_path):
+    """MINOR-5/P5, the item itself: Observer -> Guard.call -> Classifier.after on one real Guard (a
+    fake tool that exits 246, so every call is a signal). Every row is numbered once, and every line
+    the run audits is a JSON object: the classifier writes no audit line of its own."""
+    script = tmp_path / "testssl"
+    script.write_text("#!/bin/sh\nexit 246\n", encoding="utf-8")
+    script.chmod(0o755)
+    run = tmp_path / "run17"
+    (run / "tls").mkdir(parents=True)
+    guard = Guard(Ctx(make_scope(["192.0.2.0/24"]), run, tmp_path / "tpl"),
+                  tmp_path / "audit.jsonl", {"testssl": str(script)})
+
+    def sleepy():
+        time.sleep(0.0005)
+        return datetime(2026, 12, 7, 14, 32)
+
+    model = selffix.Classifier(guard, TOOLS, run, clock=sleepy)
+    observer = selffix.Observer(guard, model)
+    model.start_stage("tls")
+    start = threading.Barrier(32)
+
+    def worker(n):
+        start.wait()
+        ip = f"192.0.2.{10 + n}"
+        for _ in range(2):
+            observer.call("testssl", ["--quiet", f"{ip}:443"], f"tls/{ip}.log", timeout=30)
+
+    threads = [threading.Thread(target=worker, args=(n,)) for n in range(32)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    record = model.finish()
+    assert record["observer"] == "ok"
+    numbers = [r["n"] for r in record["actions"]]
+    assert numbers == list(range(1, len(numbers) + 1))
+    assert len(numbers) >= 64
+    lines = (tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 64                            # one per call: no audit line came from the classifier
+    for line in lines:
+        assert isinstance(json.loads(line), dict)
 
 
 # --- pen R2a M1/M2: the reads are bounded, offset-based and inside the run --------------------------------------

@@ -335,7 +335,10 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
         blocked, vulns_devices = _stages(state, ctx, oui_table, registry, blocked, listener, classifier)
     finally:
         if classifier is not None:
-            state.self_fix = classifier.finish()   # §8: the record, even when a stage stopped the run
+            try:
+                state.self_fix = classifier.finish()   # §8: the record, even when a stage stopped the run
+            except Exception:  # broad: a record that cannot be written must not skip the listener's finish (§6.4)
+                state.self_fix = None
         if listener is not None:
             listener.finish()               # §6.4: the Event and the join on every exit path, before analyse
     final = state.stages["analyse"]
@@ -434,8 +437,9 @@ def _stages(state, ctx, oui_table: dict, registry: dict, blocked: str | None,
         try:
             cin = _counts_in(name, state, ctx)
             basis = cin.get("basis")
-            # NEXT 624c2 (§6): budget judgement on the current values, not the run's opening ones
-            live = classifier.current() if classifier is not None else None
+            # NEXT 624c2 (§6): budget judgement on the guard's current values, not the run's opening ones
+            live = (ctx.guard.current_intensity()
+                    if callable(getattr(ctx.guard, "current_intensity", None)) else None)
             est = estimate(name, cin, live or ctx.intensity)
         except Exception:  # broad: best effort: an estimate must never stop a scan stage; None means it runs
             est = None
@@ -544,6 +548,7 @@ def _stages(state, ctx, oui_table: dict, registry: dict, blocked: str | None,
     # Assign the instance attributes (the class defaults would bind as methods): the no-op defaults.
     ctx.report_counts = _noop_counts
     ctx.revise_estimate = _noop_revise_estimate
+    ctx.fix_until = ctx.fix_allowance = None      # NIT-3: no stage's deadline outlives the stage loop
     vulns_devices = None
     if "vulns" in state.stages:
         vulns_devices = _vulns_stage(state, ctx, oui_table)
