@@ -553,8 +553,8 @@ def _netbios137(data, src, walk) -> Fact:
 def _netbios138(data, src, dport, walk) -> Fact:
     """A direct-group datagram (§8.3). The browser fields are read only when the header source is the packet source,
     DGM_LENGTH is exactly the body's length, PACKET_OFFSET is 0 (a first fragment) and the header's FIRST flag is set
-    with MORE clear; the body must then parse as SOURCE_NAME, DESTINATION_NAME and a Transaction to the browse
-    mailslot. Any failure is presence only."""
+    with MORE clear; the body must then parse as SOURCE_NAME, DESTINATION_NAME and an SMB Transaction whose data begins
+    with the browser command (the mailslot name is not checked). Any failure is presence only."""
     if dport != 138 or len(data) < 14:
         raise _Bad
     dgm_type, flags, _tid, hdr_src, _sport, dgm_len, offset = struct.unpack("!BBH4sHHH", data[:14])
@@ -576,7 +576,8 @@ def _browse_fields(body: bytes, walk) -> tuple[int, int, int] | None:
     """The HostAnnouncement's server-type flags and OS major.minor, or None when any check fails. MS-BRWS: after
     the 14-byte datagram header come SOURCE_NAME and DESTINATION_NAME (34 bytes each), then an SMB Transaction
     (``\\xffSMB``, command 0x25). MS-CIFS 2.2.4.33.1: WordCount is at least 14, and DataOffset (word 12, byte 57
-    from the SMB header) points past the parameter words and the byte count, at the browser data."""
+    from the SMB header) points past the parameter words and the byte count, at the browser data. The transaction's
+    mailslot name is not checked (the parse goes straight to DataOffset)."""
     if len(body) < 2 * _NB138_NAME_LEN:
         return None
     try:

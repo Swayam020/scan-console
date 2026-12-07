@@ -152,6 +152,7 @@ def test_item_5b_lan_with_no_update_time_prints_no_stamp_never_the_clock():
 
 
 # RED list item 6: nothing new reaches LAN. The lists as they stood at 889d1fe5, and lan_view's output of the full fixture.
+# NEXT 495c adds `seen` to the analyst role patch only (not LAN_PATCH; the spec §12 puts it only on the console host page).
 LISTS_889 = {
     "LAN_TOP": ("id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external",
                 "duration", "events", "totals", "coverage", "shape", "progress", "stop_unconfirmed",
@@ -181,7 +182,7 @@ def test_item_6_lan_views_output_is_unchanged(tmp_path):
     # and on the role patch (its own tests pin the wording and the allow-lists)
     for e in view["events"]:
         if e.get("type") == "device":
-            e["record"].pop("unknown_why", None)
+            e["record"].pop("unknown_why", None)       # NEXT 496: the fixed unknown reason, as its own tests pin it
         elif e.get("type") == "update":
             e.get("patch", {}).pop("unknown_why", None)
     out = json.dumps(view, sort_keys=True)

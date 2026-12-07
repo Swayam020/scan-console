@@ -309,6 +309,9 @@ annotated is unknown:</p>
 {% for d in a.devices %}<tr><td><b>{{ d.name }}</b></td><td class="mono">{{ d.ips | join(", ") }}</td><td>{% if d.gateway %}{{ d.gateway }}{% elif show_guess and d.guess %}<span class="guess-h">{{ guess_heading }}</span><br>{{ d.guess.name }}<br><span class="mut">{{ d.guess.why }}</span>{% else %}{{ d.role | role_word }}{% endif %}</td><td>{% if d.worst == "fragile" %}{{ parts.sev("fragile") }}{% elif d.worst in ("nothing", "nothing_partly", "unchecked") %}<span class="{{ 'mut' if d.worst == 'unchecked' else 'n' }}">{{ d.worst_word }}</span>{% else %}{{ parts.sev(d.worst, d.worst_word) }}{% endif %}{% if d.fragile %}<br>{% if d.worst != "fragile" %}{{ parts.pill("frag") }} {% endif %}<span class="mut">{{ d.why }}</span>{% endif %}{% if d.left %}<br><span class="mut">only its fragile {{ "address" if d.left | length == 1 else "addresses" }} {{ d.left | join(", ") }} {{ "was" if d.left | length == 1 else "were" }} left alone (port-listed only)</span>{% endif %}{% if d.role_why %}<br><span class="mut">No role — {{ d.role_why }}</span>{% endif %}</td></tr>
 {% endfor %}</tbody></table>
 {% endfor %}
+{# NEXT 495c (§9.3): one line for the devices heard only by listening, a count and classes only; they are not in the
+   device rows above and never in a count. No name is carried, and the annex lists them by address. #}
+{% if seen_only %}<p class="note" id="seen-only">{{ seen_only.sentence }}</p>{% endif %}
 {% if show_guess and network.areas | map(attribute="devices") | sum(start=[]) | selectattr("guess") | list %}<p class="note" id="guess-legend">{{ guess_heading }}: {{ guess_caption }}. These devices are counted as Not identified yet in What the devices are.</p>{% endif %}
 {% if show_guess and likely_table_unread %}<p class="note" id="guess-gaps">The device type table could not be read, so no device shows a type read from it; Appendix A of the technical annex says why.</p>
 {% elif show_guess and likely_role_errors %}<p class="note" id="guess-gaps">{{ likely_role_errors | length | plural("entry", "entries") }} of the device type table could not be read, so some devices may show no type where one could have been read; Appendix A of the technical annex lists {{ "it" if likely_role_errors | length == 1 else "them" }}.</p>{% endif %}
@@ -565,6 +568,8 @@ first. {{ af.gaps }} {{ af.hyperv }}{% if af.ping %} {{ af.ping }}{% endif %}</p
 <p>Tool versions were not recorded: this run was made before the engine wrote versions into
 run.json, so the build each tool ran as is not available here.</p>
 {% endif %}
+{# NEXT 495c (§9.5): fixed words chosen by the reason id, never the reason text and never a tool name #}
+{% if method.listener %}<p class="quiet" id="listener-method">{{ method.listener }}</p>{% endif %}
 <p>{% if method.analyst.included %}Analyst notes (section 8) were written by an automated analysis of this run's files and checked against them before they were kept; they are advisory, and sections 1–7 are the record.{% else %}No analyst notes in this report: {{ method.analyst.why_not_plain }}.{% endif %}</p>
 {% if ai_cited %}<p id="ai-cited-method">{# r6b SHOULD-5: said once even when the only notes are on page 4 #}{% if ai_cited.by_finding %}The lines marked "AI note (cited)"{% if ai_cited.general %} and the "Notes from the AI review" page{% endif %} were written by a model from this scan's data and checked against it before they were kept; they are advisory{% else %}{# r6c SHOULD-B: only what is on the page #}The "Notes from the AI review" page was written by a model from this scan's data and checked against it before it was kept; it is advisory{% endif %}, and the findings are the record.</p>{% endif %}
 {% if method.retention %}

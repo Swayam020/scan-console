@@ -348,6 +348,104 @@ GUESS_NAMES = (("Personal device", "Personal devices", "Personal device"),
                ("Apple device", "Apple devices", "Apple device"),
                ("Phone or TV", "Phones or TVs", "Phone or TV"))
 
+# NEXT 495c (spec §9.1): "Seen" is a proof word of its own, defined once here and mirrored in app/static/ui/model.js
+# (SEEN, SEEN_MEANS, SEEN_CLASS_WORDS; a node test pins them equal). It means only that the device announced this about
+# itself: the listener read a group-addressed frame, and the label never sends the device a packet. No name is kept or
+# shown, and the hint never changes a role, a count or a finding (§9.2, §9.4).
+SEEN = "Seen"
+SEEN_MEANS = "the device announced this about itself; nothing was checked"
+# §8.4's closed class vocabulary, each as (one, many) client words; "tablet" reads as the phone/tablet pair, and a hint
+# with no class (or an unknown one) reads as "device". Twin of model.js SEEN_CLASS_WORDS.
+SEEN_CLASS_WORDS = {
+    "phone": ("phone or tablet", "phones or tablets"),
+    "tablet": ("phone or tablet", "phones or tablets"),
+    "computer": ("computer", "computers"),
+    "printer": ("printer", "printers"),
+    "camera": ("camera", "cameras"),
+    "tv": ("TV", "TVs"),
+    "speaker": ("speaker", "speakers"),
+    "network": ("network device", "network devices"),
+    "appliance": ("appliance", "appliances"),
+    "other": ("device", "devices"),
+}
+_SEEN_CLASS_ORDER = ("phone", "computer", "printer", "camera", "tv", "speaker", "network", "appliance", "other")
+SEEN_ONLY_WORD = "seen only by listening, not tested"      # §9.3's annex phrase, verbatim
+
+
+def _a(noun: str) -> str:
+    return f"an {noun}" if noun[:1].lower() in "aeiou" else f"a {noun}"
+
+
+def seen_words(cls) -> str:
+    """§9.1: the console and report cell's words for a hint, e.g. "announces a printer service (seen, not checked)"."""
+    return f"announces {_a(SEEN_CLASS_WORDS.get(cls, SEEN_CLASS_WORDS['other'])[0])} service (seen, not checked)"
+
+
+def seen_class_word(cls) -> str:
+    """One hint's class as the annex's class column says it: a singular class word, "device" when the row has no class
+    or an unknown one. (The client line's parenthesis is a different place: it omits classless rows, review NIT-1.)"""
+    return SEEN_CLASS_WORDS[cls][0] if cls in SEEN_CLASS_WORDS else SEEN_CLASS_WORDS["other"][0]
+
+
+def seen_class_list(classes) -> str:
+    """§9.3: the client line's classes, e.g. "2 phones or tablets, 1 printer": one count per class word (phone and tablet
+    together), in a fixed order. Classless rows are not counted here: the lead already counts every row as a device, so a
+    mixed line's parenthesis covers its classed rows only (review NIT-1). Empty when no row has a class, so an all-classless
+    line carries no redundant "(2 devices)"."""
+    known = [cls for cls in classes if cls in SEEN_CLASS_WORDS]
+    if not known:
+        return ""
+    counts = Counter("phone" if cls == "tablet" else cls for cls in known)
+    parts = []
+    for cls in _SEEN_CLASS_ORDER:
+        if counts[cls]:
+            one, many = SEEN_CLASS_WORDS[cls]
+            parts.append(f"{counts[cls]} {one if counts[cls] == 1 else many}")
+    return ", ".join(parts)
+
+
+def seen_only_sentence(rows) -> str:
+    """§9.3's one client line, the reviewer's default wording: "3 more devices announced themselves on the network but
+    did not answer the scan; they were not tested (2 phones or tablets, 1 printer)"."""
+    n = len(rows)
+    one = n == 1
+    lead = (f"{n} more {'device' if one else 'devices'} announced {'itself' if one else 'themselves'} on the network "
+            f"but did not answer the scan; {'it was' if one else 'they were'} not tested")
+    classes = seen_class_list([row.get("class") for row in rows])
+    return f"{lead} ({classes})" if classes else lead
+
+
+def seen_only_block(rows) -> dict | None:
+    """Page 6's one line and Appendix A's rows for the devices heard only by listening (§9.3), or None when there are
+    none. The rows carry an address and a class word only: there is no name to carry."""
+    rows = [row for row in rows or [] if isinstance(row, dict) and isinstance(row.get("ip"), str)]
+    if not rows:
+        return None
+    return {"count": len(rows), "sentence": seen_only_sentence(rows), "only": SEEN_ONLY_WORD,
+            "rows": [{"ip": row["ip"], "kind": seen_class_word(row.get("class"))} for row in rows]}
+
+
+# §9.5: the client method note prints fixed words chosen by reason id, never a §5.2 reason text and never a tool name.
+# MINOR-1: only the sentence the spec gives is printed ("… not used this time: the scan link is not an Ethernet network",
+# §9.5 verbatim); the eight other skip phrases and every "stopped early" phrase the first round added were builder words,
+# so every other reason and every stopped/paused/unknown state prints nothing (the brief's "shows less" default).
+LISTEN_USED = "Listening for devices was used this time."     # MUST-FIX-2(d): no "Seen:" clause
+_LISTEN_SKIP = {"no-link": "the scan link is not an Ethernet network"}     # §9.5's own example
+
+
+def listener_note(summary, data_ok: bool = False) -> str | None:
+    """§9.5: run.json's short listen summary as the client method note, in fixed words only — the reason id picks the
+    sentence and its `text` is never read. A missing or corrupt listen.json (`data_ok` False) and an unknown state or
+    reason print nothing; stopped and paused print nothing (fail closed: less is shown)."""
+    if not isinstance(summary, dict) or summary.get("setting") is not True:
+        return None
+    state = summary.get("state")
+    if state in ("listening", "done"):
+        return LISTEN_USED if data_ok else None     # no data file: no listener sentence
+    rid = summary.get("reason")
+    why = _LISTEN_SKIP.get(rid) if state == "skipped" and isinstance(rid, str) else None
+    return f"Listening for devices was not used this time: {why}." if why and data_ok else None
+
 
 GUESS_LABEL_MAX = 120     # r2c (review e173e520 MINOR-1): a label is cut before any pattern reads it, so its cost stays linear
 

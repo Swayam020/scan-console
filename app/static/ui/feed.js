@@ -62,6 +62,13 @@ export function unknownWhyOf(rec, portsChecked = false) {
 }
 const knownWhy = (w) => (typeof w === 'string' && UNKNOWN_WHY.includes(w) ? w : null);
 const hasOwnWhy = (rec) => Object.prototype.hasOwnProperty.call(rec, 'unknown_why');
+/** NEXT 495c (§9.1): the listener's hint as the feed shows it, {class, rule} only, or null. The server sends it already
+ *  validated (feedview._seen_fact, a closed class word and a rule id); this keeps that shape on a hand-built record. */
+export function seenOf(rec) {
+  const s = rec && rec.seen;
+  return s && typeof s === 'object' && !Array.isArray(s) && typeof s.class === 'string' && typeof s.rule === 'string'
+    ? { class: s.class, rule: s.rule } : null;
+}
 
 // Asset classes: a grouping the UI derives from the engine's roles (the engine has no such field).
 export const ASSET_CLASSES = [
@@ -277,7 +284,7 @@ export function createFeed({ snapshot }) {
   function view(rec, service, t) {
     return {
       id: rec.id, ip: rec.id, service, name: '', label: rec.id, vendor: rec.vendor || '', role: rec.role || 'unknown', role_label: ROLE_LABEL.unknown,
-      unknown_why: null,
+      unknown_why: null, seen: null,
       role_provisional: true, asset_class: 'unknown', seen_by: rec.seen_by || '', fragile: Boolean(rec.fragile), ports: [], open_ports: 0, products: [], os: '',
       agent: 'not-checked', agent_label: AGENT_LABEL['not-checked'], web: [], http: [], tls_issues: [], ssh: [], vulns: [], possible: [], kev: 0, findings: [], worst: null,
       found_t: t, updated_t: t, record: rec,
@@ -310,6 +317,9 @@ export function createFeed({ snapshot }) {
     // guess beside it); a maker the alias table lists carries its display brand. Analyst view only (feedview's role patch)
     const gw = typeof rec.gateway === 'string' && rec.gateway.trim() ? rec.gateway.slice(0, 160) : '';
     if (gw) { v.role_likely = null; v.role_label = gw; }
+    // NEXT 495c (§9.1): the listener's hint shows only on an unknown device with no likely role (and no named gateway),
+    // as a display label: v.role stays 'unknown', so every count, group and filter reads what it read before.
+    v.seen = v.role === 'unknown' && !v.role_likely && !gw ? seenOf(rec) : null;
     v.brand = typeof rec.brand === 'string' && rec.brand.trim() ? rec.brand.slice(0, 40) : null;
     v.asset_class = classOf(rec, v.service);
     v.ports = rec.ports || []; v.open_ports = v.ports.length;

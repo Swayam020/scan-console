@@ -716,9 +716,17 @@ def _base_sha(s, root):
             # NEXT 496: drop the fixed unknown reason, so the pin stays a pin of everything else
             if "unknown_why" in e["patch"]:
                 del e["patch"]["unknown_why"]
+            # NEXT 495c: the listener's seen hint is None on every run without a listener, dropped here the same way
+            # MINOR-5: assert None before dropping, so a non-None hint would fail this pin
+            assert e["patch"].get("seen") is None, "unexpected non-None seen in patch"
+            if "seen" in e["patch"]:
+                del e["patch"]["seen"]
     for e in s["events"]:
         if e.get("type") == "device":
             e["record"].pop("unknown_why", None)          # the device record's copy too
+            # MINOR-5: assert None before dropping
+            assert e["record"].get("seen") is None, "unexpected non-None seen in record"
+            e["record"].pop("seen", None)                 # NEXT 495c: the record's copy of the hint too
     return hashlib.sha256(json.dumps(s, sort_keys=True).encode()).hexdigest()
 
 
