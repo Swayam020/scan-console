@@ -9,6 +9,7 @@ import copy
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -406,15 +407,26 @@ def test_a_classless_seen_only_row_reads_device_and_needs_no_parenthesis():
 
 
 def test_a_non_regular_listen_json_returns_empty(tmp_path):
-    """MINOR-2: loader checks lstat + S_ISREG + size cap before reading."""
+    """MINOR-2: lstat refuses a FIFO before opening. Run under /usr/bin/timeout so a regression can never hang the
+    suite (opening the FIFO without a writer blocks forever)."""
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    # Use a FIFO (named pipe) as a non-regular file
-    fifo = run_dir / "listen.json"
-    os.mkfifo(fifo)
-    # Opening a FIFO without a writer blocks; seenview.load must return [] without opening
-    rows = seenview.load(run_dir)
-    assert rows == []
+    os.mkfifo(run_dir / "listen.json")
+    code = "import sys; from scanengine import seenview; print(len(seenview.load(sys.argv[1])), seenview.present(sys.argv[1]))"
+    out = subprocess.run(["/usr/bin/timeout", "10", sys.executable, "-c", code, str(run_dir)],
+                         capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "0 False"
+
+
+def test_a_symlinked_listen_json_is_refused(tmp_path):
+    """MINOR-2: a link is never followed, even to a valid listen.json."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    target = tmp_path / "elsewhere.json"
+    target.write_text(json.dumps(_listen([_row("192.0.2.80")])), encoding="utf-8")
+    (run_dir / "listen.json").symlink_to(target)
+    assert seenview.load(run_dir) == [] and seenview.present(run_dir) is False
 
 
 # --- console: the piece through the LAN allow-list and both cells -------------------------------------------------------
