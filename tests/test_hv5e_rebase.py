@@ -239,13 +239,14 @@ def test_the_drawer_shows_no_note_beside_the_vmsa_rows(tmp_path):
 # --- §7: run.json records the hypervisor signatures the hand-off judged with --------------------------------------------
 
 def test_run_schema_1_6_puts_the_signatures_beside_the_record():
-    """What 1.6 pinned still holds at 1.8: the record's fields, exactly after it, the signatures. 1.7 and 1.8 only
-    append (fragile_tiers, then listen), so the pair never moves."""
-    assert RUN_SCHEMA == "1.8"
+    """What 1.6 pinned still holds at 1.9: the record's fields, exactly after it, the signatures. 1.7, 1.8 and 1.9 only
+    append (fragile_tiers, then listen, then fragile + fragile_settings), so the pair never moves."""
+    assert RUN_SCHEMA == "1.9"
     names = [f.name for f in dataclasses.fields(RunState)]
     i = names.index("free_run_hours")
     assert names[i:i + 3] == ["free_run_hours", "hypervisor", "hypervisor_signatures"], names[i:]
-    assert names[i + 3:] == ["fragile_tiers", "listen"], names[i:]
+    # NEXT 343 T8 (schema 1.9) appends `fragile` and `fragile_settings` after 1.8's `listen`
+    assert names[i + 3:] == ["fragile_tiers", "listen", "fragile", "fragile_settings"], names[i:]
 
 
 def _hand_off(tmp_path, config_dir=CONFIG_RULES.parent, state=None):

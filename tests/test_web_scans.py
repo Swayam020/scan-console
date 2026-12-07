@@ -463,9 +463,10 @@ def test_get_disables_the_stages_outside_the_selected_profile(tmp_path, monkeypa
     resp = client.get("/scans/new", params={"site": SITE})
     assert resp.status_code == 200
     boxes = stage_boxes(resp.text)
-    assert set(boxes) == set(web_scans.STAGE_ORDER)
+    shown = set(web_scans.STAGE_ORDER) - {"fragile"}      # MF-2: no fragile stage while the tiers are off
+    assert set(boxes) == shown
     quick = web_scans._profile_stages("quick")
-    assert disabled(boxes) == set(web_scans.STAGE_ORDER) - set(quick)
+    assert disabled(boxes) == shown - set(quick)
     assert all("checked" in boxes[s] for s in quick)
     assert NARROW_HELP in unescape(resp.text)
 
@@ -485,8 +486,9 @@ def test_get_with_a_profile_shows_that_profiles_stages(tmp_path, monkeypatch):
     boxes = stage_boxes(resp.text)
     standard = web_scans._profile_stages("standard")
     ticked = web_scans._default_stages("standard")
+    assert "fragile" not in standard and "fragile" not in ticked   # MF-2: the profile's fragile stage is not offered
     assert "winreg" in standard and "winreg" not in ticked   # the default is never a credentialed ask
-    assert disabled(boxes) == set(web_scans.STAGE_ORDER) - set(standard)
+    assert disabled(boxes) == set(web_scans.STAGE_ORDER) - {"fragile"} - set(standard)
     assert all("checked" in boxes[s] for s in ticked)
     assert "checked" not in boxes["winreg"]               # offered, just not ticked
     assert "disabled" not in boxes["winreg"]
@@ -505,6 +507,37 @@ def test_the_standard_form_ticks_winreg_with_the_credentialed_clause(tmp_path, m
     assert "winreg" in web_scans._default_stages("standard", ("smb-registry",))
 
 
+def test_the_form_shows_no_fragile_box_while_tiers_are_off(tmp_path, monkeypatch):
+    """NEXT 343 T8 review r0 MF-2 (spec v6 §5.4): in shadow mode there is no fragile stage, so the standard form offers
+    no box for it and the profile's own stage list, as the form reads it, leaves it out."""
+    app, _, client = build(tmp_path, monkeypatch)
+    resp = client.get("/scans/new", params={"site": SITE, "profile": "standard"})
+    assert resp.status_code == 200
+    assert "fragile" not in stage_boxes(resp.text)
+    assert "fragile" not in web_scans._profile_stages("standard")
+
+
+def test_a_stale_post_naming_fragile_while_tiers_are_off_launches_no_fragile_stage(tmp_path, monkeypatch):
+    """A page rendered before the stage was withdrawn can still post `fragile`; in shadow mode it is planned as no stage,
+    so the engine command line never names it (the CLI drops a profile's entry and refuses a hand-written one)."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    resp = post(client, app, profile="standard", stages=["ports", "fragile"])
+    assert resp.status_code == 303
+    assert flag(launcher.argvs[0], "--stages") == "ports"
+
+
+def test_the_stage_refusal_lines_offer_only_the_stages_shown_while_tiers_are_off(tmp_path, monkeypatch):
+    """NEXT 343 T8 review r1 n2: the refusal lines that list the stages a run may choose do not offer `fragile` while
+    the tiers are off: choosing it there would only be dropped (a stale post) or refused (a hand-written --stages)."""
+    app, _, client = build(tmp_path, monkeypatch)
+    shown_now = ", ".join(web_scans._shown_stages())
+    assert "fragile" not in shown_now
+    unknown = unescape(post(client, app, stages=["bogus"]).text)
+    assert f"unknown stage 'bogus'; choose from {shown_now}" in unknown
+    empty = unescape(post(client, app, stages=None).text)
+    assert f"choose at least one stage: {shown_now}" in empty
+
+
 def test_get_with_a_profile_the_engagement_does_not_approve_opens_on_its_first(tmp_path, monkeypatch):
     """A hand-typed `?profile=full` that the engagement does not approve is not offered: the form
     opens on the engagement's first profile, as it does with no profile at all."""
@@ -512,7 +545,7 @@ def test_get_with_a_profile_the_engagement_does_not_approve_opens_on_its_first(t
     resp = client.get("/scans/new", params={"site": SITE, "profile": "full"})
     assert resp.status_code == 200
     assert "full" not in option_values(resp.text)
-    assert disabled(stage_boxes(resp.text)) == (set(web_scans.STAGE_ORDER)
+    assert disabled(stage_boxes(resp.text)) == (set(web_scans.STAGE_ORDER) - {"fragile"}
                                                 - set(web_scans._profile_stages("quick")))
 
 

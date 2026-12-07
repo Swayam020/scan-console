@@ -25,7 +25,9 @@ from scanengine.site import load_site
 
 # the stages a real run plans, in the engine's order (test_manager_quickstart derives its pins the
 # same way): the fake's plan is held to this, never to a hand-written count
-REAL_STAGES = (*pipeline.STAGE_ORDER, "vulns", "analyse", *pipeline.POST_STAGES)
+# NEXT 343 T8 MF-2: while the fragile tiers are off (the default) the engine plans no `fragile` row (cli drops it),
+# so the stages a run really plans are STAGE_ORDER without it
+REAL_STAGES = (*(s for s in pipeline.STAGE_ORDER if s != "fragile"), "vulns", "analyse", *pipeline.POST_STAGES)
 
 FAKE = "tests/fake_quickstart.py"
 RUN_ID = "20261125_150000"

@@ -2560,10 +2560,74 @@ def test_624a_a_floor_never_raises_a_start_value_under_one(ctx, tmp_path):
 
 def test_624a_self_fix_stages_are_the_pipeline_stages_plus_hv():
     """Nit 6: SELF_FIX_STAGES is pipeline.STAGE_ORDER plus "hv"; a stage added there (623b) is caught here, not by a
-    ValueError at the first audit_self_fix(stage=...)."""
+    ValueError at the first audit_self_fix(stage=...). Exception: fragile (NEXT 343 T8) is a gated tier-reading stage
+    that does not participate in the self-fix system."""
     from scanengine import guard as guard_mod
     from scanengine import pipeline
-    assert guard_mod.SELF_FIX_STAGES == (*pipeline.STAGE_ORDER, "hv")
+    stages_minus_fragile = tuple(s for s in pipeline.STAGE_ORDER if s != "fragile")
+    assert guard_mod.SELF_FIX_STAGES == (*stages_minus_fragile, "hv")
+    # Explicit pins that fragile never reaches the self-fix system
+    assert "fragile" not in guard_mod.SELF_FIX_STAGES
+
+
+def test_624a_tier_phase_overhead_includes_kill_grace():
+    """NEXT 343 T8 r2: the phase bound includes the SIGTERM grace period (up to 5 s) before SIGKILL, so it covers the
+    worst case even when the process is politely stopped. KILL_GRACE_S must be in the sum by name."""
+    from scanengine import guard as guard_mod
+    import scanengine.healthjudge as healthjudge
+    import scanengine.lightwire as lightwire
+    assert guard_mod.TIER_PHASE_OVERHEAD_S == (
+        guard_mod.LIGHT_GAP_S + lightwire.WALL_S + guard_mod.TIER_CALL_S
+        + healthjudge.FINAL_DELAY_S + healthjudge.FINAL_WALL_S + guard_mod.KILL_GRACE_S
+    )
+
+
+def test_624a_kill_group_default_grace_is_kill_grace_s():
+    """NEXT 343 T8 r2 n-b: `_kill_group`'s default grace IS KILL_GRACE_S, so a later `grace: float = 5.0` (or 10.0)
+    cannot silently drift from the phase bound that names it."""
+    import inspect
+    from scanengine import guard as guard_mod
+    param = inspect.signature(guard_mod._kill_group).parameters["grace"]
+    assert param.default is guard_mod.KILL_GRACE_S
+
+
+def test_624a_fragile_stage_and_tier_modules_do_not_call_audit_self_fix():
+    """The fragile stage and its tier-reading helpers never call audit_self_fix; a later self-fix call from
+    fragile is caught here (by AST walk), not by a ValueError at run time. Matches bare calls and attribute
+    calls: audit_self_fix(...), x.audit_self_fix(...), ph.guard.audit_self_fix(...)."""
+    import ast
+    from pathlib import Path
+    repo = Path(__file__).parent.parent  # anchor on repo root
+    fragile_modules = [
+        repo / "scanengine/stages/fragile.py",
+        repo / "scanengine/healthjudge.py",
+        repo / "scanengine/lightwire.py",
+        repo / "scanengine/tierfilter.py",
+        repo / "scanengine/tierfind.py",
+        repo / "scanengine/tierselect.py",
+        repo / "scanengine/tiers.py",
+        repo / "scanengine/tierwords.py",
+    ]
+    for p in fragile_modules:
+        assert p.exists(), f"Missing fragile module: {p}"
+        tree = ast.parse(p.read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                # Match bare call: audit_self_fix(...)
+                if isinstance(node.func, ast.Name) and node.func.id == "audit_self_fix":
+                    raise AssertionError(f"{p.relative_to(repo)} calls audit_self_fix (fragile must not use self-fix)")
+                # Match attribute call: x.audit_self_fix(...), ph.guard.audit_self_fix(...)
+                if isinstance(node.func, ast.Attribute):
+                    attr = node.func.attr
+                    if attr == "audit_self_fix":
+                        raise AssertionError(f"{p.relative_to(repo)} calls .audit_self_fix (fragile must not use self-fix)")
+                # Match getattr(obj, "audit_self_fix")(...): the literal name as getattr's second argument (n-c)
+                if isinstance(node.func, ast.Call) and isinstance(node.func.func, ast.Name) \
+                        and node.func.func.id == "getattr" and len(node.func.args) >= 2 \
+                        and isinstance(node.func.args[1], ast.Constant) \
+                        and node.func.args[1].value == "audit_self_fix":
+                    raise AssertionError(f"{p.relative_to(repo)} calls getattr(..., \"audit_self_fix\") "
+                                         f"(fragile must not use self-fix)")
 
 
 @FUZZ

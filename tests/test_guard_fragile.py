@@ -488,6 +488,7 @@ def run_small(tmp_path, monkeypatch, net=None, profile_name="standard", seen=Non
 BEFORE_STATES = {"discover": "done", "ports": "done", "versions": "done", "smb": "done",
                  "winreg": "skipped",      # M6b-win Task 8: the site has no cred: block, so it skips itself
                  "web": "done", "login": "skipped", "tls": "done", "ssh": "done", "wazuh": "skipped", "analyse": "done"}
+# NEXT 343 T8 review r0 MF-2: `fragile` is not among them while the tiers are off — no StageState at all (shadow mode)
 # NEXT 409: login is skipped here because this fake run's site never set default_login_read; the
 # stage's own tests (test_next409_login.py) pin what it does when the site turns it on
 BEFORE_COUNTS = {

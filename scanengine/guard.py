@@ -203,6 +203,12 @@ the very ip the basis was read for, with the same device, basis and scheme, the 
 passed, is the guard's last of (ip, port), at most CHECK_MAX_AGE_S old and made after the device's last deep step ended,
 and every copy still hashes and is still allowed. A call whose process started ends the device's deep step however it
 ended (`_deep_step_ended`: its final check comes); the hold is released last. v6.1 C: no ssh audit tool step.
+
+NEXT 343 T8 (spec v6 §5.1-5.4): three read-only accessors for the `fragile` stage, which may import neither tiers nor
+tierfilter: `tiers_on` (FRAGILE_TIERS_ON is exactly True, read at each ask), `tier_reads()` (a copy of the plan's light
+reads per device; {} while tiers are off, with no plan or once it is withdrawn) and `tier_entries()` (the tier nuclei
+door's own run list, made once by `_tier_run_list`; Refused while tiers are off, after Stop or past the window, before
+any probe). None of them widens anything: every door still judges every call itself.
 """
 import hashlib
 import ipaddress
@@ -283,6 +289,7 @@ TIERPLAN = "tierplan"            # the tier plan build's name on its audit lines
 MODES = ("slow-deep", "light-only", "leave-alone")          # spec v6 §4: anything else reads as leave-alone (J4)
 MODE_CAP = {"slow-deep": tiers.INFRASTRUCTURE, "light-only": tiers.TRULY_FRAGILE, "leave-alone": tiers.LEAVE_ALONE}
 LIGHT_GAP_S = 0.5                # reads of one device start at least this long after its last one ended (§2.5, Q2)
+KILL_GRACE_S = 5.0                # seconds to wait after SIGTERM before SIGKILL (used by _kill_group)
 HEALTH = "health"                # the health check's name on its audit lines (NEXT 343 T5)
 HEALTH_PING_LOG = "health-ping.log"     # the baseline and final pings' log, in the run folder
 HEALTH_PING_ARGS = ("-c", "1", "-W", "1", "-n")   # one echo request, 1 s to answer, no name resolved (the ping grammar)
@@ -388,6 +395,15 @@ TIER_PROBE_S = 10                # the probe's time limit (as tools' identity pr
 OMIT_RAW_LINE = "-or, -omit-raw "  # the help line that proves -omit-raw (the deprecated -irr line does not count)
 TIER_MAX_TEMPLATES = 10          # v6 §2.4: at most 10 -t per call (tierselect.BATCH)
 TIER_CALL_S = 60                 # v6 §2.4 MF-2: every tier deep call capped at 60 s; a shorter window still wins
+# review r0 nit 3: the exception a tier call cut at its cap raises, so the stage words it as a timeout, not an internal
+# error (the stage imports this tuple: it never imports subprocess)
+TIER_TIMEOUTS = (subprocess.TimeoutExpired,)
+# NEXT 343 T8 review r0 MINOR-a (spec v6 §5.3/§6): the most the guard's own work can add after the stage's last budget test —
+# the tier door's health check (the light gap, then a lightwire wall), the tier call's cap, the final check (its pause and
+# wall), and the SIGTERM grace before SIGKILL. Derived, one place, so the stage's phase bound can never be a remembered number
+# that drifts from these constants.
+TIER_PHASE_OVERHEAD_S = (LIGHT_GAP_S + lightwire.WALL_S + TIER_CALL_S
+                         + healthjudge.FINAL_DELAY_S + healthjudge.FINAL_WALL_S + KILL_GRACE_S)
 TIER_RPS = 2                     # v6 §2.4: -rl 2 -c 1 (a lower intensity value still wins)
 TIER_LOG = "nuclei-tier.log"
 RUN_STOP_DEVICES = 3             # v6 §3 Ruling 2: 3 health-stopped devices stop every tier deep step
@@ -533,6 +549,14 @@ class QuietRefused(Refused):
 
 REDIRECT_FLAGS = ("-fr", "-dr", "-mr", "-fhr", "-follow-redirects", "-follow-host-redirects", "-disable-redirects",
                   "-max-redirects")          # nuclei's redirect settings, short and long: the guard's own policy is the only one
+
+
+def tiers_on() -> bool:
+    """Whether the fragile tiers are on (tiers.FRAGILE_TIERS_ON is exactly True, read now). Asked without a run by the CLI
+    and the console's new-scan form, before they plan a `fragile` stage (NEXT 343 T8 review r0 MF-2: while it is off there
+    is no such stage, spec v6 §5.4). The guard owns the flag's reading because tiers.py is imported by the guard alone
+    (tests/test_next343_tiers.py pins the importers); `Guard.tiers_on` is this same answer."""
+    return tiers.FRAGILE_TIERS_ON is True
 
 
 class Guard:
@@ -1875,6 +1899,53 @@ class Guard:
                     self._deep_step_ended(ip, port)     # pen add (2): however the call ended
             finally:
                 self._health_release(device)
+
+    # --- NEXT 343 T8: what the fragile stage may read (module doc) ------------------------------------------------------
+    @property
+    def tiers_on(self) -> bool:
+        """FRAGILE_TIERS_ON is exactly True, read now (the stage's and the pipeline's shadow-mode check)."""
+        return tiers_on()
+
+    def light_facts(self, der):
+        """The certificate facts of a light read's DER, parsed by the guard's own judge parser (lightjudge.cert_facts) so
+        the fragile stage reads no parser itself (review r0 MF-1a). None when there is no DER or it cannot be parsed;
+        never raises."""
+        try:
+            return lightjudge.cert_facts(der) if der else None
+        except Exception:  # broad: DER it cannot parse is no cert facts
+            return None
+
+    def tier_reads(self) -> dict:
+        """The plan's light reads per device (address tuple -> (ip, port, kind) tuples), a fresh copy; {} while tiers are
+        off, with no plan, or once the plan is withdrawn."""
+        if tiers.FRAGILE_TIERS_ON is not True:
+            return {}
+        with self._lock:
+            if self._tier_plan is None or self._tier_withdrawn:
+                return {}
+            return {tuple(ips): tuple(tuple(r) for r in reads)
+                    for ips, reads in self._tier_reads.items() if type(reads) is tuple}
+
+    def tier_entries(self) -> tuple:
+        """The tier nuclei door's own run list (made once per guard; the door checks every path again), or Refused: tiers
+        off, the run stopped or its window ended (both before any probe), the auto-fragile hand-off held, the plan
+        withdrawn or no plan at all (review r0 MINOR-d: the same gate as the door; each refusal is audited under this
+        door's own tool name, TIERNUCLEI, with empty args), or the list's own error."""
+        args: list[str] = []
+        if tiers.FRAGILE_TIERS_ON is not True:
+            self._tier_refuse(args, "fragile tiers are off (shadow mode): no tier list")
+        self._still_running(TIERNUCLEI, args)
+        with self._lock:
+            why = (HANDOFF_REFUSAL if self._handoff else TIER_WITHDRAWN if self._tier_withdrawn else
+                   "no light-read plan: a tier list needs the guard's own plan first"
+                   if self._light_plan is None or self._tier_plan is None else None)
+        if why is not None:
+            self._tier_refuse(args, why)
+        try:
+            made, _dest = self._tier_run_list()
+        except Refused as exc:
+            self._tier_refuse(args, str(exc))
+        return tuple(made)
 
     def tier_templates(self) -> dict:
         """This run's tier list for run.json and the report (T8 writes it): {"templates": n} once made, else
@@ -3905,7 +3976,7 @@ def _rewrite(path: Path, rule) -> None:
         raise
 
 
-def _kill_group(proc: subprocess.Popen, grace: float = 5.0) -> None:
+def _kill_group(proc: subprocess.Popen, grace: float = KILL_GRACE_S) -> None:
     try:
         os.killpg(proc.pid, signal.SIGTERM)
     except ProcessLookupError:

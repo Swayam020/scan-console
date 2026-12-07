@@ -204,7 +204,7 @@ from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.authority import effective_time_budget
 from scanengine.grammar import Ctx
-from scanengine.guard import (MODES as FRAGILE_MODES, TIERPLAN, Guard, HvSources, ListenSetup, TierSources,
+from scanengine.guard import (MODES as FRAGILE_MODES, TIERPLAN, Guard, HvSources, ListenSetup, TierSources, tiers_on,
                               scrub_nuclei_jsonl)
 from scanengine.text import plural
 from scanengine import hostnet, samehost, sitecover, sitekey
@@ -441,10 +441,21 @@ def cmd_run(args) -> int:
     # own handler prints it): never a traceback from the ports stage half way through a scan
     profiles = engagement.load_profiles(CONFIG / "profiles.yml")
     profile = profiles[args.profile]
-    selected = args.stages.split(",") if args.stages else profile["stages"]
+    selected = args.stages.split(",") if args.stages else list(profile["stages"])
+    # NEXT 343 T8 review r1 n2: a name the run cannot choose is refused against the stages shown now, so the line never
+    # offers `fragile` while the tiers are off (choosing it would only be refused a few lines below)
+    shown = [s for s in STAGE_ORDER if s != "fragile" or tiers_on()]
     unknown = sorted(set(selected) - set(STAGE_ORDER))
     if unknown:
-        return _refused(f"unknown stage {unknown[0]!r}; choose from {', '.join(STAGE_ORDER)}")
+        return _refused(f"unknown stage {unknown[0]!r}; choose from {', '.join(shown)}")
+    # NEXT 343 T8 review r0 MF-2 (spec v6 §5.4, I5): while the fragile tiers are off there is no `fragile` stage at all, so
+    # a profile that names it plans no StageState for it (no run.json row, so the report and the console page stay the ones a
+    # run without the stage has). A run that asks for it by hand is refused, never silently narrowed; the pipeline drops a
+    # caller-built row too.
+    if not tiers_on():
+        if args.stages is not None and "fragile" in selected:
+            return _refused("fragile tiers are off (shadow mode): no fragile stage")
+        selected = [s for s in selected if s != "fragile"]
     # SAFE1: the approval names a profile, so the profile's own stages are all it approves. A run
     # may narrow them (`--stages ports,web` under standard), never add one: a quick approval is not
     # an approval for `versions`. One line per stage, before the gate and the run folder; the same
@@ -696,6 +707,9 @@ def cmd_run(args) -> int:
         # NEXT 343 T9 (spec v6 §4, MF1): the run's fragile-tier settings, the most cautious of the site's, the engagement's
         # cap and the hidden --fragile; the guard's own tier sources come from them here, at its build, never from a stage
         fragile = engagement.fragile_settings(site.fragile, None if free else eng, getattr(args, "fragile", None))
+        # NEXT 343 T8 review r0 nit 4 (the T9 seam): the run records the settings it resolved, in T9's own JSON words
+        state.fragile_settings = fragile.record()
+        state.save(run_dir)
         tier_sources = tier_sources_for(fragile, profile, site)
         if fragile.error is not None:
             print(f"scan: warning: {fragile.error}", file=sys.stderr)

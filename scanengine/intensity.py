@@ -55,10 +55,17 @@ class Intensity:
     web_devices_parallel: int | None = None
     port_device_rate: int | None = None    # naabu pps per device
     versions_parallel: int | None = None   # nmap -sV calls at once
+    # NEXT 343 T8 r1 MF-B (option 2): devices the fragile stage works on at once (spec v6 §2.5); the field is ready for
+    # T11, but it is not in KEYS yet: the key first bounds something when FRAGILE_TIERS_ON flips, and adding it while the
+    # tiers are off made every acknowledged site ask again for a key that bounds nothing. `fragile._parallel` reads it
+    # with PARALLEL_DEFAULT and the clamp, so T11 only re-adds the key, the presets' value and the ceiling.
+    fragile_devices_parallel: int | None = None
     preset: str = "today"                  # a hand-built Intensity keeps today's behaviour
     preset_explicit: bool = False          # the block named a preset (so the hashed doc names it)
 
 
+# NEXT 343 T8 r1 MF-B (option 2, from r0 nit 1's re-ruling to T11): `fragile_devices_parallel` is not a key, a preset
+# value or a ceiling yet; T11 adds them, with its own test, when the tiers flip on and the key first bounds something.
 TODAY = Intensity(50, 10, 4, 300, 50, 1, 300, 1, preset="today")
 SCALE = Intensity(800, 10, 8, 1000, 50, 16, 20, 16, preset="scale")
 CEILINGS: dict[str, int] = {

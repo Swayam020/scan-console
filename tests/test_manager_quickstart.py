@@ -2321,7 +2321,9 @@ def test_the_fake_run_lists_every_stage_a_real_run_plans(qs, runs_root):
     (scanengine/cli.py: the selected scan stages, then vulns, analyse and the post stages, each queued); the kit's fake had two.
     It now plans every stage a real run plans, in the engine's order: the first running, the rest queued; a stop leaves none queued."""
     from scanengine import pipeline
-    real = [*pipeline.STAGE_ORDER, "vulns", "analyse", *pipeline.POST_STAGES]
+    # NEXT 343 T8 review r0 MF-2: with the fragile tiers off there is no `fragile` stage, so a real run plans no row for
+    # it (the CLI leaves it out; the pipeline drops a caller-built one).
+    real = [*[s for s in pipeline.STAGE_ORDER if s != "fragile"], "vulns", "analyse", *pipeline.POST_STAGES]
     m = qs.build().manager
     ask = call(m)
     site, token = ask["site"], ask["object"]["screen"]["token"]

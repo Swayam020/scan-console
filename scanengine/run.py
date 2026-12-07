@@ -15,7 +15,7 @@ STAGE_STATES = ("queued", "running", "done", "skipped", "partial", "failed", "st
 # network was never looked at, so the run is partial, the diff takes no automatic baseline from it
 # and the caller's exit code is a failure.
 PROBLEM_STATES = ("failed", "partial")
-# NEXT 277: a scan stage a site's time budget left out (pipeline.BUDGET_STAGES) is "skipped" with a reason starting with one of
+# NEXT 277: a scan stage a site's time budget left out (pipeline.BUDGET_STAGES, fragile included) is "skipped" with a reason starting with one of
 # these: the budget's own end, or the authorised window's when that ends first (NEXT 281 change request)
 BUDGET_REASON = "time budget"
 WINDOW_FIRST = "authorised time ends first"
@@ -96,7 +96,7 @@ def client_counts(counts) -> dict:
     return {k: v for k, v in counts.items() if not (k in GROUPED_COUNTS and GROUPED_COUNTS[k] in counts)}
 
 
-RUN_SCHEMA = "1.8"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1); 1.5: `free_run_hours`; 1.6: `hypervisor`, `hypervisor_signatures`; 1.7: `fragile_tiers` (NEXT 343 T7a-1); 1.8: `listen` (NEXT 495)
+RUN_SCHEMA = "1.9"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1); 1.5: `free_run_hours`; 1.6: `hypervisor`, `hypervisor_signatures`; 1.7: `fragile_tiers` (NEXT 343 T7a-1); 1.8: `listen` (NEXT 495); 1.9: `fragile`, `fragile_settings`, `fragile_devices_parallel` (null until T11) (NEXT 343 T8)
 SCHEMA_RE = re.compile(r"([0-9]+)\.([0-9]+)")   # fullmatch only; ASCII digits
 
 
@@ -218,6 +218,13 @@ class RunState:
     # (listen.py's run summary: never a name, never an address; listen.json holds the detail). None in a run.json
     # older than 1.8; the listener writes it once at its start and updates it at its end.
     listen: dict | None = None
+    # fragile (NEXT 343 T8, spec v6 §5.3): what the `fragile` stage did, per device of the guard's plan: {"devices": [{ips,
+    # tier, why, steps_run, steps_skipped}]}, or {"error": ...}; None when the stage never started (tiers off, Stop, not in
+    # the profile). Written by the pipeline only; read back by nothing (the guard decides every step)
+    fragile: dict | None = None
+    # fragile_settings (NEXT 343 T8 for T9): the run's fragile-tier settings as T9's FragileSettings.record() gives them (the
+    # most cautious of site, engagement and --fragile); written by the CLI, read back by nothing
+    fragile_settings: dict | None = None
 
     def signatures(self) -> dict | None:
         """The recorded hypervisor signatures, read fail-closed (hypervisor_signatures_record): a fresh copy, or None

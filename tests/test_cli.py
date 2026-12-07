@@ -224,6 +224,16 @@ def test_run_refuses_an_unknown_stage_before_the_engagement(site, tmp_path, caps
     assert not (tmp_path / "runs").exists()
 
 
+def test_the_unknown_stage_line_offers_only_the_stages_shown_while_tiers_are_off(site, tmp_path, capsys):
+    """NEXT 343 T8 review r1 n2: the `choose from` list is the stages a run may choose now, so it does not name
+    `fragile` while the tiers are off (choosing it would be refused a few lines below)."""
+    assert cli.main(run_args("--stages", "discover,ghost")) == 2
+    err = capsys.readouterr().err
+    shown_now = ", ".join(s for s in cli.STAGE_ORDER if s != "fragile")
+    assert f"unknown stage 'ghost'; choose from {shown_now}" in err
+    assert ", fragile" not in err
+
+
 def test_run_refuses_a_stage_its_profile_does_not_run(site, tmp_path, monkeypatch, capsys):
     """SAFE1: a `quick` approval is an approval for quick's stages. `--stages versions` under
     `--profile quick` is a stage nobody approved, refused before the gate, the run folder and the
@@ -257,6 +267,56 @@ def test_run_allows_a_subset_of_its_profiles_stages(site, monkeypatch):
     names = list(json.loads((seen["ctx"].run_dir / "run.json").read_text())["stages"])
     assert "ports" in names and "web" in names
     assert not {"versions", "smb", "tls", "ssh"} & set(names)
+
+
+def test_run_records_the_fragile_settings_this_run_resolved(site, monkeypatch):
+    """NEXT 343 T8 review r0 nit 4 (the T9 seam): run.json `fragile_settings` is T9's own record() of the settings the CLI
+    resolved for this run (site, engagement cap and --fragile), written before the guard is built."""
+    approve(site)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    saved = json.loads((seen["ctx"].run_dir / "run.json").read_text())
+    assert saved["fragile_settings"] == {
+        "mode": "leave-alone", "said": {"site": "leave-alone", "engagement": None, "cli": None},
+        "fragile_deep": [], "fragile_ot_light": False, "fragile_budget_minutes": 5, "error": None}
+
+
+def test_the_standard_run_plans_no_fragile_row_while_the_tiers_are_off(site, monkeypatch):
+    """m1(a): MF-2's CLI half (review r1 Minor m1). With the tiers off, a standard-profile run's first run.json save holds
+    the profile's stages minus `fragile`, plus the post stages. Mutant A2 (the CLI filter removed) keeps the `fragile`
+    row here, which the console's live page can show until the pipeline pops it."""
+    approve(site, profiles=("quick", "standard"))
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", RANGE,
+                     "--profile", "standard", "--no-baseline"]) == 0
+    profile = engagement.load_profiles(cli.CONFIG / "profiles.yml")["standard"]["stages"]
+    expected = [s for s in profile if s != "fragile"] + ["vulns", "analyse", *cli.POST_STAGES]
+    stages = list(json.loads((seen["ctx"].run_dir / "run.json").read_text())["stages"])
+    assert stages == expected and "fragile" not in stages
+
+
+def test_a_hand_typed_fragile_stage_is_refused_while_the_tiers_are_off(site, monkeypatch, capsys):
+    """m1(b): a hand-written `--stages ...,fragile` is refused, never silently narrowed. Mutant A3 (the refusal removed)
+    keeps the stage and the run goes on, so this fails."""
+    approve(site, profiles=("quick", "standard"))
+    stub_pipeline(monkeypatch)
+    assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", RANGE,
+                     "--profile", "standard", "--stages", "ports,fragile", "--no-baseline"]) == 2
+    assert "fragile tiers are off (shadow mode): no fragile stage" in capsys.readouterr().err
+
+
+def test_with_the_tiers_on_the_form_offers_fragile_and_the_cli_keeps_it(site, monkeypatch):
+    """m1(c), the "row comes back with T11" claim: with FRAGILE_TIERS_ON on, the form offers the `fragile` box again and
+    the CLI keeps a profile's `fragile` stage, so run.json plans it once more."""
+    from app import web_scans
+    from scanengine import tiers
+    approve(site, profiles=("quick", "standard"))
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
+    assert "fragile" in web_scans._shown_stages()
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", RANGE,
+                     "--profile", "standard", "--no-baseline"]) == 0
+    assert "fragile" in json.loads((seen["ctx"].run_dir / "run.json").read_text())["stages"]
 
 
 def test_run_refuses_winreg_typed_into_stages_without_a_credentialed_clause(

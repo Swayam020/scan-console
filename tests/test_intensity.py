@@ -473,3 +473,16 @@ def test_m2_a_lone_nmap_call_peaks_at_main_s_300():
     assert nmap_lone_rate(SCALE, 64) == 300 and nmap_lone_rate(SCALE, 1000) == 300   # was 1000
     assert nmap_lone_rate(SCALE, 1) == 20 and nmap_lone_rate(SCALE, 10) == 200
     assert nmap_lone_rate(TODAY, 64) == 300 and nmap_max_rate(TODAY, 64) == 300     # today unchanged
+
+
+def test_fragile_devices_parallel_is_deferred_to_t11():
+    """NEXT 343 T8 review r1 MF-B option (2): `fragile_devices_parallel` is NOT an intensity key yet. It waits for T11,
+    when FRAGILE_TIERS_ON flips and the key first bounds something; adding it now made every acknowledged site ask again
+    for a key that bounds nothing while the tiers are off. The stage still reads the field from the run's intensity with
+    its own default and clamp (`fragile._parallel`), so T11 only re-adds the key."""
+    assert "fragile_devices_parallel" not in KEYS and "fragile_devices_parallel" not in CEILINGS
+    assert set(CEILINGS) == set(KEYS)                                   # every key, and no key without a ceiling
+    assert (TODAY.fragile_devices_parallel, SCALE.fragile_devices_parallel) == (None, None)
+    assert resolve_intensity(parse_intensity(None, "site.yml", required=True))[0].fragile_devices_parallel is None
+    with pytest.raises(ValueError, match="fragile_devices_parallel.*unknown key"):
+        parse_intensity({"preset": "scale", "fragile_devices_parallel": 3}, "site.yml", required=True)

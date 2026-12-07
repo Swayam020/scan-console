@@ -39,7 +39,9 @@ LAN_ADDR = "192.0.2.50"
 LAN_PW = "pw"
 # the stages a real run plans, in the engine's order (the same derivation test_manager_quickstart
 # uses): the fake engine's step count is held to it, never to a hand-written number
-REAL_STAGES = (*pipeline.STAGE_ORDER, "vulns", "analyse", *pipeline.POST_STAGES)
+# NEXT 343 T8 MF-2: while the fragile tiers are off (the default) the engine plans no `fragile` row (cli drops it),
+# so the stages a run really plans are STAGE_ORDER without it
+REAL_STAGES = (*(s for s in pipeline.STAGE_ORDER if s != "fragile"), "vulns", "analyse", *pipeline.POST_STAGES)
 ACTIONS = ("start", "confirm", "choose", "use_site", "new_site", "stop", "cancel")
 WAIT = 60.0
 NO_STORE = "no-store"

@@ -140,7 +140,7 @@ def test_6b_discover_ports_wazuh_and_analyse_are_never_budget_skipped(tmp_path, 
     assert {"discover", "ports", "wazuh"} <= set(ran)
     assert state.stages["analyse"].state == "done"
     assert set(pipeline.budget_skipped(state)) == {"versions", "smb", "web", "tls", "ssh"}
-    assert set(pipeline.BUDGET_STAGES) == {"versions", "smb", "winreg", "web", "login", "tls", "ssh"}
+    assert set(pipeline.BUDGET_STAGES) == {"versions", "smb", "winreg", "web", "login", "tls", "ssh", "fragile"}
 
 
 # -- minor 5: winreg spends the clause's timeout on every host; judge it and count its minutes ---------------------------

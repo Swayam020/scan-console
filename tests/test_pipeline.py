@@ -228,7 +228,7 @@ def test_profiles_select_the_m5_stages():
     import yaml
     from scanengine.pipeline import STAGE_ORDER
     assert STAGE_ORDER == ("discover", "ports", "versions", "smb", "winreg", "web", "login",
-                           "tls", "ssh", "wazuh")
+                           "tls", "ssh", "fragile", "wazuh")
     profiles = yaml.safe_load((CONFIG / "profiles.yml").read_text())
     assert profiles["quick"] == {"stages": ["discover", "ports", "web", "wazuh"],
                                  "top_ports": 100, "nuclei": False}      # web = httpx only

@@ -309,11 +309,16 @@ def test_inv_16_the_stage_boxes_follow_the_profile(tmp_path, monkeypatch):
     page = shown(client.get(f"/scans/new?site={SITE}"))
     assert '<h2><span class="step-no">4</span>Stages</h2> <div class="choice">' in page
     allowed = web_scans._profile_stages("quick")
-    for stage in web_scans.STAGE_ORDER:
+    shown_stages = web_scans._shown_stages()
+    for stage in shown_stages:
         if stage in allowed:
             assert f'<input type="checkbox" name="stages" value="{stage}" checked>{stage}</label>' in page, stage
         else:
             assert f'<input type="checkbox" name="stages" value="{stage}" disabled>{stage} (not in quick)</label>' in page, stage
+    # NEXT 343 T8 review r1 MF-A: the form offers only the stages shown today, and while the tiers are off there is no
+    # `fragile` box at all (r0 MF-2), so the walk leaves it out and the page carries none
+    assert "fragile" not in shown_stages
+    assert 'name="stages" value="fragile"' not in page
 
 
 def test_inv_17_the_stage_help_and_its_profile_links(tmp_path, monkeypatch):
