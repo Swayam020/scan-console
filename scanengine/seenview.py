@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import re
 from pathlib import Path
+from stat import S_ISREG
 
 from scanengine import roles
 
@@ -25,13 +27,18 @@ LISTEN_FILE = "listen.json"
 SEEN_CLASSES = frozenset({"phone", "tablet", "computer", "printer", "camera", "tv", "speaker", "network",
                           "appliance", "other"})
 _RULE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+_SIZE_CAP = 64 * 1024 * 1024  # 64 MiB: the largest listen.json the loader will read
 
 
 def load(run_dir) -> list[dict]:
     """listen.json's device rows as `{ip, class, rule, arp}`, in file order. `class`/`rule` are both None for a row
     with no hint or an unknown one; `arp` is True when the row was heard as a broadcast ARP sender. Never raises."""
     try:
-        raw = json.loads((Path(run_dir) / LISTEN_FILE).read_text(encoding="utf-8"))
+        path = Path(run_dir) / LISTEN_FILE
+        st = os.lstat(path)  # lstat: no TOCTOU on a FIFO's open, and no link traverse
+        if not S_ISREG(st.st_mode) or st.st_size > _SIZE_CAP:
+            return []
+        raw = json.loads(path.read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001  # broad: a missing, unreadable or torn listen.json is no hints, never the report's error
         return []
     rows = raw.get("devices") if isinstance(raw, dict) else None

@@ -7,6 +7,7 @@ exactly. RFC 5737 addresses and example-only names."""
 import ast
 import copy
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -242,6 +243,18 @@ def test_a_corrupt_listen_json_never_errors(tmp_path):
     (run_dir / "listen.json").write_text(rc.JUNK, encoding="utf-8")
     ctx = build_context(run_dir, site, rc.NOW)
     assert ctx["seen_only"] is None
+
+
+def test_a_non_regular_listen_json_returns_empty(tmp_path):
+    """MINOR-2: loader checks lstat + S_ISREG + size cap before reading."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    # Use a FIFO (named pipe) as a non-regular file
+    fifo = run_dir / "listen.json"
+    os.mkfifo(fifo)
+    # Opening a FIFO without a writer blocks; seenview.load must return [] without opening
+    rows = seenview.load(run_dir)
+    assert rows == []
 
 
 # --- console: the piece through the LAN allow-list and both cells -------------------------------------------------------
