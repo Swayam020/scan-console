@@ -1324,9 +1324,9 @@ LAN_EVENTS = {"run": ("t", "type", "state", "finished"), "sweep": ("t", "type", 
               "device": ("t", "type", "id", "record"), "update": ("t", "type", "id", "what", "port", "patch"),
               "vuln": ("t", "type", "row"), "finding": ("t", "type", "finding"), "diff": ("t", "type", "diff"),
               "done": ("t", "type")}
-LAN_RECORD = ("id", "ips", "macs", "vendor", "seen_by", "fragile", "service", "unknown_why", "seen")
+LAN_RECORD = ("id", "ips", "macs", "vendor", "seen_by", "fragile", "service", "unknown_why")
 LAN_PATCH = ("role", "role_provisional", "unknown_why", "ports", "names", "smb", "smb_signing", "http", "web",
-             "tls_issues", "ssh", "wazuh", "wazuh_checked", "seen")
+             "tls_issues", "ssh", "wazuh", "wazuh_checked")
 # NEXT 275 (spec R-3): the update events LAN keeps, by `what`, an allow-list (exact str match, no folding): the `what` values
 # of the base (snapshot `wanted`); any other (role_hint, a future analyst-only update, a near-miss) never reaches LAN
 LAN_UPDATE_WHAT = ("ports", "services", "smb", "web", "tls", "ssh", "agent", "role")
@@ -1403,9 +1403,9 @@ _LAN_EVENT_SHAPES = {
     "run": _obj(LAN_EVENTS["run"], finished=TEXT),     # a stamp: a string or None, as run.finished
     "sweep": _obj(LAN_EVENTS["sweep"]),
     "device": _obj(LAN_EVENTS["device"], record=_obj(
-        LAN_RECORD, ips=STRINGS, macs=STRINGS, seen_by=SEEN, seen=SEEN_FACT, fragile=BOOL, vendor=RAW)),
+        LAN_RECORD, ips=STRINGS, macs=STRINGS, seen_by=SEEN, fragile=BOOL, vendor=RAW)),
     "update": _obj(LAN_EVENTS["update"], port=INT, patch=_obj(
-        LAN_PATCH, seen=SEEN_FACT,
+        LAN_PATCH,
         ports=_list(_obj(LAN_PORT, port=INT, service=RAW, product=RAW, version=RAW)),
         names=_obj(LAN_NAMES, netbios=RAW, rdp=RAW, tls=RAW_STRINGS),
         smb=_obj(LAN_SMB, **dict.fromkeys(LAN_SMB, RAW)),

@@ -712,7 +712,7 @@ def test_red10_lan_gets_no_hint_event_and_its_output_is_as_without_hints(tmp_pat
 def test_red10_pin_the_lan_lists():
     assert feedview.LAN_UPDATE_WHAT == ("ports", "services", "smb", "web", "tls", "ssh", "agent", "role")
     assert feedview.LAN_PATCH == ("role", "role_provisional", "unknown_why", "ports", "names", "smb", "smb_signing", "http", "web",
-                                  "tls_issues", "ssh", "wazuh", "wazuh_checked", "seen")
+                                  "tls_issues", "ssh", "wazuh", "wazuh_checked")
     assert feedview.LAN_EVENTS["update"] == ("t", "type", "id", "what", "port", "patch")
 
 

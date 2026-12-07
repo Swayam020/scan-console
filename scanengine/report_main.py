@@ -430,17 +430,17 @@ _LISTEN_END = {
 
 def listener_note(summary) -> str | None:
     """§9.5: run.json's short listen summary as the client method note, in fixed words only — the reason id picks the
-    sentence and its `text` is never read. None for a run with no listener (listen off, an older run) and for a reason
-    this file does not know (fail closed: less is shown)."""
+    sentence and its `text` is never read. None for a run with no listener (listen off, an older run), for an unknown
+    state, or for paused (fail closed: less is shown)."""
     if not isinstance(summary, dict) or summary.get("setting") is not True:
         return None
     state, rid = summary.get("state"), summary.get("reason")
-    if state in ("listening", "done"):
+    if state == "listening" or state == "done":
         return f"{LISTEN_USED}."
-    if state == "paused":
-        return "Listening for devices paused while the scan used the network."
+    if state == "paused":                       # §9.5: paused prints nothing (the listener did not finish)
+        return None
     why = (_LISTEN_SKIP if state == "skipped" else _LISTEN_END).get(rid) if isinstance(rid, str) else None
-    if why is None:
+    if why is None:                              # unknown state or unknown reason: print nothing
         return None
     return f"Listening for devices was not used this time: {why}." if state == "skipped" \
         else f"Listening for devices stopped early: {why}."

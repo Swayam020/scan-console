@@ -252,6 +252,8 @@ def test_the_lan_copy_lets_only_a_valid_seen_fact_through():
     for bad in (None, "printer", {"class": "made up", "rule": "r"}, {"class": "printer", "rule": "not a rule id!"},
                 {"class": "printer", "rule": 7}, [1, 2]):
         assert _seen_fact(bad) is None
+    # MUST-FIX-1 (NEXT 495c): `seen` is removed from LAN view (spec §12: only analyst role patch, not LAN)
+    # The _seen_fact validator still works, but lan_view drops `seen` because LAN_PATCH no longer lists it.
     fact = {"class": "printer", "rule": "printer-service"}
     snap = {"events": [
         {"t": 0.0, "type": "device", "id": "192.0.2.60",
@@ -260,8 +262,8 @@ def test_the_lan_copy_lets_only_a_valid_seen_fact_through():
          "patch": {"seen": fact, "unknown_why": None}},
     ]}
     out = lan_view(snap)
-    assert out["events"][0]["record"]["seen"] == fact
-    assert out["events"][1]["patch"]["seen"] == fact
+    assert "seen" not in out["events"][0]["record"]   # LAN view drops `seen`
+    assert "seen" not in out["events"][1]["patch"]     # LAN view drops `seen`
 
 
 @needs_node
