@@ -56,7 +56,7 @@ from scanengine.sitelock import print_lock_fd
 from scanengine.tools import scrubbed_environ
 from scanengine.text import plural
 from scanengine.webcarry import TEMPLATES_MAX_AGE_DAYS, TEMPLATES_VERSION_RE
-from scanengine import report_main, report_plan, webgroup
+from scanengine import report_main, report_plan, tierwords, webgroup
 from scanengine.client_words import client_text
 from scanengine.area_words import CONFIGURED_OFF, _not_checked_reason, configured_off
 
@@ -128,6 +128,16 @@ def _run_state(run_dir: Path) -> RunState:
     if isinstance(raw, dict) and "pre_run_gaps" not in raw:
         state.pre_run_gaps = None
     return state
+
+
+def _run_raw(run_dir: Path) -> dict:
+    """run.json as written (a dict), or {}: for the keys RunState does not carry yet (`fragile`, NEXT 343 T10). _run_state has
+    already read this file, so an unreadable one never reaches here."""
+    try:
+        raw = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
 
 
 def _stamp(value, site: Site | None) -> str:
@@ -1585,6 +1595,8 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
                        not_exact=vulns.load_version_not_exact(run_dir), hv_rows=hv_rows,
                        httpx_missing=not (run_dir / "httpx.json").exists(), run_dir=run_dir)
         ctx.update(_main_blocks(run, run_dir, site, devices, report, rows, vctx, ctx["kpis"], ctx["scan_gaps"]))
+        # NEXT 343 T10: section 7's words for tier reads (run.json `fragile`), None without a tier record
+        ctx["method"]["tier_reads"] = tierwords.block(_run_raw(run_dir))
         # NEXT 509 (D6): one definition per fragile count, with the difference named
         ctx["fragile_counts"] = fragile_count_lines(run, devices, ctx["kpis"])
         # NEXT 410: the management points lead with the plan's critical/high items, in its order

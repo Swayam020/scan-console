@@ -34,7 +34,7 @@ import pytest
 import netns
 from app import manager as manager_module
 from app import quickstart_launch
-from app.manager import RunInProgress, ScanManager, SlotBusy, StaleAnswer
+from app.manager import RunInProgress, ScanManager, SlotBusy, StaleAnswer, ToolLeftRunning
 from app.quickstart_launch import build_argv, call_paths, launch
 from helpers import carries_env
 from scanengine import purge
@@ -406,6 +406,19 @@ def test_both_refuse_a_run_this_process_did_not_start(qs, plants, runs_root):
 
     (runs_root / OTHER_SITE / script_id / "engine.pid").write_text(f"{dead_pid()}\n")   # dead pids
     assert m.running_run() is None
+    # NEXT 468 (468-BLOCK-3D): the dead engine's recorded tool group is still alive, so a start is refused until it is
+    # gone — the console kills nothing here. The operator's by-hand kill, then a start is accepted as before.
+    with pytest.raises(ToolLeftRunning) as refused:
+        m.start(request())
+    assert str(refused.value) == manager_module.DEAD_RUN_LEFT_RUNNING
+    groups = [int(x) for x in (runs_root / OTHER_SITE / script_id / "tool-pgids").read_text().split() if x.isdigit()]
+    assert groups
+    for pgid in groups:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    assert wait_until(lambda: not any(alive(pgid) for pgid in groups), 30)
     assert call(m)["object"]["status"] == "ask"
     assert m.start(request())[1] == f"{RUN_ID}-2"          # the held call's files keep RUN_ID
     assert engine.poll() is None                           # detection only: nothing was killed

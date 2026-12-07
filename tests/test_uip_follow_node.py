@@ -33,8 +33,8 @@ def test_nit1_a_refused_scan_click_ends_this_tabs_follow_mark_at_once():
         "no answer": [False, "start"], "500 start": [{"status": 500}, "start"], "409 cancel": [{"status": 409}, "cancel"],
     }
     src = f"""
-const out = {{}}, AUTHORISING = ['confirm'], page = null, readButton = () => {{}}, refusalLine = () => '';
-let clickRefused = false, launched = false, refusedLine = '', callGen = 0, unread = false, ended = 0, onRefused = () => {{ ended += 1; }};
+const out = {{}}, AUTHORISING = ['confirm'], page = null, readButton = () => {{}}, refusalLine = () => '', namedRun = () => null;
+let clickRefused = false, launched = false, refusedLine = '', refusedRun = null, callGen = 0, unread = false, ended = 0, onRefused = () => {{ ended += 1; }};
 {after}
 for (const [name, [r, action]] of Object.entries({json.dumps(cases)})) {{ ended = 0; afterCall(r, action); out[name] = ended; }}
 onRefused = null; afterCall({{ status: 409 }}, 'start');   // no frame hook (the page alone): no throw
@@ -49,7 +49,7 @@ def test_nit1_the_hook_is_the_frames_endtabcall_and_only_wirebutton_sets_it():
     assert "onRefused = typeof ctx?.callRefused === 'function' ? ctx.callRefused : null;" in js
     assert js.count("onRefused =") == 2   # its declaration and wireButton: the page mount's C = ctx never drops it
     frame = (UI / "frame.js").read_text()
-    assert "scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState, callRefused: endTabCall });" in frame
+    assert "scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState, callRefused: () => { endTabCall(); stopBox?.update(); }, stopAsked: () => { stopBox?.update(); } });" in frame   # NEXT 468 r1: endTabCall still runs first on every refusal
     assert "callRefused" not in _line(frame, "const PAGE_CTX = {")   # never handed to the other pages
 
 
@@ -104,8 +104,8 @@ def test_nita_the_top_button_stays_off_after_an_answered_call_until_a_read_made_
     fresh = _line(js, "const readFrom = (gen) => ")
     off = _line(js, "  topBtn.disabled = ")
     src = f"""
-const out = {{}}, AUTHORISING = ['confirm'], page = null, readButton = () => {{}}, refusalLine = () => '', onRefused = null;
-let clickRefused = false, launched = false, refusedLine = '', callGen = 0, unread = false;
+const out = {{}}, AUTHORISING = ['confirm'], page = null, readButton = () => {{}}, refusalLine = () => '', namedRun = () => null, onRefused = null;
+let clickRefused = false, launched = false, refusedLine = '', refusedRun = null, callGen = 0, unread = false;
 const topBtn = {{}}, ready = true, pending = false, running = false, starting = false, askOpen = false, failed = false, stopping = false;
 const btn = () => {{ {off.strip()} return topBtn.disabled; }};
 {after}

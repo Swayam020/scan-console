@@ -25,6 +25,7 @@ from hypothesis import strategies as st
 
 from scanengine import lightjudge
 from scanengine.lightjudge import CertFacts, cert_facts, server_products, ssh_product
+from test_next343_tiers import READS_ONLY_REFUSALS, _reads_only_problems   # T10 r2: the T12 pin, parameterised
 from tests.cpu_bound import within_linear_bound
 
 REPO = Path(__file__).resolve().parents[1]
@@ -691,7 +692,8 @@ def test_the_import_pin_sees_a_banned_import(tmp_path):
 
 
 def test_only_the_guard_may_import_lightjudge():
-    """T7a wires the judge into the guard; nothing else (no stage, the pipeline, the app or the CLI) may call it."""
+    """T7a wires the judge into the guard; nothing else (no stage, the pipeline, the app or the CLI) may call it. T10 r2
+    (pen ruling T10-PIN-4D): tierfind.py too, for server_products, ssh_product and is_old alone (pinned below)."""
     importers = []
     for root in ("scanengine", "app"):
         for path in sorted((REPO / root).rglob("*.py")):
@@ -704,7 +706,167 @@ def test_only_the_guard_may_import_lightjudge():
             if hit or any(m.endswith("lightjudge") for m in _module_imports(path)) or any(
                     isinstance(n, ast.ImportFrom) and any(a.name == "lightjudge" for a in n.names) for n in ast.walk(tree)):
                 importers.append(path.relative_to(REPO).as_posix())
-    assert set(importers) <= {"scanengine/guard.py"}, importers
+    assert set(importers) <= {"scanengine/guard.py", "scanengine/tierfind.py"}, importers
+
+
+# T10 r2 (pen ruling T10-PIN-4D, 4 Dec): tierfind.py (report side: finding rules from run.json, sends nothing) may import
+# lightjudge ONLY to call server_products, ssh_product and is_old, pure text parsers on recorded reads. The pin is T12's
+# tierfilter pin, parameterised (tests/test_next343_tiers.py _reads_only_problems; that file also pins tierfind's tiers
+# reads and its exact import set, TIERFIND_IMPORTS): one `from scanengine import lightjudge`, no alias, each use a call of
+# one of the three, no getattr, no string naming the module outside a docstring, no dynamic way round.
+TIERFIND = REPO / "scanengine" / "tierfind.py"
+TIERFIND_LIGHTJUDGE_CALLS = frozenset({"server_products", "ssh_product", "is_old"})
+
+
+def _tierfind_lightjudge_problems(source: str) -> list[str]:
+    return _reads_only_problems(source, "lightjudge", TIERFIND_LIGHTJUDGE_CALLS, getattr_ok=False, calls_only=True,
+                                prose_ok=False)
+
+
+def test_tierfind_calls_only_the_three_text_parsers_of_lightjudge():
+    assert _tierfind_lightjudge_problems(TIERFIND.read_text()) == []
+    assert "scanengine.lightjudge" in _module_imports(TIERFIND)          # the call the allowance is for
+
+
+_TIERFIND_GOOD = ("from scanengine import certs, lightjudge, tiers\n"
+                  "def f(r, d):\n    \"\"\"Prose may name lightjudge in a docstring.\"\"\"\n"
+                  "    return lightjudge.server_products(r), lightjudge.ssh_product(r), lightjudge.is_old('boa', None, d)\n")
+
+
+def test_the_tierfind_lightjudge_pin_allows_the_three_calls():
+    assert _tierfind_lightjudge_problems(_TIERFIND_GOOD) == []
+
+
+@pytest.mark.parametrize("source,words", [(s.replace("tiers", "lightjudge"), w.replace("tiers", "lightjudge"))
+                                          for s, w in READS_ONLY_REFUSALS])
+def test_the_tierfind_lightjudge_pin_refuses_each_way_round_it(source, words):
+    got = _tierfind_lightjudge_problems(source)
+    assert any(words in p for p in got), (source, got)
+
+
+@pytest.mark.parametrize("source,words", [
+    ("from scanengine import lightjudge\nlightjudge.judge({}, None)\n", "lightjudge used at line 2 other than to call"),
+    ("from scanengine import lightjudge\nlightjudge.cert_facts(b'')\n", "lightjudge used at line 2"),
+    ("from scanengine import lightjudge\nlightjudge.OLD_SOFTWARE\n", "lightjudge used at line 2"),
+    ("from scanengine import lightjudge\nf = lightjudge.is_old\n", "lightjudge used at line 2"),       # not called
+    ("from scanengine import lightjudge\nmap(lightjudge.ssh_product, [])\n", "lightjudge used at line 2"),
+    ("from scanengine import lightjudge\nlightjudge.is_old.__globals__\n", "__globals__: a way round the pin"),
+    ("from scanengine import lightjudge\ngetattr(lightjudge, 'is_old')('boa', None, d)\n", "getattr: a way round the pin"),
+    ("x = 'scanengine/lightjudge.py OLD_SOFTWARE, the settled rows only'\n", "a string naming the module"),
+    ("x = ('see the lightjudge table',)\n", "a string naming the module"),
+    ("from scanengine import tiers\ntiers.lightjudge\n", "an attribute named lightjudge"),
+])
+def test_the_tierfind_lightjudge_pin_refuses_every_other_name_and_use(source, words):
+    got = _tierfind_lightjudge_problems(source)
+    assert any(words in p for p in got), (source, got)
+
+
+# T10-PIN-4D item 3 [J]: the three functions tierfind calls stay pure: no process, socket, file or clock other than the
+# run_date passed in. The cheapest honest check: each is lightjudge.py's own top-level def (not re-bound, not imported from
+# elsewhere), and the code it can reach inside lightjudge.py (its body plus every top-level def, class or constant it
+# names, followed to the end) imports nothing, names no banned attribute, and uses only its own names, lightjudge.py's
+# top-level names, the allow-listed imports and the builtins below. Covers: an import of subprocess/socket/os/http (or any
+# module) inside that code, open() or any builtin not listed, a clock or I/O attribute, a call into tiers. Does not cover:
+# lightjudge.py's import-time code (test_lightjudge_imports_only_stdlib_text_and_time_types_and_tiers pins the module).
+PURE_IMPORTED = {"re", "html", "date", "datetime", "timezone", "dataclass"}
+PURE_BUILTINS = {"type", "bytes", "str", "int", "bool", "tuple", "list", "dict", "set", "frozenset", "len", "range",
+                 "enumerate", "isinstance", "any", "all", "min", "max", "sorted", "zip", "reversed", "ord", "chr",
+                 "ValueError", "TypeError", "IndexError", "KeyError", "UnicodeDecodeError", "OverflowError", "None",
+                 "True", "False"}
+PURE_BANNED_ATTRS = {"now", "today", "utcnow", "time", "monotonic", "sleep", "system", "popen", "run", "connect", "urlopen",
+                     "read_text", "read_bytes", "write_text", "write_bytes", "open", "import_module", "__import__",
+                     "environ", "getenv", "socket", "subprocess", "getpeercert", "__globals__", "__dict__", "modules"}
+
+
+def _pure_problems(source: str, name: str, path: Path = SOURCE) -> list[str]:
+    tree = ast.parse(source)
+    top = {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            top.setdefault(node.name, []).append(node)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            for target in (node.targets if isinstance(node, ast.Assign) else [node.target]):
+                for t in ast.walk(target):
+                    if isinstance(t, ast.Name):
+                        top.setdefault(t.id, []).append(node)
+    imported = {a.asname or a.name.split(".")[0] for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))
+                for a in n.names}
+    defs = top.get(name, [])
+    if len(defs) != 1 or not isinstance(defs[0], ast.FunctionDef) or defs[0].decorator_list:
+        return [f"{name}: not exactly one undecorated top-level def"]
+    problems, seen, todo, reach = [], {name}, [defs[0]], []
+    while todo:
+        node = todo.pop()
+        reach.append(node)
+        for n in ast.walk(node):
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in top and n.id not in seen:
+                seen.add(n.id)
+                todo.extend(top[n.id])
+    local = {n.id for r in reach for n in ast.walk(r) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)}
+    local |= {n.arg for r in reach for n in ast.walk(r) if isinstance(n, ast.arg)}
+    local |= {n.name for r in reach for n in ast.walk(r) if isinstance(n, ast.ExceptHandler) and n.name}
+    for r in reach:
+        for n in ast.walk(r):
+            if isinstance(n, (ast.Import, ast.ImportFrom)):
+                problems.append(f"{name}: an import at line {n.lineno}")
+            elif isinstance(n, (ast.Global, ast.Nonlocal)):
+                problems.append(f"{name}: global/nonlocal at line {n.lineno}")
+            elif isinstance(n, ast.Attribute) and n.attr in PURE_BANNED_ATTRS:
+                problems.append(f"{name}: .{n.attr} at line {n.lineno}")
+            elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id not in top and n.id not in local and not (
+                    n.id in imported and n.id in PURE_IMPORTED or n.id not in imported and n.id in PURE_BUILTINS):
+                problems.append(f"{name}: names {n.id} at line {n.lineno}")
+    return problems
+
+
+@pytest.mark.parametrize("name", sorted(TIERFIND_LIGHTJUDGE_CALLS))
+def test_the_three_lightjudge_functions_tierfind_calls_are_pure(name):
+    import types
+    fn = getattr(lightjudge, name)
+    assert type(fn) is types.FunctionType and fn.__module__ == "scanengine.lightjudge"
+    assert Path(fn.__code__.co_filename).resolve() == SOURCE.resolve()
+    assert _pure_problems(SOURCE.read_text(), name) == []
+    assert not {"os", "socket", "subprocess", "http", "sys", "io", "pathlib"} & {m.split(".")[0] for m in ALLOWED_IMPORTS}
+
+
+_PURE_BASE = ("import re\nfrom datetime import date\n_R = re.compile('x')\n"
+              "def _helper(t):\n    return _R.match(t)\n"
+              "def is_old(product, version, run_date):\n    return isinstance(run_date, date) and _helper(product) is not None\n")
+
+
+@pytest.mark.parametrize("planted,words", [
+    ("    import subprocess\n", "an import at line"),
+    ("    import socket\n", "an import at line"),
+    ("    import os\n", "an import at line"),
+    ("    import http.client\n", "an import at line"),
+    ("    from os import path\n", "an import at line"),
+    ("    open('x')\n", "names open"),
+    ("    __import__('os')\n", "names __import__"),
+    ("    eval('1')\n", "names eval"),
+    ("    print(1)\n", "names print"),
+    ("    date.today()\n", "is_old: .today at line"),
+    ("    run_date.now()\n", "is_old: .now at line"),
+    ("    tiers.decide(1)\n", "names tiers"),
+    ("    re.sys.modules\n", "is_old: .modules at line"),
+    ("    global _R\n", "global/nonlocal"),
+])
+def test_the_purity_pin_refuses_each_planted_change(planted, words):
+    """Each change planted in the function itself and, separately, in a helper it calls (reached by the closure)."""
+    for at in ("def is_old(product, version, run_date):\n", "def _helper(t):\n"):
+        source = _PURE_BASE.replace(at, at + planted)
+        got = _pure_problems(source, "is_old")
+        assert any(words in p for p in got), (source, got)
+
+
+def test_the_purity_pin_refuses_a_rebound_or_imported_function():
+    for source in (_PURE_BASE + "is_old = _helper\n", "from somewhere import is_old\n",
+                   _PURE_BASE + "def is_old(a, b, c):\n    return False\n",
+                   _PURE_BASE.replace("def is_old", "@staticmethod\ndef is_old")):
+        assert _pure_problems(source, "is_old"), source
+
+
+def test_the_purity_pin_allows_the_plain_base():
+    assert _pure_problems(_PURE_BASE, "is_old") == []
 
 
 def _patterns():

@@ -553,7 +553,7 @@ HAND_CASES = {
     "no site": {"run_id": GOOD_ID},
     "empty": {},
 }
-WORDS = "Stop it by hand: <code>kill -INT</code> the pid in that run's <code>engine.pid</code>, in its folder under <code>runs/</code>."
+WORDS = "Stop it by hand, in that run's folder under <code>runs/</code>: only if <code>ps -o args= -p</code> on the pid in <code>engine.pid</code> shows <code>scanengine</code>, <code>kill -INT</code> that pid; else stop the process groups in <code>tool-pgids</code>."
 HAND_HARNESS = r"""
 const [src, cases] = [process.argv[2], JSON.parse(process.argv[3])];
 const byHand = new Function(src + '\nreturn byHand;')();
@@ -582,7 +582,7 @@ def test_item6b_by_hand_names_only_a_site_and_run_id_the_server_makes(tmp_path):
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     # the run page link went with the page (NEXT 458a): the path to the pid file alone
-    assert out["good"] == "Stop it by hand: <code>kill -INT</code> the pid in <code>runs/lab/20261117_100214/engine.pid</code>."
+    assert out["good"] == "Stop it by hand: only if <code>ps -o args= -p</code> on the pid in <code>runs/lab/20261117_100214/engine.pid</code> shows <code>scanengine</code>, <code>kill -INT</code> that pid; else stop the process groups in that run's <code>tool-pgids</code>."
     assert "<code>runs/net-45262ab8b0/20261117_100214-2/engine.pid</code>" in out["good, suffixed id"]
     for case in HAND_CASES:
         if not case.startswith("good"):
