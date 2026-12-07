@@ -221,7 +221,38 @@ def test_each_fix_carries_its_confirmed_likely_and_known_exploited_words(tmp_pat
     old = items["v:OpenSSH 8.9p1 Ubuntu 3ubuntu0.1"]
     assert old["means"] == f'{report_main.LEVEL_MEANS["critical"]} {report_main.SURE_MEANS}'
     kev = items["v:nginx 1.18.0"]
-    assert kev["means"] == f'{report_main.LEVEL_MEANS["high"]} {report_main.KEV_MEANS} {report_main.LIKELY_MEANS}'
+    # NEXT 641a r4/r6: product-build KEV is likely-tier, not confirmed; no KEV_MEANS ("Attackers are already using"),
+    # but the per-fix line says it may be one (review 3166e8a4 minor 2)
+    assert kev["means"] == f'{report_main.LEVEL_MEANS["high"]} {report_main.POSSIBLE_KEV_MEANS} {report_main.LIKELY_MEANS}'
+
+
+def test_a_confirmed_kev_fix_keeps_the_already_using_sentence(tmp_path):
+    """NEXT 641a r6 (review minor 2, pen): a confirmed-tier KEV fix keeps "Attackers are already using this flaw"."""
+    def kev(row):
+        for r in row["vulns"]:
+            if r["cve"] == "CVE-2026-2001":
+                r["kev"] = True
+    items = {i["key"]: i for i in _full(tmp_path, ("vulns.json", kev))["plan"]["items"]}
+    item = items["v:OpenSSH 8.9p1 Ubuntu 3ubuntu0.1"]
+    assert item["means"] == f'{report_main.LEVEL_MEANS["critical"]} {report_main.KEV_MEANS} {report_main.SURE_MEANS}'
+
+
+def test_a_possible_kev_fix_says_it_may_be_a_known_exploited_flaw(tmp_path):
+    """NEXT 641a r6 (review minor 2, pen): a possible-KEV fix (not confirmedKev) says it may be one, in the KEV sentence's
+    place; the exact pen wording, "(not confirmed)"."""
+    items = {i["key"]: i for i in _full(tmp_path, ("vulns.json", _nginx_product_build))["plan"]["items"]}
+    assert items["v:nginx 1.18.0"]["means"] == (f'{report_main.LEVEL_MEANS["high"]} '
+                                                f'It may be a flaw attackers already use (not confirmed). '
+                                                f'{report_main.LIKELY_MEANS}')
+
+
+def test_a_fix_in_no_kev_bucket_says_neither_kev_sentence(tmp_path):
+    """NEXT 641a r6 (review minor 2, pen): neither a confirmed-KEV nor a possible-KEV fix says nothing about known
+    exploitation."""
+    items = {i["key"]: i for i in _full(tmp_path)["plan"]["items"]}
+    means = items["v:OpenSSH 8.9p1 Ubuntu 3ubuntu0.1"]["means"]
+    assert means == f'{report_main.LEVEL_MEANS["critical"]} {report_main.SURE_MEANS}'
+    assert "attackers already use" not in means and "Attackers are already using" not in means
 
 
 def test_a_full_runs_headline_reach_and_figures(tmp_path):
@@ -234,8 +265,10 @@ def test_a_full_runs_headline_reach_and_figures(tmp_path):
     assert [(g["key"], g["value"]) for g in ctx["glance"]] == [("devices", 6), ("open", 4), ("kev", 1), ("internet", None),
                                                                ("fragile", 1)]
     ctx = _full(tmp_path / "pb", ("vulns.json", _nginx_product_build))
+    # NEXT 641a: the fixture's KEV (CVE-2026-2002, transformed from banner to product-build/likely) is not confirmed,
+    # so only the possible clause appears (counted once per distinct KEV flaw via kev_pair_set)
     assert ctx["plan"]["headline"] == {"lead": "", "hl": "Five fixes from this scan.",
-                                       "rest": " One is for a flaw attackers already use."}
+                                       "rest": " One may be for a flaw attackers already use (not confirmed)."}
     assert ctx["plan"]["reach"]["line"] == "The first 5 fixes reach 4 of the 4 devices with an open problem"
     assert [(g["key"], g["value"]) for g in ctx["glance"]] == [("devices", 6), ("open", 5), ("kev", 1), ("internet", None),
                                                                ("fragile", 1)]

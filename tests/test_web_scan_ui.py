@@ -26,6 +26,7 @@ from app.main import create_app
 from app.manager import CHOOSE_A_LISTED_SITE, STALE_SCREEN
 from app.security import LAN_ROUTE_PATTERNS
 from app.web_scan_ui import NOT_SHOWN
+from scanengine import pipeline
 from scanengine.run import RunState, StageState
 from test_manager import (RUN_TOOLS, SITE, STARTED, fake_proc, plant_pgids, plant_run,  # noqa: F401
                           wait_until)
@@ -36,6 +37,9 @@ from test_manager_quickstart import (ACME_ACK, BETA_ACK, HELD_ID, NET, OLD_ID, O
 LOOPBACK = "http://127.0.0.1:8765"
 LAN_ADDR = "192.0.2.50"
 LAN_PW = "pw"
+# the stages a real run plans, in the engine's order (the same derivation test_manager_quickstart
+# uses): the fake engine's step count is held to it, never to a hand-written number
+REAL_STAGES = (*pipeline.STAGE_ORDER, "vulns", "analyse", *pipeline.POST_STAGES)
 ACTIONS = ("start", "confirm", "choose", "use_site", "new_site", "stop", "cancel")
 WAIT = 60.0
 NO_STORE = "no-store"
@@ -442,7 +446,8 @@ def test_state_phases_on_the_fake_engine(qs_rig, roots, tmp_path, lan_client):
     assert set(running["run"]) == RUN_KEYS
     assert running["run"]["state"] == "running"
     assert running["run"]["site_name"] == f"Network {NET['cidr']}"     # the fake's site.yml display name
-    assert running["run"]["step"] == 1 and running["run"]["steps"] == 13   # stage 1 runs, the other 12 are queued (the real plan)
+    assert (running["run"]["step"] == 1
+            and running["run"]["steps"] == len(REAL_STAGES))   # stage 1 runs, the rest are queued
     assert lan_client.get("/api/scan/state").status_code == 404
     assert qs_rig.stop_without_a_deadline(site, run_id)
     stopped = qs_rig.wait_phase("answered")
@@ -457,7 +462,8 @@ def test_state_phases_on_the_fake_engine(qs_rig, roots, tmp_path, lan_client):
     assert wait_until(lambda: qs_rig.state()["answer_id"] == done_id, WAIT)
     ran = qs_rig.state()
     assert ran["phase"] == "answered" and ran["answer"]["status"] == "ran"
-    assert ran["run"]["state"] == "done" and ran["run"]["step"] == ran["run"]["steps"] == 13
+    assert (ran["run"]["state"] == "done"
+            and ran["run"]["step"] == ran["run"]["steps"] == len(REAL_STAGES))
     assert (runs / site / done_id / "run.json").is_file()
 
 

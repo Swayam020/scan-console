@@ -58,7 +58,7 @@ from scanengine.site import Retention, Site
 # Raw is a pattern first, because that is how roadmap §5 :123 defines the class: every stage's log,
 # every tool's raw XML, and the half-written `.tmp` an atomic save left behind (scanengine/run.py:55).
 RAW_SUFFIXES = (".xml", ".log", ".tmp")
-RAW_DIRS = ("tls/", "ssh/", ".nxc/", ".tool-config/", ".chrome-")      # a raw tool's own working directory (plan §1)
+RAW_DIRS = ("tls/", "ssh/", "winreg/", ".nxc/", ".tool-config/", ".chrome-")   # a raw tool's own working directory (plan §1)
 RAW_NAMES = ("arp.txt", "naabu.json", "naabu-extra.json", "naabu-extra-fragile.json",
              "httpx.json", "nuclei.jsonl", "nuclei-pass-a.jsonl",
              "nuclei-pass-b.jsonl", "nuclei-carried.jsonl", "wazuh_agents.txt",
@@ -69,7 +69,8 @@ RAW_NAMES = ("arp.txt", "naabu.json", "naabu-extra.json", "naabu-extra-fragile.j
 # takes its class; `inventory.json` and `findings.json` are derived, not records, because
 # `scan rebuild` regenerates them from this run's own raw (D3).
 DERIVED_NAMES = ("hosts.json", "ports.json", "filtered.json",  # NEXT 512: ports the ports stage saw filtered
-                 "versions.json", "smb.json", "tls.json", "ssh.json",
+                 "versions.json", "smb.json", "winreg.json", "patch-plan.json",
+                 "tls.json", "ssh.json",
                  "wazuh.json", "login.json", "web-services.json", "inventory.json", "findings.json", "diff.json",
                  "rule-stats.json",      # scanengine/rulestats.py: `scan rebuild` rewrites it (E9)
                  "accuracy.json",        # scanengine/accuracy.py: `scan validate` rewrites it from inventory + truth

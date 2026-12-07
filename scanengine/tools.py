@@ -13,17 +13,26 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
+from scanengine.grammar import WINREG_INV_SCRIPT
+
 LOCAL_BIN = Path.home() / ".local" / "bin"
 BINARIES = {"nmap": ("nmap",), "nuclei": ("nuclei",), "naabu": ("naabu",), "httpx": ("httpx",),
             "arp-scan": ("arp-scan",), "nxc": ("nxc",), "testssl": ("testssl", "testssl.sh"),
             "ssh-audit": ("ssh-audit",), "ping": ("ping",)}
 RAW_TOOLS = {"nmap", "naabu", "arp-scan"}
-# The tools a stage calls: since M5, every tool in BINARIES. Only these are a gap worth
-# a console warning (a test keeps this in step with the guard.call sites in stages/).
+# Tools that run as a SCRIPT under an interpreter of the deployment's (the guard execs
+# [interpreter, script, *args]; grammar.forced_before carries the script). The value names the
+# interpreter family `find_impacket_python` looks for; the reader needs NetExec's impacket.
+SCRIPT_TOOLS = {"winreg-inv": "impacket-python"}
+# A site with no `cred:` block must never see these in the dashboard's missing-tools line: the
+# reader is the one tool a run only needs when the site and its approval ask for it.
+CREDENTIALED_TOOLS = ("winreg-inv",)
+# The tools a stage calls: since M5, every tool in BINARIES, plus the script tools. Only these are
+# a gap worth a console warning (a test keeps this in step with the guard.call sites in stages/).
 # ping joins as optional, the way arp-scan is: the discover sweep stands without it, the
 # TTL family hint is simply not said.
 STAGE_TOOLS = ("nmap", "nuclei", "naabu", "arp-scan", "nxc", "httpx", "testssl", "ssh-audit",
-               "ping")
+               "ping", "winreg-inv")
 # Guard tool names that run another tool's binary under their own grammar: testssl-mass is
 # testssl.sh in mass mode (one call over the tls stage's targets file, plan E).
 TOOL_ALIASES = {"testssl-mass": "testssl"}
@@ -33,7 +42,8 @@ TOOL_ALIASES = {"testssl-mass": "testssl"}
 VERSION_ARGS = {"nmap": ["--version"], "nuclei": ["-version", "-duc"],
                 "naabu": ["-version", "-duc"], "httpx": ["-version", "-duc"],
                 "nxc": ["--version"], "testssl": ["--version"],
-                "ssh-audit": ["-h"], "arp-scan": ["--version"], "ping": ["-V"]}   # iputils ping refuses --version
+                "ssh-audit": ["-h"], "arp-scan": ["--version"], "ping": ["-V"],   # iputils ping refuses --version
+                "winreg-inv": [str(WINREG_INV_SCRIPT), "--version"]}
 VERSION_RE = re.compile(r"v?(\d+\.\d+(?:\.\d+)?)")
 # Binary identity: the guard runs whatever PATH order found, and a name proves nothing (Fedora's
 # /usr/bin/httpx is the Python HTTP client). Per tool: the argv to probe (None = VERSION_ARGS) and
@@ -45,7 +55,9 @@ IDENTITY: dict[str, tuple[list[str] | None, str]] = {
     "arp-scan": (None, r"^arp-scan \d"), "ssh-audit": (None, r"ssh-audit v"),
     "testssl": (None, r"testssl\.sh"), "nxc": (["--help"], r"netexec"),
     # only iputils' ping names its suite; a BusyBox ping prints its own usage banner instead
-    "ping": (None, r"iputils")}
+    "ping": (None, r"iputils"),
+    # run under the interpreter `path` is (the guard's exec is [interpreter, script, --version])
+    "winreg-inv": (VERSION_ARGS["winreg-inv"], r"^winreg-inv ")}
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # NEXT 393 (1 Dec): under three test suites' load the probe inventory took ~30 s and nxc and testssl,
 # both fine, were refused as "not nxc ... replace it". A probe that runs out of time says nothing about
@@ -67,7 +79,7 @@ TOO_OLD = "{name} is too old: its help lists no {flag}, which every call needs; 
 # The per-tool probes run side by side, one worker per tool on the fixed list at most, so the
 # inventory takes about as long as its slowest tool (worst case: getcap 5 s + 40 s + version 10 s),
 # not the sum of all nine. Each worker runs the same fixed argv a serial inventory ran.
-PROBE_WORKERS = len(BINARIES)
+PROBE_WORKERS = len(BINARIES) + len(SCRIPT_TOOLS)
 
 
 class Identity(Enum):
@@ -110,6 +122,67 @@ def find(name: str, search: str | None = None) -> str | None:
         if found:
             return found
     return None
+
+
+# the only basenames a script tool may be started under: a python interpreter, never a shell (nit
+# 3). Running the reader's source under /bin/sh executes its first lines as shell.
+PYTHON_BASENAME = re.compile(r"python(\d+(\.\d+)*)?")
+# pip/distlib's long-path launcher (distlib/scripts.py `_build_shebang`): `#!/bin/sh` plus a
+# second line `'''exec' <python> "$0" "$@"`, the python double-quoted when its path holds a space.
+TRAMPOLINE = re.compile(r"'''exec'\s+(\"[^\"]+\"|'[^']+'|\S+)\s+\"\$0\"\s+\"\$\@\"")
+READ_HEAD = 4096                    # enough for the `#!` line and distlib's second line
+
+
+def _is_python(path: str) -> bool:
+    """True for an absolute path whose basename is a python interpreter (`python`, `python3`,
+    `python3.13`), the only thing a script tool may be run under."""
+    return (path.startswith("/") and os.path.basename(path).startswith("python")
+            and PYTHON_BASENAME.fullmatch(os.path.basename(path)) is not None)
+
+
+def _trampoline_python(line: str) -> str | None:
+    """The interpreter distlib's `'''exec'` line names, unquoted, or None when the line is not that
+    shape or names no python (a shell trampoline is no interpreter for this reader)."""
+    match = TRAMPOLINE.match(line.strip())
+    if match is None:
+        return None
+    token = match.group(1)
+    if token[0] in "\"'":
+        token = token[1:-1]
+    return token if _is_python(token) else None
+
+
+def find_impacket_python(search: str | None = None) -> str | None:
+    """The interpreter a script tool runs under: `SCAN_IMPACKET_PYTHON` when the deployment set it
+    to an executable, else the exact interpreter NetExec's `nxc` runs under, else None. Never a
+    guess: the read needs impacket, and python3 alone does not have it.
+
+    Only a python interpreter is accepted (nit 3): `#!/usr/bin/env python3` names a launcher and an
+    argument, not one interpreter, and `#!/bin/sh` is pip's long-path trampoline, whose second line
+    names the real one (`_trampoline_python`). Anything else — a bash or perl wrapper — is None."""
+    override = os.environ.get("SCAN_IMPACKET_PYTHON")
+    if override and _is_python(override) and os.access(override, os.X_OK):
+        return override                 # the same basename rule as the launchers below
+    nxc = find("nxc", search)
+    if not nxc:
+        return None
+    try:
+        with open(nxc, "rb") as handle:
+            head = handle.read(READ_HEAD)
+    except OSError:
+        return None
+    if not head.startswith(b"#!"):
+        return None
+    first, _, rest = head.decode("utf-8", "replace").partition("\n")
+    parts = first[2:].strip().split()
+    candidate = None
+    if len(parts) == 1 and _is_python(parts[0]):
+        candidate = parts[0]
+    elif parts == ["/bin/sh"]:            # distlib's trampoline names the python on line two
+        candidate = _trampoline_python(rest.split("\n", 1)[0])
+    if candidate is None or not os.access(candidate, os.X_OK):
+        return None
+    return candidate
 
 
 def _cap_field(line: str, path: str) -> str:
@@ -275,7 +348,9 @@ def _tool_info(name: str, search: str | None, probe: bool, run) -> ToolInfo:
     """One tool's inventory row. Allow-only: a probed tool keeps no rejection only when its identity
     is CONFIRMED; TIMED_OUT gets the busy words, TOO_OLD its own named words (the tool, but a build
     that lacks a flag every call needs), and anything else the wrong-binary words."""
-    path = find(name, search)
+    # a script tool has no binary of its own: its `path` is the interpreter it runs under, and the
+    # probe argv (VERSION_ARGS/IDENTITY) starts with the script, so [path, *argv] is the real call
+    path = find_impacket_python(search) if name in SCRIPT_TOOLS else find(name, search)
     privileged = bool(path) and name in RAW_TOOLS and has_raw_caps(path, run=run)
     if not (path and probe):
         return ToolInfo(name, path, privileged)
@@ -301,10 +376,11 @@ def inventory(search: str | None = None, probe: bool = False,
     the other tools' probes are not cut short, they run to their own end (each capped by its time
     limits, up to ~55 s) before the error is raised, and a Ctrl-C waits for them the same way. That is
     harmless because every probe is a fixed local argv with no target (VERSION_ARGS, IDENTITY)."""
+    names = (*BINARIES, *SCRIPT_TOOLS)
     if not probe:
-        return {name: _tool_info(name, search, False, run) for name in BINARIES}
+        return {name: _tool_info(name, search, False, run) for name in names}
     with ThreadPoolExecutor(max_workers=PROBE_WORKERS) as pool:
-        rows = {name: pool.submit(_tool_info, name, search, True, run) for name in BINARIES}
+        rows = {name: pool.submit(_tool_info, name, search, True, run) for name in names}
         return {name: row.result() for name, row in rows.items()}
 
 

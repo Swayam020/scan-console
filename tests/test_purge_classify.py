@@ -36,11 +36,12 @@ RAW = ("discover.xml", "discover.log", "ports.xml", "ports.log", "naabu.json", "
        "arp.txt", "tool-pgids", "engine.pid", ".nxc/hosts.db", ".tool-config/nuclei/config.yaml", ".tool-config/uncover/provider-config.yaml",
        "tls/targets.txt", "tls/testssl-mass.log", "tls/192.0.2.1_443.log",
        "tls/192.0.2.1_443.json", "ssh/192.0.2.1_22.log", "wazuh_agents.txt",
-       "wazuh_agents.json")
+       "wazuh_agents.json", "winreg/192.0.2.20.log", "winreg/192.0.2.20.json")
 # Derived and record are explicit names and nothing else, so a new tool's JSON is never deleted by
 # accident: inventory.json, findings.json and diff.json are derived, not records (D3), and
 # vulns.stale.json is a set-aside vulns.json, so it takes that file's class.
-DERIVED = ("hosts.json", "ports.json", "versions.json", "smb.json", "tls.json", "ssh.json",
+DERIVED = ("hosts.json", "ports.json", "versions.json", "smb.json", "winreg.json",
+           "patch-plan.json", "tls.json", "ssh.json",
            "wazuh.json", "web-services.json", "inventory.json", "findings.json", "diff.json",
            "vulns.json", "vulns.stale.json", "analyst.json", "analyst.md", "analyst.raw.txt",
            "analyst.status")

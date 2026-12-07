@@ -12,6 +12,7 @@ host, invented programs, RFC 5737 address.
 """
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -19,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from helpers import FIXTURES
+from scanengine.readers import winreg_inv
 from scanengine.readers.winreg_inv import (
     ABSENT,
     ERRORS,
@@ -401,6 +403,14 @@ class FailsRestoringTheType(FakeRemote):
         super().set_start_type(name, start_type)
 
 
+class TightensOnRestore(FakeRemote):
+    """The fake with the one extra call a real transport has: `tighten_timeout`, recorded in order so
+    the test can read where it sits against the restore calls."""
+
+    def tighten_timeout(self):
+        self.calls.append(("tighten_timeout",))
+
+
 class FailsOneEntry(FakeRemote):
     """A socket that dies while the programs are walked, after the OS block was read."""
 
@@ -452,6 +462,42 @@ def test_a_start_type_change_cut_before_it_was_recorded_is_put_back():
     fake = _fixture("service_disabled", SetsThenAborts)
     got = read_host(fake, IP, NOW)
     assert got["error"] == "timeout"
+    assert got["remote_registry"]["restored"] is True
+    assert fake.service == {"state": "stopped", "start_type": "disabled"}
+
+
+def test_the_restore_tightens_the_socket_timeout_even_without_an_abort():
+    """r3 minor 1: after a read that FINISHED normally nothing has aborted yet, and each restore RPC
+    would then wait the full socket timeout N — a restore near N costs the out file under the
+    guard's SIGKILL at N+15. The timeout is lowered before the first restore call, abort or no
+    abort; only the speed-up is conditional on the transport having the call at all."""
+    fake = _fixture("win10_22h2", TightensOnRestore)         # a good read, no abort anywhere
+    got = read_host(fake, IP, NOW)
+    kinds = [call[0] for call in fake.calls]
+    assert got["remote_registry"]["restored"] is True
+    assert kinds.count("tighten_timeout") == 1
+    assert kinds.index("tighten_timeout") < kinds.index("stop_service")
+
+
+def test_a_signal_between_two_restore_steps_only_marks_and_the_put_back_is_sent(monkeypatch):
+    """r3 nit 2: the flag's own job, which the clear before each step does not cover — a signal that
+    lands between the stop and the start-type put-back, OUTSIDE both try blocks. While `_RESTORING`
+    is set the handler only marks, so the put-back is still sent and a disabled service is disabled
+    again; a handler that raised here would leave the type at demand."""
+    fake = _fixture("service_disabled")
+    real_clear = winreg_inv._clear_abort
+    calls = {"n": 0}
+
+    def clearing():
+        calls["n"] += 1
+        if calls["n"] == 3:              # the `_clear_abort` right before the set_start_type step
+            os.kill(os.getpid(), signal.SIGTERM)
+        return real_clear()
+
+    monkeypatch.setattr(winreg_inv, "_clear_abort", clearing)
+    with winreg_inv._deadline(10):
+        got = read_host(fake, IP, NOW)              # an escaping Abort would fail this line
+    assert ("set_start_type", "RemoteRegistry", "disabled") in fake.service_calls()
     assert got["remote_registry"]["restored"] is True
     assert fake.service == {"state": "stopped", "start_type": "disabled"}
 

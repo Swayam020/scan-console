@@ -30,7 +30,7 @@ from app.manager import ScanRequest
 from scanengine import oui, hostscope
 from scanengine import tools
 from scanengine.doctor import INSTALL          # the doctor's own fix line, the words the page must show
-from scanengine.engagement import new_engagement
+from scanengine.engagement import Credentialed, new_engagement
 from scanengine.pipeline import STAGE_ORDER as ENGINE_STAGE_ORDER
 from scanengine.site import load_site
 from scanengine.vulnkb.store import FeedMeta, VulnStore
@@ -44,6 +44,7 @@ EID_EXPIRED = "2025-10-lab"                    # engagement whose window has pas
 EID_WIDE = "2026-12-lab"                       # engagement over the whole /24, newest id first
 EID_NAMES = "2026-11-lab-names"                # the same range, approving two hostnames as well
 EID_HOSTS_ONLY = "2026-11-lab-namesonly"       # hostnames and no range at all: ranges: []
+EID_CRED = "2026-12-lab-cred"                  # newest id: an approval whose clause carries smb-registry
 RANGE = "192.0.2.0/29"                         # inside the engagement and the site scope
 WIDE_RANGE = "192.0.2.0/24"                    # the whole allowed /24, for the target preview
 OUT_RANGE = "198.51.100.0/29"                  # in site scope but not in the engagement
@@ -78,12 +79,14 @@ def make_site(sites_root: Path, name: str = SITE, baseline_file: Path | None = N
 def write_engagement(sites_root: Path, eid: str, *, start: datetime, end: datetime,
                      ranges: tuple[str, ...] = (RANGE,),
                      profiles: tuple[str, ...] = ("quick", "standard"),
-                     hosts: tuple[str, ...] = ()) -> Path:
+                     hosts: tuple[str, ...] = (),
+                     credentialed: Credentialed | None = None) -> Path:
     """Approve an engagement over the site's current scope (new_engagement hashes it itself).
-    `hosts` are the names it approves; `ranges=()` is an approval of names alone."""
+    `hosts` are the names it approves; `ranges=()` is an approval of names alone; `credentialed`
+    is the optional clause (its hosts must sit inside the approved ranges)."""
     return new_engagement(load_site(SITE, sites_root), eid, "A Approver", "CISO",
                           "a@example.com", list(ranges), list(profiles), start, end,
-                          start.date(), hosts=list(hosts))
+                          start.date(), hosts=list(hosts), credentialed=credentialed)
 
 
 def host_infos(missing: tuple[str, ...] = ()) -> dict:
@@ -416,6 +419,30 @@ def test_post_with_a_subset_of_the_profiles_stages_starts_the_run(tmp_path, monk
     assert flag(launcher.argvs[0], "--stages") == "ports,web"
 
 
+def test_the_standard_post_leaves_winreg_out_and_starts_the_run(tmp_path, monkeypatch):
+    """must-fix 1, end to end: the form's own default for standard, posted as the page renders it,
+    launches with a --stages that holds no winreg — the console's default is never an ask."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    resp = post(client, app, profile="standard", stages=web_scans._default_stages("standard"))
+    assert resp.status_code == 303
+    assert "winreg" not in flag(launcher.argvs[0], "--stages").split(",")
+
+
+def test_a_ticked_winreg_without_the_credentialed_clause_is_refused_on_the_form(
+        tmp_path, monkeypatch):
+    """must-fix 1: the engine reads a winreg in --stages as a credentialed ask, so the form refuses
+    a ticked winreg on an engagement with no such clause itself — in the engine's own sentence,
+    before a run folder or a child process exists, rather than letting `scan run` exit 2 into the
+    engine log."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    resp = post(client, app, profile="standard",
+                stages=["discover", "ports", "versions", "smb", "winreg"])
+    assert resp.status_code == 400
+    assert (f"engagement {EID} has no credentialed clause with smb-registry; "
+            "the winreg stage cannot run") in unescape(resp.text)
+    assert launcher.argvs == []
+
+
 NARROW_HELP = "a run may only narrow its profile's stages"
 
 
@@ -445,7 +472,10 @@ def test_get_disables_the_stages_outside_the_selected_profile(tmp_path, monkeypa
 
 def test_get_with_a_profile_shows_that_profiles_stages(tmp_path, monkeypatch):
     """`?profile=standard` (the link the page offers for each other approved profile) renders the form
-    for standard: standard selected, every standard stage enabled and ticked."""
+    for standard: standard selected and every standard stage enabled. All are ticked except winreg:
+    the console always hands the checked stages to the engine as `--stages`, and the engine reads a
+    winreg there as a credentialed ask, so the default leaves it unticked on an engagement whose
+    clause carries no smb-registry (must-fix 1; the clause's own case is the test below)."""
     app, _, client = build(tmp_path, monkeypatch)
     first = client.get("/scans/new", params={"site": SITE}).text
     assert f'href="/scans/new?site={SITE}&amp;profile=standard"' in first
@@ -454,8 +484,25 @@ def test_get_with_a_profile_shows_that_profiles_stages(tmp_path, monkeypatch):
     assert re.search(r'<option value="standard"\s+selected>', resp.text)
     boxes = stage_boxes(resp.text)
     standard = web_scans._profile_stages("standard")
+    ticked = web_scans._default_stages("standard")
+    assert "winreg" in standard and "winreg" not in ticked   # the default is never a credentialed ask
     assert disabled(boxes) == set(web_scans.STAGE_ORDER) - set(standard)
-    assert all("checked" in boxes[s] for s in standard)
+    assert all("checked" in boxes[s] for s in ticked)
+    assert "checked" not in boxes["winreg"]               # offered, just not ticked
+    assert "disabled" not in boxes["winreg"]
+
+
+def test_the_standard_form_ticks_winreg_with_the_credentialed_clause(tmp_path, monkeypatch):
+    """must-fix 1, the other way: an engagement whose clause carries smb-registry makes winreg part
+    of the form's default again, so a credentialed standard scan opens with its own stage ticked."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    write_engagement(tmp_path / "sites", EID_CRED, profiles=("standard",),
+                     start=NOW - timedelta(hours=1), end=NOW + timedelta(hours=1),
+                     credentialed=Credentialed(hosts=("192.0.2.2/32",),
+                                               methods=("smb-registry",)))
+    boxes = stage_boxes(client.get("/scans/new", params={"site": SITE, "profile": "standard"}).text)
+    assert "checked" in boxes["winreg"]
+    assert "winreg" in web_scans._default_stages("standard", ("smb-registry",))
 
 
 def test_get_with_a_profile_the_engagement_does_not_approve_opens_on_its_first(tmp_path, monkeypatch):

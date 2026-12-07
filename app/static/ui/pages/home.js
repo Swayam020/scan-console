@@ -226,14 +226,16 @@ export function mount(host, feed, ctx) {
       return `<h1 class="hm-h">${m ? `${esc(m[1])}${hl(m[2])}` : esc(first)}</h1>`; }
     if (!ran && !feed.state.findings.length) return `<h1 class="hm-h">${live ? 'The scan has not checked for problems yet.' : 'This scan did not check for problems.'}</h1>`;
     // review 067f10ef SHOULD-1 (pen 30 Nov): under a hold the known-exploited figures are not shown (lede, numbers), so neither is this
-    const items = planMod.buildPlan(feed, ctx.model), n = items.length, k = ran && !H() ? items.kevFixes : 0, h = ran && !H() ? items.kevHeld : 0;   // NEXT 325b: plan.js counts
+    const items = planMod.buildPlan(feed, ctx.model), n = items.length, k = ran && !H() ? items.kevFixes : 0, h = ran && !H() ? items.kevHeld : 0, kp = ran && !H() ? items.kevPossible : 0;   // NEXT 325b: plan.js counts; NEXT 641a r4/r5: kp = possible-KEV items a fix clears
     // ui-4's honesty sweep item 11 (pen 29 Nov): "Nothing to fix" never covers the fragile devices, which were never probed
     if (!n && nothingLeft(live)) return `<h1 class="hm-h">${esc(nothingLeft(live))}</h1>`;
     if (!n) return `<h1 class="hm-h">${live ? 'Nothing to fix so far.' : SHORT.includes(feed.state.run.state) ? 'Nothing to fix was found in what was checked.' : 'Nothing to fix was found.'}</h1>`;
     const first = `${numWord(n)} ${pl(n, 'fix', 'fixes')} ${live ? 'so far' : 'from this scan'}.`;
     const second = !k ? '' : k === n ? (n === 1 ? ' It is for a flaw attackers already use.' : ` ${n === 2 ? 'Both' : 'All'} are for flaws attackers already use.`)
       : ` ${numWord(k)} ${k === 1 ? 'is for a flaw' : 'are for flaws'} attackers already use.`;
-    return `<h1 class="hm-h">${hl(first)}${esc(second + planMod.heldWords(n, k, h, numWord))}</h1>`;   // NEXT 325b r1 SHOULD-2
+    // NEXT 641a r4: possible clause when there are KEV items that are not confirmed-tier
+    const possible = !kp ? '' : ` ${numWord(kp)} may be for ${kp === 1 ? 'a flaw' : 'flaws'} attackers already use (not confirmed).`;   // NEXT 641a r4/r5: One/Two/N may be, as the is-for clause numbers
+    return `<h1 class="hm-h">${hl(first)}${esc(second + planMod.heldWords(n, k, h, numWord) + possible)}</h1>`;
   }
   // what is listed apart is the possible tier, each row with its reason (VULN-ACCURACY-29N: banner only, distro-patched, SSH
   // client-side, disputed; model.totals possibleWhy, the same split the Reports page prints)
