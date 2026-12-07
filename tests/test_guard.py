@@ -2557,6 +2557,35 @@ def test_624a_self_fix_stages_are_the_pipeline_stages_plus_hv():
     from scanengine import pipeline
     stages_minus_fragile = tuple(s for s in pipeline.STAGE_ORDER if s != "fragile")
     assert guard_mod.SELF_FIX_STAGES == (*stages_minus_fragile, "hv")
+    # Explicit pins that fragile never reaches the self-fix system
+    assert "fragile" not in guard_mod.SELF_FIX_STAGES
+
+
+def test_624a_fragile_stage_and_tier_modules_do_not_call_audit_self_fix():
+    """The fragile stage and its tier-reading helpers never call audit_self_fix; a later self-fix call from
+    fragile is caught here (by text grep), not by a ValueError at run time."""
+    import ast
+    from pathlib import Path
+    fragile_modules = [
+        "scanengine/stages/fragile.py",
+        "scanengine/healthjudge.py",
+        "scanengine/lightwire.py",
+        "scanengine/tierfilter.py",
+        "scanengine/tierfind.py",
+        "scanengine/tierselect.py",
+        "scanengine/tiers.py",
+        "scanengine/tierwords.py",
+    ]
+    for rel in fragile_modules:
+        p = Path(rel)
+        if not p.exists():
+            continue
+        tree = ast.parse(p.read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                call_name = getattr(node.func, "id", "") if isinstance(node.func, ast.Name) else ""
+                if call_name == "audit_self_fix":
+                    raise AssertionError(f"{rel} calls audit_self_fix (fragile must not use self-fix)")
 
 
 @FUZZ

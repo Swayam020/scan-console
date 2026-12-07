@@ -22,7 +22,7 @@ STEPS_MAX = 12
 
 
 def bound_words(budget_minutes=estimate.FRAGILE_BUDGET_MINUTES) -> str:
-    """The phase's worst case as the spec words it: 410.5 s is "6 min 50 s" (never rounded to a minute)."""
+    """The phase's worst case as the spec words it: 411 s is "6 min 51 s" (never rounded to a minute)."""
     minutes, seconds = divmod(estimate.fragile_bound_s(budget_minutes), 60)
     return f"{minutes} min {seconds} s" if seconds else f"{minutes} min"
 

@@ -286,10 +286,11 @@ FRAGILE_BOUND_EXTRA_S = guard.TIER_PHASE_OVERHEAD_S
 
 
 def fragile_bound_s(budget_minutes=FRAGILE_BUDGET_MINUTES) -> int:
-    """The phase's worst case in seconds on any network size: `fragile_budget_minutes` x 60 + 110.5 (spec 6; 410.5 s ≈
-    6 min 50 s at the default). A budget that is not a whole number of minutes from 1 to 60 reads as the default."""
+    """The phase's worst case in seconds on any network size: `fragile_budget_minutes` x 60 + 110.5 s, rounded up
+    (spec 6; 411 s = 6 min 51 s at the default). A budget that is not a whole number of minutes from 1 to 60 reads
+    as the default."""
     ok = isinstance(budget_minutes, int) and not isinstance(budget_minutes, bool) and 1 <= budget_minutes <= 60
-    return int((budget_minutes if ok else FRAGILE_BUDGET_MINUTES) * 60 + FRAGILE_BOUND_EXTRA_S)
+    return math.ceil((budget_minutes if ok else FRAGILE_BUDGET_MINUTES) * 60 + FRAGILE_BOUND_EXTRA_S)
 
 
 def _fragile(c: dict, i: Intensity) -> int | None:
