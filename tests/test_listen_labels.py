@@ -183,8 +183,24 @@ def test_fixture_names_never_written_to_any_output(tmp_path):
             assert bad not in text, f"{name} contains forbidden fixture string '{bad}'"
 
 
+def _listen_reads(source):
+    """Every way a module names the listener's file: the literal, the bare name, an attribute (`seenview.LISTEN_FILE`,
+    review M14) and an import alias, as (line, what) pairs."""
+    hits = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Constant) and node.value == "listen.json":
+            hits.append((node.lineno, "Constant 'listen.json'"))
+        elif isinstance(node, ast.Name) and node.id == "LISTEN_FILE":
+            hits.append((node.lineno, "Name LISTEN_FILE"))
+        elif isinstance(node, ast.Attribute) and node.attr == "LISTEN_FILE":
+            hits.append((node.lineno, "Attribute LISTEN_FILE"))
+        elif isinstance(node, ast.alias) and node.name.split(".")[-1] == "LISTEN_FILE":
+            hits.append((node.lineno, "import LISTEN_FILE"))
+    return hits
+
+
 def test_only_the_listener_and_the_analyse_loader_read_listen_json():
-    """MINOR-3: walk scanengine/ and app/; flag any Constant 'listen.json' and LISTEN_FILE outside the allow-list."""
+    """MINOR-3: walk scanengine/ and app/; flag the literal and every LISTEN_FILE use outside the allow-list."""
     allowed = {"scanengine/listen.py", "scanengine/seenview.py"}
     hits = []
     for folder in ("scanengine", "app"):
@@ -192,19 +208,13 @@ def test_only_the_listener_and_the_analyse_loader_read_listen_json():
             rel = path.relative_to(ROOT).as_posix()
             if rel in allowed:
                 continue
-            source = path.read_text(encoding="utf-8")
-            tree = ast.parse(source)
-            for node in ast.walk(tree):
-                # Flag any string constant "listen.json"
-                if isinstance(node, ast.Constant) and node.value == "listen.json":
-                    hits.append(f"{rel}:{node.lineno}:Constant 'listen.json'")
-                # Flag any use of LISTEN_FILE
-                if isinstance(node, ast.Name) and node.id == "LISTEN_FILE":
-                    hits.append(f"{rel}:{node.lineno}:LISTEN_FILE")
+            hits += [f"{rel}:{line}:{what}" for line, what in _listen_reads(path.read_text(encoding="utf-8"))]
     assert not hits, f"only listen.py and seenview.py may read listen.json (§9.2): {hits}"
-    # not vacuous: check that allowed files do use it
+    # not vacuous: the allowed files do use it, and the detector sees the attribute and import forms (M14/M13)
     assert "listen.json" in (ROOT / "scanengine" / "seenview.py").read_text(encoding="utf-8")
     assert "listen.json" in (ROOT / "scanengine" / "listen.py").read_text(encoding="utf-8")
+    assert _listen_reads("X = Path(run) / seenview.LISTEN_FILE")
+    assert _listen_reads("from scanengine.seenview import LISTEN_FILE")
 
 
 # --- §9.3: seen-only devices, the client line and the annex ------------------------------------------------------------
