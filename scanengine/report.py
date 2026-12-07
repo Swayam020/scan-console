@@ -38,7 +38,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
 from scanengine import (acktext, certs, devname, hvwords, exceptions as site_exceptions, loadavg, report_vulns, resolve,
-                        roles as role_rules, textscrub, unclassified, vulns)
+                        roles as role_rules, selffix, textscrub, unclassified, vulns)
 from scanengine.diff import gap_text_ok as diff_gap_text_ok
 from scanengine.estimate import duration_text, over_twice
 from scanengine.guard import _kill_group
@@ -702,6 +702,13 @@ def _scan_gaps(run: RunState) -> dict | None:
             "unmapped_templates": tally("pass_b_unmapped_templates"),
             "as_fallback": tally("pass_b_as_fallback")}      # PASSB-3: name -> devices that ran -as
     gaps |= _give_up_gaps(counts)
+    # NEXT 624c2 (§8): the self-fix sentences and the addresses they say were not checked. Only an acted
+    # record ("on") gives any; a record-only run contributes nothing (never in the client report).
+    record = run.self_fix if isinstance(run.self_fix, dict) else None
+    if record is not None:
+        if lines := selffix.gap_lines(record):
+            gaps["self_fix"] = lines
+        gaps |= {key: value for key, value in selffix.gap_ips(record).items() if value}
     link = run.scan_link if isinstance(run.scan_link, dict) else None
     mode = counts("ports").get("naabu_mode")
     gaps["wireless_syn"] = bool(link and link.get("wireless") is True and mode == "syn")
@@ -1162,6 +1169,8 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
         "stage_times": _stage_times(run),
         "scanner_load": _scanner_load(run),           # NEXT 514: a stage started above the cores
         "speed": _speed_line(run),
+        # NEXT 624c2 (§8): the self-fix sentences after the speed line; [] for a record-only or off run
+        "self_fix": selffix.method_lines(run.self_fix),
         "templates": _templates_line(run, site),      # NEXT 355
         "raw_left": _raw_left(run),                   # NEXT 388(b)
         "unversioned": _unversioned(devices),         # NEXT 411
@@ -1539,7 +1548,8 @@ def _main_blocks(run: RunState, run_dir: Path, site: Site | None, devices: list,
     network = report_main.network_of(
         devices, plan, allow, lambda d: fragile_reason(run.auto_fragile, nets, d.get("ips")), run.range,
         report_main.not_reached(scan_gaps), areas["vulns"]["word"], report_main.partly_reached(scan_gaps),
-        {p["id"]: p["left"] for p in kpis.get("partly") or []}, ports_checked=ports_checked)
+        {p["id"]: p["left"] for p in kpis.get("partly") or []}, ports_checked=ports_checked,
+        cut_short=report_main.cut_short(scan_gaps))
     return {"areas": report_main.area_rows(areas, run.state), "plan": plan, "network": network,
             # NEXT 496: the glance caption's per-reason counts ride beside the kpis for glance_of
             "glance": report_main.glance_of(

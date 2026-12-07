@@ -40,9 +40,10 @@ AREAS = (("devices", "Finding devices"), ("ports", "Open ports"), ("services", "
          ("smb", "Windows file sharing"), ("web", "Web pages"), ("tls", "Encryption (SSL / TLS)"),
          ("ssh", "Remote sign-in (SSH)"), ("vulns", "Known vulnerabilities"))
 LEVEL_WORD = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "unknown": "No score"}
-WORST_ORDER = ("critical", "high", "medium", "low", "unknown", "nothing", "nothing_partly", "fragile", "unchecked")
+WORST_ORDER = ("critical", "high", "medium", "low", "unknown", "nothing", "nothing_partly", "not_fully",
+               "fragile", "unchecked")
 WORST_WORD = {**LEVEL_WORD, "nothing": "Nothing found", "nothing_partly": "Nothing found in what was checked",
-              "fragile": "Left alone", "unchecked": "Not checked"}
+              "not_fully": "Not fully checked", "fragile": "Left alone", "unchecked": "Not checked"}
 # what a level means for the reader, and what to do: the report's own plain words (new in v2, plan section 9)
 LEVEL_MEANS = {
     "critical": "An attacker who reaches this device could take it over or reach its data. Fix it first.",
@@ -308,12 +309,21 @@ def _worst_by_device(plan: dict) -> dict:
 def not_reached(scan_gaps) -> frozenset:
     """The addresses the run's later checks did not reach (report section 7 "What the scan could not check"): version
     detection failed on them (no product, so nothing to match), or their port group's confirmation failed (no version,
-    web, TLS, SMB or SSH check). Such a device in no fix reads "not checked", never "nothing found"."""
+    web, TLS, SMB or SSH check). NEXT 624c2: a device the self-fix rule left quiet in an acted run is not reached
+    either (§7.4). Such a device in no fix reads "not checked", never "nothing found"."""
     if not isinstance(scan_gaps, dict):
         return frozenset()
     out = {h.get("ip") for h in scan_gaps.get("version_hosts") or [] if isinstance(h, dict)}
     out |= {ip for g in scan_gaps.get("port_groups") or [] if isinstance(g, dict) for ip in g.get("hosts") or []}
+    out |= set(scan_gaps.get("quiet_ips") or [])
     return frozenset(ip for ip in out if isinstance(ip, str))
+
+
+def cut_short(scan_gaps) -> frozenset:
+    """NEXT 624c2 (§7.4:378): the addresses a run cut the rate of, then stopped early. A device in no fix reads
+    "not fully checked", never "nothing found"; only an acted self-fix record puts an address here."""
+    got = scan_gaps.get("cut_short_ips") if isinstance(scan_gaps, dict) else None
+    return frozenset(ip for ip in got or [] if isinstance(ip, str))
 
 
 def partly_reached(scan_gaps) -> frozenset:
@@ -323,13 +333,17 @@ def partly_reached(scan_gaps) -> frozenset:
     return frozenset(ip for ip in got or [] if isinstance(ip, str))
 
 
-def _no_fix_word(fragile: bool, ips: list, gaps: frozenset, vulns_word: str, partly: frozenset = frozenset()) -> str:
+def _no_fix_word(fragile: bool, ips: list, gaps: frozenset, vulns_word: str, partly: frozenset = frozenset(),
+                 cut_short: frozenset = frozenset()) -> str:
     """A device in no fix: left alone (fragile), not checked (a later check did not reach it, or the vulnerability check
-    did not run), or nothing found (in what was checked, when that check was only partly done)."""
+    did not run), not fully checked (the scan stopped testing it early, §7.4), or nothing found (in what was checked,
+    when that check was only partly done)."""
     if fragile:
         return "fragile"
     if any(ip in gaps for ip in ips) or vulns_word not in (CHECKED, PARTLY):
         return "unchecked"
+    if any(ip in cut_short for ip in ips):
+        return "not_fully"
     return "nothing" if vulns_word == CHECKED and not any(ip in partly for ip in ips) else "nothing_partly"
 
 
@@ -413,7 +427,8 @@ def unknown_heading(total: int, covered: int | None = None) -> str:
 
 def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: str | None,
                gaps: frozenset = frozenset(), vulns_word: str = NOT_CHECKED, partly: frozenset = frozenset(),
-               partly_left: dict | None = None, ports_checked: bool = False) -> dict:
+               partly_left: dict | None = None, ports_checked: bool = False,
+               cut_short: frozenset = frozenset()) -> dict:
     """Page 6: each device once, in the first scope range that holds its first address (else "Other addresses"), with
     its worst problem: the worst level of the fixes it is in, whether or not it is fragile (a rule can match what its
     open ports show). A fragile device also carries its reason; one in no fix reads "left alone". Any other device in no
@@ -448,7 +463,8 @@ def network_of(devices: list, plan: dict, allow: tuple, fragile_why, run_range: 
         why = (fragile_why(d) or FRAGILE_NO_REASON) if is_fragile else None
         # r1b (review 3368759f SHOULD-1, pen: MUST): an address left alone was never probed, so a partly-fragile device in no
         # fix reads "Nothing found in what was checked", never a plain "Nothing found"
-        w = worst.get(d["id"]) or _no_fix_word(is_fragile, ips, gaps, vulns_word, partly | frozenset(left or ()))
+        w = worst.get(d["id"]) or _no_fix_word(is_fragile, ips, gaps, vulns_word, partly | frozenset(left or ()),
+                                               cut_short)
         if is_fragile:
             fragile.append({"id": d["id"], "name": _device_name(d), "role": role, "why": why, "worst": w,
                             "worst_word": WORST_WORD[w]})
