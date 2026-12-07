@@ -79,6 +79,23 @@ def test_a_hint_attaches_only_to_an_unknown_device_with_no_likely_role(tmp_path)
     assert "seen" not in devices[1] and "seen" not in devices[2]
 
 
+def test_analyse_gives_no_seen_when_a_likely_role_exists(tmp_path):
+    """MINOR-6: the seen step is after likely roles (M16b): a device the table gives role_likely keeps no `seen`."""
+    cfg = _config(tmp_path)
+    (cfg / "likely-roles.yml").write_text(
+        "likely:\n  - id: web-here\n    label: PC, laptop or server\n    when: {ports_any: [80]}\n"
+        "    why: port 80 is open\n    source: \"judgement: test fixture\"\n", encoding="utf-8")
+    devices = [rc.device("192.0.2.10", ports=[rc.port(80, service="http")])]
+    run_dir = tmp_path / "with_likely"
+    run_dir.mkdir()
+    (run_dir / "listen.json").write_text(json.dumps(_listen([_row("192.0.2.10")])), encoding="utf-8")
+    analyse(run_dir, cfg, make_scope(["192.0.2.0/24"]), {}, "192.0.2.0/24", "standard",
+            devices=copy.deepcopy(devices))
+    inventory = json.loads((run_dir / "inventory.json").read_text())
+    assert inventory[0]["role_likely"]["rule"] == "web-here"     # the table labelled it
+    assert "seen" not in inventory[0]                            # so the listener's hint never attaches
+
+
 def test_a_stale_hint_is_cleared_when_the_device_is_no_longer_unknown(tmp_path):
     stale = {"id": "192.0.2.10", "ips": ["192.0.2.10"], "role": "printer",
              "seen": {"class": "printer", "rule": "printer-service"}}
@@ -212,6 +229,32 @@ def test_seen_only_devices_stay_out_of_counts_and_kpis(tmp_path):
     assert without["plan"] == with_rows["plan"]
     assert with_rows["seen_only"]["count"] == 3 and without["seen_only"] is None
     assert all(r["ip"] not in {d["id"] for d in with_rows["appendix_inventory"]} for r in with_rows["seen_only"]["rows"])
+
+
+def test_seen_only_excludes_discovered_and_mdns_only(tmp_path):
+    """MINOR-6: build_context test - discovered devices and mDNS-only rows are not seen-only (M10)."""
+    site = _site(tmp_path)
+    # One discovered device, one mDNS-only row, one ARP-heard row
+    discovered_ip = "192.0.2.10"
+    mdns_only = _row("192.0.2.20", sources=[])  # no arp in sources
+    mdns_only["sources"] = ["mdns"]  # mDNS only, not ARP
+    arp_heard = _row("192.0.2.30")  # ARP sender
+    # Plant a run with a discovered device
+    run_dir = rc.plant(tmp_path)
+    # Add the discovered device to inventory.json
+    inventory = json.loads((run_dir / "inventory.json").read_text())
+    inventory.append({"id": discovered_ip, "ips": [discovered_ip], "role": "printer", "ports": []})
+    (run_dir / "inventory.json").write_text(json.dumps(inventory), encoding="utf-8")
+    (run_dir / "listen.json").write_text(json.dumps(_listen([mdns_only, arp_heard])), encoding="utf-8")
+    ctx = build_context(run_dir, site, rc.NOW)
+    # Only the ARP-heard row should be seen-only
+    assert ctx["seen_only"] is not None
+    assert len(ctx["seen_only"]["rows"]) == 1
+    assert ctx["seen_only"]["rows"][0]["ip"] == "192.0.2.30"
+    # The mDNS-only row is NOT in seen-only
+    assert "192.0.2.20" not in str(ctx["seen_only"])
+    # Discovered device is NOT in seen-only
+    assert discovered_ip not in str(ctx["seen_only"])
 
 
 def test_the_client_line_is_the_specified_sentence(tmp_path):
