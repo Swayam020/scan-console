@@ -171,7 +171,7 @@ def test_an_expired_exception_lands_in_expired_and_in_no_other_column():
 
 
 def test_unknown_roles_counts_a_null_a_blank_an_absent_key_and_an_unknown():
-    """The same rule as the hosts page's role filter (`app/web_hosts.py:147-150`), reached by
+    """The same rule as the console's Devices role filter (`scanengine/roles.py`: `role`), reached by
     importing that one function rather than restating it: a run that gave roles to one device of
     five has four unclassified devices, not none."""
     five = [device("192.0.2.10", role=None), device("192.0.2.11", role="unknown"),

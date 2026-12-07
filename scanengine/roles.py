@@ -1,17 +1,15 @@
-"""The role one device has, in the one place the product decides it (M7, the hosts page's rule).
+"""The role one device has, in the one place the product decides it (M7, the role rule).
 
 A device's role is a fact the run wrote into `inventory.json` (`scanengine/inventory.py`), and the
 one question every reader of that file asks of it is what to show when the run wrote nothing: a
 null, an empty string, a list, or a file written before devices carried roles at all. That answer —
-the word `unknown` — is the whole of this module, and it is the same answer the hosts table filters
-on (`app/web_hosts.py`), the KPI counts (`app/rundata.py`, `scanengine/report.py`), the statistics
+the word `unknown` — is the whole of this module, and it is the same answer the console's Devices
+tab filters on, the KPI counts (`app/rundata.py`, `scanengine/report.py`), the statistics
 row counts (`scanengine/rulestats.py`: `unknown_roles`) and the unclassified list answers
 (`scanengine/unclassified.py`: `unknown`).
 
-It lives on the engine's side of the line because three of those four readers are engine code that a
-`scan report` or a `scan rebuild` runs with no console and no web framework in the process: reaching
-into `app.web_hosts` for it pulled FastAPI into the engine, and made the reader of a run folder
-depend on a page nobody was looking at."""
+It lives on the engine's side of the line because most of those readers are engine code that a
+`scan report` or a `scan rebuild` runs with no console and no web framework in the process."""
 
 UNKNOWN = "unknown"          # the product's own word for a device nothing recognised
 
@@ -49,7 +47,7 @@ def role(device: dict) -> str:
     says `unknown` — which is a role of its own, and filterable as one.
 
     The reading of the field is the one the console already used: a null, a list, an empty string or
-    no key at all is no role (`app/web_hosts.py`: `_text`), and this is the only place that decides
+    no key at all is no role, and this is the only place that decides
     what the absence shows as, so a KPI and a filter can never be counting different devices."""
     value = device.get("role")
     return value if isinstance(value, str) and value else UNKNOWN
@@ -191,7 +189,7 @@ def unknown_reason_counts(devices, ports_checked: bool = False) -> list[tuple[st
 def likely_role(device: dict) -> dict | None:
     """NEXT 270 (review dd80035e M1, pen 30 Nov): the console's own reader of the likely role (scanengine/likely_roles.py), for a
     device no role rule named: {rule, label, why, source} as text, or None (a real role, no guess, or a torn one with no label).
-    `role_or_guess` above (the old hosts page and the analyst) never shows it. NEXT 168 R2 (Swayam LIKELY-IN-REPORT-30N): the
+    `role_or_guess` above (the report and the analyst) never shows it. NEXT 168 R2 (Swayam LIKELY-IN-REPORT-30N): the
     report shows its label (short) and why, never the rule or source, behind report.SHOW_LIKELY_ON_MAIN; counts read `role`."""
     likely = device.get("role_likely")
     if role(device) != UNKNOWN or not isinstance(likely, dict) or not isinstance(likely.get("label"), str) or not likely["label"]:

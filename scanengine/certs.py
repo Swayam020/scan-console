@@ -30,6 +30,10 @@ NAME_MAX = 100
 NOT_DONE_KEY = "Certificate key size: not checked."
 NOT_DONE_NONWEB = "Certificates on non-web TLS ports (e.g. RDP, mail, databases): not checked."   # an older findings.json only
 NOT_DONE_FRAGILE = "Certificates on fragile devices: not checked; fragile devices get no TLS probe."
+# NEXT 343 T10: a run that read sensitive devices lightly (run.json `fragile`) has certificates from those reads, so the line says
+# where they were and were not read instead of "no TLS probe"
+NOT_DONE_FRAGILE_TIER = ("Certificates on fragile devices: read only where a light read of a sensitive device reached a TLS service "
+                         "(one handshake, nothing sent after it); every other fragile device or service: not checked.")
 
 
 def _plural(n: int, kind: str = "web") -> str:
@@ -105,7 +109,7 @@ def _date_verdict(t: dict, start: int | None) -> tuple[str | None, int | None, i
 
 def _expired_finding(dev: dict, where: str, url: bool = False) -> dict:
     # title and action stay generic (NEXT 353 step 2: web and non-web services alike): the plan merges every finding of a rule
-    # into one item and reads the first one's words; the service is carried in `where` (findings page and annex C)
+    # into one item and reads the first one's words; the service is carried in `where` (the report's findings section and annex C)
     return {"rule": RULE_EXPIRED, "severity": "low",
             "title": "A service showed a certificate past its end date",
             "action": ("The certificate the scanner was shown by this service had passed its end date when the scan started. "
@@ -325,7 +329,7 @@ def annex_block(notes, day=None) -> dict:
         lines = [line(_int(n.get(k))) for k, line in (("nocert", not_done_nocert), ("nokey", not_done_nokey)) if _int(n.get(k))]
         if _int(n.get("dates_unread")):
             lines.append(not_done_dates(_int(n["dates_unread"]), "TLS"))
-        lines.append(NOT_DONE_FRAGILE)
+        lines.append(NOT_DONE_FRAGILE_TIER if n.get("tier_read") is True else NOT_DONE_FRAGILE)
     else:                                   # an older findings.json (step 1: web services only) keeps its own words
         lines = [NOT_DONE_KEY, NOT_DONE_NONWEB]
         if _int(n.get("https")) - _int(n.get("read")) > 0:

@@ -185,7 +185,7 @@ def test_d24a_speed_words_read_the_engine_line_and_fall_back_on_anything_else():
 
 # -- B10, the fold, #37 ------------------------------------------------------------------------------------------------------
 def test_b10_one_percent_spelling_everywhere():
-    for rel in ("app/static_analyst/scan/page.js", "app/static/ui/feed.js", "app/static/app.js"):
+    for rel in ("app/static_analyst/scan/page.js", "app/static/ui/feed.js"):        # app.js's run-page poller went (458a)
         text = (REPO / rel).read_text()
         assert "this step has just started" in text, rel
         assert "} % (estimate)" not in text and "+ ' % (estimate)'" not in text and '+ " % (estimate)"' not in text, rel

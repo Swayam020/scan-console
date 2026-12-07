@@ -50,8 +50,9 @@ def test_partial_is_a_problem_state_everywhere():
     # (23 Nov, after this test) keeps comparable; a partial SCAN stage other than versions still voids it
     assert diff._comparable(st)
     assert not diff._comparable(state_with(discover="done", ports="partial", analyst="partial"))
-    assert views.STAGE_LABELS["partial"] == "Partial"
-    assert "partial" in (cli.Path(__file__).parents[1] / "app/static/app.js").read_text()
+    # NEXT 458a: the old run page's stage words are gone from views.py (it keeps the run-state word only); /ui says them from
+    # the feed, so this pin follows the kept helper
+    assert views.run_label("partial") == "Partial"
 
 
 def test_clean_run_still_exits_zero_and_is_comparable():

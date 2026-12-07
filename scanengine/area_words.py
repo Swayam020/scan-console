@@ -113,7 +113,7 @@ CONFIGURED_OFF = {
 
 def configured_off(state, reason) -> bool:
     """NEXT 351: one test for a step the site's settings leave out: a skip whose WHOLE reason is a CONFIGURED_OFF key (the
-    report's section 7, the agent area's sentence, the run page and the analyst's gap list all ask this)."""
+    report's section 7, the agent area's sentence and the analyst's gap list all ask this)."""
     return state == "skipped" and isinstance(reason, str) and reason in CONFIGURED_OFF
 
 

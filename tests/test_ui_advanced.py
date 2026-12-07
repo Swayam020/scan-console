@@ -803,7 +803,7 @@ def test_net_js_adds_only_the_two_page_helpers():
     for kept in ("export const getJSON = (url) => withTimeout(12000, async (signal) => {",
                  "const r = await fetch(url, { headers: { Accept: 'application/json' }, signal });",
                  "export const headOk = (url) => withTimeout(8000, async (signal) => { try { return (await fetch(url, { method: 'HEAD', signal })).ok; } catch { return false; } });",
-                 "export const postForm = (url, body) => withTimeout(120000, async (signal) => { try { const r = await fetch(url, { method: 'POST', body, signal }); if (r.ok) return true;",
+                 "export const postForm = (url, body) => withTimeout(120000, async (signal) => { try { const r = await fetch(url, { method: 'POST', body, signal, redirect: 'manual' }); if (r.ok) return true;",   # 458a: no follow
                  "export const postAnswer = (url, body, ms) => withTimeout(ms, async (signal) => { try { const r = await fetch(url, { method: 'POST', body, signal }); return { status: r.status, json: await r.json().catch(() => null) }; }"):
         assert kept in net, kept
     # S2: both new fetches carry the timer's signal, so the 30 s and 120 s waits abort them

@@ -28,8 +28,9 @@ from scanengine.cloudgate import (
 from scanengine.hostscope import matches_any, normalise
 from scanengine.intensity import KEYS, Intensity, parse_intensity
 from scanengine.scope import Scope, ip_key
-from scanengine.site import (FRAGILE_BUDGET_MAX, FRAGILE_BUDGET_MIN, FRAGILE_DEEP_MAX, FRAGILE_MODES, FragileSettings,
-                             Site, SiteError, fragile_net, scope_sha256)
+from scanengine.site import (FRAGILE_BUDGET_MAX, FRAGILE_BUDGET_MIN, FRAGILE_DEEP_MAX, FRAGILE_MODE_FAILED,
+                             FRAGILE_MODES, FragileSettings, Site, SiteError, fragile_cap_line_ok, fragile_cap_lines,
+                             fragile_net, scope_sha256)
 
 EID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$")
 SHA_RE = re.compile(r"[0-9a-f]{64}")
@@ -401,7 +402,13 @@ def _engagement(where: str, eid: str, site_name: str, doc) -> Engagement:
     unknown = sorted(str(k) for k in doc if str(k).lower().startswith("fragile") and k not in FRAGILE_ENGAGEMENT_KEYS)
     if unknown:
         raise EngagementError(f"{where}: unknown fragile key(s) {', '.join(unknown)}: must be one of "
-                              f"{', '.join(FRAGILE_ENGAGEMENT_KEYS)}")
+                              f"{', '.join(FRAGILE_ENGAGEMENT_KEYS)}"[:400])
+    # NEXT 343 T9 review 81d104ec finding 2: a fragile* key at any depth below the top level is an indentation slip
+    # under a mapping that accepts extra keys (window, approver), not a cap; no schema has one, so refuse it
+    nested = _fragile_keys_below_top(doc)
+    if nested:
+        raise EngagementError(f"{where}: fragile key(s) below the top level {', '.join(sorted(nested))}: only a "
+                              f"top-level fragile key caps a run"[:400])
     # NEXT 343 T9: present must say something, as D-12's keys; absent is None (the site's own)
     fragile_mode = _fragile_mode(doc["fragile_mode"], where) if "fragile_mode" in doc else None
     fragile_deep = _fragile_deep(doc["fragile_deep"], where) if "fragile_deep" in doc else None
@@ -422,17 +429,42 @@ def _engagement(where: str, eid: str, site_name: str, doc) -> Engagement:
                       cloud=cloud, credentialed=credentialed)
 
 
+def _fragile_keys_below_top(obj) -> list[str]:
+    """NEXT 343 T9 review 81d104ec finding 2: every key whose name starts with "fragile" at any depth below the top
+    level, through mappings and lists alike. The top level's own fragile keys are the caps _engagement reads.
+    NEXT 632 (review finding 2): walked iteratively, with the containers already seen, so a self-referencing alias
+    cannot recurse and a shared-alias graph is visited once instead of once per path (a 336-byte 10-level graph
+    multiplied to about an hour before this)."""
+    found: list[str] = []
+    seen: set[int] = set()                    # container id()s: each visited once, so aliases cannot recurse or blow up
+    stack: list[tuple[object, int]] = [(obj, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if not isinstance(cur, (dict, list)) or id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                if depth and isinstance(k, str) and k.lower().startswith("fragile"):
+                    found.append(k)
+                stack.append((v, depth + 1))
+        elif isinstance(cur, list):
+            for v in cur:
+                stack.append((v, depth + 1))
+    return found
+
+
 def _fragile_mode(value, where: str) -> str:
     """NEXT 343 T9: an engagement's `fragile_mode`, a cap on the site's: one of site.FRAGILE_MODES exactly."""
     if type(value) is not str or value not in FRAGILE_MODES:
-        raise EngagementError(f"{where}: fragile_mode: must be one of {', '.join(FRAGILE_MODES)}, got {value!r}")
+        raise EngagementError(f"{where}: fragile_mode: must be one of {', '.join(FRAGILE_MODES)}, got {value!r}"[:400])
     return value
 
 
 def _fragile_ot_light(value, where: str) -> bool:
     """NEXT 343 T9 (I14): an engagement can drop the site's fragile_ot_light, never add it: false is the only value."""
     if value is not False:
-        raise EngagementError(f"{where}: fragile_ot_light: an engagement can only turn it off (false), got {value!r}")
+        raise EngagementError(f"{where}: fragile_ot_light: an engagement can only turn it off (false), got {value!r}"[:400])
     return False
 
 
@@ -462,20 +494,23 @@ def fragile_settings(site_settings, eng, cli_mode) -> FragileSettings:
     try:
         return _fragile_settings(site_settings, eng, cli_mode)
     except Exception as exc:      # broad: fails closed: an unexpected raise gives the cautious defaults, never a crash
-        return FragileSettings(error=f"fragile settings: internal error ({type(exc).__name__}); fragile checks are off "
+        return FragileSettings(mode=FRAGILE_MODE_FAILED,
+                               error=f"fragile settings: internal error ({type(exc).__name__}); fragile checks are off "
                                      f"for this run")
 
 
 def _fragile_settings(site_fs, eng, cli_mode) -> FragileSettings:
     if type(site_fs) is not FragileSettings:
-        return FragileSettings(error="fragile settings: the site's did not read; fragile checks are off for this run")
+        return FragileSettings(mode=FRAGILE_MODE_FAILED,
+                               error="fragile settings: the site's did not read; fragile checks are off for this run")
     if site_fs.error is not None:
-        return FragileSettings(error=site_fs.error)
+        return FragileSettings(mode=FRAGILE_MODE_FAILED, error=site_fs.error)
     eng_mode = None if eng is None else eng.fragile_mode
     said = (("site", site_fs.mode), ("engagement", eng_mode), ("cli", cli_mode))
 
     def off(why: str) -> FragileSettings:
-        return FragileSettings(error=f"{why}; fragile checks are off for this run", said=said)
+        return FragileSettings(mode=FRAGILE_MODE_FAILED, error=f"{why}; fragile checks are off for this run"[:400],
+                               said=said)
 
     for who, mode in said:
         if mode is None and who != "site":
@@ -546,10 +581,14 @@ def load_engagement(site: Site, eid: str) -> Engagement:
     except yaml.YAMLError as exc:
         raise EngagementError(f"{f}: {exc}") from exc
     eng = _engagement(str(f), eid, site.name, doc)
-    # NEXT 343 T9 review 9e9ee288 finding 2: a repeated top-level line, or a spelling YAML unquotes into the key (a
-    # quoted key, a merge), could cap a run the client did not write; each cap must be one plain top-level line
+    # NEXT 343 T9 review 9e9ee288 finding 2 and 81d104ec finding 1: a repeated line, or a spelling YAML unquotes into
+    # the key (a quoted key, a merge/alias), could cap a run the client did not write. Each cap must be one plain
+    # top-level line whose own load equals the value loaded; an absent key must be named by no line at all.
     for key in FRAGILE_ENGAGEMENT_KEYS:
-        if key in doc and len(re.findall(rf"^{key}\b.*$", text, re.MULTILINE)) != 1:
+        if key in doc:
+            if not fragile_cap_line_ok(text, key, doc[key]):
+                raise EngagementError(f"{f}: {key}: must be written as one plain top-level line")
+        elif fragile_cap_lines(text, key):
             raise EngagementError(f"{f}: {key}: must be written as one plain top-level line")
     if eng.time_budget_s is not None:
         # review 2cd2bf2c NIT 4: the file's own line is plain digits, as site.yml's must be (no 017, 0x1e, 1_5, 1:30, +20)
