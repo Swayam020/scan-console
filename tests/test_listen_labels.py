@@ -268,10 +268,10 @@ def test_seen_only_excludes_discovered_and_mdns_only(tmp_path):
     assert ctx["seen_only"]["rows"][0]["ip"] == "192.0.2.30"
     # The mDNS-only row is NOT in seen-only
     assert "192.0.2.20" not in str(ctx["seen_only"])
-    # The discovered device is NOT in seen-only (removing `row["ip"] not in found` fails on these rows/sentence). Its own
-    # address still appears in the inventory pages, as before; only the seen-only line must never count it.
+    # The discovered device is NOT in seen-only: without `row["ip"] not in found` the count at :267 and the
+    # str() check at :273 fail. Its own address still appears in the inventory pages, as before; only the
+    # seen-only line must never count it.
     assert discovered_ip not in str(ctx["seen_only"])
-    assert discovered_ip not in ctx["seen_only"]["sentence"]
 
 
 def test_the_client_line_is_the_specified_sentence(tmp_path):

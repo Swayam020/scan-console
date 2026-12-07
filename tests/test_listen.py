@@ -20,7 +20,7 @@ import pytest
 
 from helpers import make_ctx, make_scope
 from scanengine import guard as guard_mod
-from scanengine import listen, listendecode, pipeline
+from scanengine import listen, listendecode, pipeline, report_main, seenview
 from scanengine.grammar import Refused
 from scanengine.guard import ListenSetup
 from scanengine.run import RUN_SCHEMA, RunState, StageState
@@ -284,6 +284,20 @@ def test_a_skipped_listener_writes_its_document_once(tmp_path):
     assert saved["promiscuous"] in (True, False, None)
     assert set(saved["multicast_joined"]) == {"mdns", "llmnr", "ssdp"}
     assert saved["chunks"]["run"] == 0 and saved["devices"] == []
+
+
+def test_the_real_no_link_skip_document_keeps_the_sentence(tmp_path):
+    """NIT-B: the listener's own no-link skip document (not a planted fixture) makes present() true, so the
+    §9.5 no-link sentence prints."""
+    guard = build_guard(tmp_path, listen=setup_for("any"))
+    run = run_dir(tmp_path)
+    state = new_state()
+    listen.begin(state, on_ctx(guard, run))
+    assert state.listen["reason"] == "no-link"
+    ok = seenview.present(run)
+    note = report_main.listener_note(state.listen, ok)
+    assert ok is True
+    assert note.endswith("not an Ethernet network.")
 
 
 def test_the_listener_stops_on_a_short_window_before_asking_the_door(tmp_path, monkeypatch):
