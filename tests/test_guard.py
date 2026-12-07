@@ -2561,31 +2561,48 @@ def test_624a_self_fix_stages_are_the_pipeline_stages_plus_hv():
     assert "fragile" not in guard_mod.SELF_FIX_STAGES
 
 
+def test_624a_tier_phase_overhead_includes_kill_grace():
+    """NEXT 343 T8 r2: the phase bound includes the SIGTERM grace period (up to 5 s) before SIGKILL, so it covers the
+    worst case even when the process is politely stopped. KILL_GRACE_S must be in the sum by name."""
+    from scanengine import guard as guard_mod
+    import scanengine.healthjudge as healthjudge
+    import scanengine.lightwire as lightwire
+    assert guard_mod.TIER_PHASE_OVERHEAD_S == (
+        guard_mod.LIGHT_GAP_S + lightwire.WALL_S + guard_mod.TIER_CALL_S
+        + healthjudge.FINAL_DELAY_S + healthjudge.FINAL_WALL_S + guard_mod.KILL_GRACE_S
+    )
+
+
 def test_624a_fragile_stage_and_tier_modules_do_not_call_audit_self_fix():
     """The fragile stage and its tier-reading helpers never call audit_self_fix; a later self-fix call from
-    fragile is caught here (by text grep), not by a ValueError at run time."""
+    fragile is caught here (by AST walk), not by a ValueError at run time. Matches bare calls and attribute
+    calls: audit_self_fix(...), x.audit_self_fix(...), ph.guard.audit_self_fix(...)."""
     import ast
     from pathlib import Path
+    repo = Path(__file__).parent.parent  # anchor on repo root
     fragile_modules = [
-        "scanengine/stages/fragile.py",
-        "scanengine/healthjudge.py",
-        "scanengine/lightwire.py",
-        "scanengine/tierfilter.py",
-        "scanengine/tierfind.py",
-        "scanengine/tierselect.py",
-        "scanengine/tiers.py",
-        "scanengine/tierwords.py",
+        repo / "scanengine/stages/fragile.py",
+        repo / "scanengine/healthjudge.py",
+        repo / "scanengine/lightwire.py",
+        repo / "scanengine/tierfilter.py",
+        repo / "scanengine/tierfind.py",
+        repo / "scanengine/tierselect.py",
+        repo / "scanengine/tiers.py",
+        repo / "scanengine/tierwords.py",
     ]
-    for rel in fragile_modules:
-        p = Path(rel)
-        if not p.exists():
-            continue
+    for p in fragile_modules:
+        assert p.exists(), f"Missing fragile module: {p}"
         tree = ast.parse(p.read_text())
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
-                call_name = getattr(node.func, "id", "") if isinstance(node.func, ast.Name) else ""
-                if call_name == "audit_self_fix":
-                    raise AssertionError(f"{rel} calls audit_self_fix (fragile must not use self-fix)")
+                # Match bare call: audit_self_fix(...)
+                if isinstance(node.func, ast.Name) and node.func.id == "audit_self_fix":
+                    raise AssertionError(f"{p.relative_to(repo)} calls audit_self_fix (fragile must not use self-fix)")
+                # Match attribute call: x.audit_self_fix(...), ph.guard.audit_self_fix(...)
+                if isinstance(node.func, ast.Attribute):
+                    attr = node.func.attr
+                    if attr == "audit_self_fix":
+                        raise AssertionError(f"{p.relative_to(repo)} calls .audit_self_fix (fragile must not use self-fix)")
 
 
 @FUZZ

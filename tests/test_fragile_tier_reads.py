@@ -36,7 +36,7 @@ def test_estimate_grows_with_devices_and_stays_under_the_phase_bound():
     small, mid = est.estimate("fragile", c(1), SCALE), est.estimate("fragile", c(8), SCALE)
     assert 0 < small < mid
     for n in (50, 5000):
-        assert est.estimate("fragile", c(n), SCALE) <= est.fragile_bound_s() == 411
+        assert est.estimate("fragile", c(n), SCALE) <= est.fragile_bound_s() == 416
 
 
 def test_estimate_a_few_infrastructure_devices_is_minutes_not_hours():
@@ -58,14 +58,14 @@ def test_estimate_workers_default_8_and_have_a_ceiling_of_16():
 
 
 def test_the_phase_bound_follows_the_site_budget_and_defaults_on_junk():
-    assert est.fragile_bound_s(5) == 411 and est.fragile_bound_s(10) == 711
-    assert est.fragile_bound_s("x") == est.fragile_bound_s(0) == est.fragile_bound_s(True) == est.fragile_bound_s(None) == 411
-    assert est.estimate("fragile", {"infrastructure": 5000, "embedded": 0, "truly_fragile": 0, "budget_minutes": 10}, SCALE) == 711
+    assert est.fragile_bound_s(5) == 416 and est.fragile_bound_s(10) == 716
+    assert est.fragile_bound_s("x") == est.fragile_bound_s(0) == est.fragile_bound_s(True) == est.fragile_bound_s(None) == 416
+    assert est.estimate("fragile", {"infrastructure": 5000, "embedded": 0, "truly_fragile": 0, "budget_minutes": 10}, SCALE) == 716
 
 
-def test_the_phase_bound_in_words_is_six_minutes_fifty_one():
+def test_the_phase_bound_in_words_is_six_minutes_fifty_six():
     assert est.duration_text(est.fragile_bound_s()) == "7 min"          # rounded as the run page rounds
-    assert tierwords.bound_words(5) == "6 min 51 s"
+    assert tierwords.bound_words(5) == "6 min 56 s"
 
 
 def test_the_phase_bound_rounds_up_because_it_is_a_stated_maximum():
@@ -279,7 +279,7 @@ def test_words_with_tier_data_count_lightly_looked_at_devices_with_the_spec_sent
     assert b["state"] == "data" and len(b["rows"]) == 3
     assert b["sentence"] == ("1 device was only looked at lightly because it could be sensitive; switch on deeper checks if you "
                              "want them.")
-    assert b["phase"] == "This phase is capped: it can add up to 6 min 51 s to a scan."
+    assert b["phase"] == "This phase is capped: it can add up to 6 min 56 s to a scan."
     r = {tuple(x["ips"]): x for x in b["rows"]}
     assert "light read only" in r[("192.0.2.20",)]["tier"] and "light reads, templates" in r[("192.0.2.30",)]["ran"]
     assert r[("192.0.2.40",)]["skipped"] == "light reads (setting)"
@@ -288,8 +288,8 @@ def test_words_with_tier_data_count_lightly_looked_at_devices_with_the_spec_sent
 def test_words_plural_and_budget_follow_the_record():
     ds = [dev(f"192.0.2.{n}", "embedded") for n in (21, 22)]
     b = tierwords.block(record(*ds, budget_minutes=10))
-    assert b["sentence"].startswith("2 devices were only looked at lightly") and "11 min 51 s" in b["phase"]
-    assert "6 min 51 s" in tierwords.block(record(*ds, budget_minutes="x"))["phase"]
+    assert b["sentence"].startswith("2 devices were only looked at lightly") and "11 min 56 s" in b["phase"]
+    assert "6 min 56 s" in tierwords.block(record(*ds, budget_minutes="x"))["phase"]
 
 
 def test_words_every_device_deeper_checked_makes_no_lightly_sentence():
@@ -331,7 +331,7 @@ def test_report_of_a_run_with_tier_data_prints_the_rows_and_the_phase_bound(tmp_
     ctx = build_context(plant_with(tmp_path, fr), None, t.NOW)
     html = render_main(ctx)
     assert ctx["method"]["tier_reads"]["state"] == "data"
-    assert "only looked at lightly" in html and "6 min 51 s" in html and "192.0.2.7" in html
+    assert "only looked at lightly" in html and "6 min 56 s" in html and "192.0.2.7" in html
     assert "Sensitive devices: what was read" in html and "This run made no light reads" not in html
 
 

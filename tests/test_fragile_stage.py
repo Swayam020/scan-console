@@ -354,17 +354,19 @@ def test_budget_minutes_default_and_value():
     assert fragile.budget_minutes(SimpleNamespace(site=SimpleNamespace())) == 5    # a site from before T9
     assert fragile.budget_minutes(SimpleNamespace(site=site_with(2))) == 2
     assert fragile.budget_minutes(SimpleNamespace(site=site_with(15))) == 15
-    assert fragile.phase_bound_s(5) == 410.5 and fragile.phase_bound_s(2) == 230.5
+    assert fragile.phase_bound_s(5) == 415.5 and fragile.phase_bound_s(2) == 235.5
 
 
 def test_the_phase_bound_adds_the_guards_own_derived_overhead():
     """MINOR-a: the extra is the guard's constants summed, not a remembered 100 — the door's health check (light gap, then a
-    lightwire wall), the tier call's cap, and the final check (its pause and wall): 0.5 + 10 + 60 + 10 + 30 = 110.5 s."""
+    lightwire wall), the tier call's cap, the final check (its pause and wall), and the SIGTERM grace:
+    0.5 + 10 + 60 + 10 + 30 + 5 = 115.5 s."""
     from scanengine import guard as guard_mod
     from scanengine import healthjudge, lightwire
     assert guard_mod.TIER_PHASE_OVERHEAD_S == (guard_mod.LIGHT_GAP_S + lightwire.WALL_S + guard_mod.TIER_CALL_S
-                                               + healthjudge.FINAL_DELAY_S + healthjudge.FINAL_WALL_S)
-    assert guard_mod.TIER_PHASE_OVERHEAD_S == 110.5
+                                               + healthjudge.FINAL_DELAY_S + healthjudge.FINAL_WALL_S
+                                               + guard_mod.KILL_GRACE_S)
+    assert guard_mod.TIER_PHASE_OVERHEAD_S == 115.5
     assert fragile.BOUND_EXTRA_S == guard_mod.TIER_PHASE_OVERHEAD_S
 
 

@@ -289,6 +289,7 @@ TIERPLAN = "tierplan"            # the tier plan build's name on its audit lines
 MODES = ("slow-deep", "light-only", "leave-alone")          # spec v6 §4: anything else reads as leave-alone (J4)
 MODE_CAP = {"slow-deep": tiers.INFRASTRUCTURE, "light-only": tiers.TRULY_FRAGILE, "leave-alone": tiers.LEAVE_ALONE}
 LIGHT_GAP_S = 0.5                # reads of one device start at least this long after its last one ended (§2.5, Q2)
+KILL_GRACE_S = 5.0                # seconds to wait after SIGTERM before SIGKILL (used by _kill_group)
 HEALTH = "health"                # the health check's name on its audit lines (NEXT 343 T5)
 HEALTH_PING_LOG = "health-ping.log"     # the baseline and final pings' log, in the run folder
 HEALTH_PING_ARGS = ("-c", "1", "-W", "1", "-n")   # one echo request, 1 s to answer, no name resolved (the ping grammar)
@@ -394,10 +395,11 @@ TIER_CALL_S = 60                 # v6 §2.4 MF-2: every tier deep call capped at
 # error (the stage imports this tuple: it never imports subprocess)
 TIER_TIMEOUTS = (subprocess.TimeoutExpired,)
 # NEXT 343 T8 review r0 MINOR-a (spec v6 §5.3/§6): the most the guard's own work can add after the stage's last budget test —
-# the tier door's health check (the light gap, then a lightwire wall), the tier call's cap, then the final check (its pause and
-# wall). Derived, one place, so the stage's phase bound can never be a remembered number that drifts from these constants.
+# the tier door's health check (the light gap, then a lightwire wall), the tier call's cap, the final check (its pause and
+# wall), and the SIGTERM grace before SIGKILL. Derived, one place, so the stage's phase bound can never be a remembered number
+# that drifts from these constants.
 TIER_PHASE_OVERHEAD_S = (LIGHT_GAP_S + lightwire.WALL_S + TIER_CALL_S
-                         + healthjudge.FINAL_DELAY_S + healthjudge.FINAL_WALL_S)
+                         + healthjudge.FINAL_DELAY_S + healthjudge.FINAL_WALL_S + KILL_GRACE_S)
 TIER_RPS = 2                     # v6 §2.4: -rl 2 -c 1 (a lower intensity value still wins)
 TIER_LOG = "nuclei-tier.log"
 RUN_STOP_DEVICES = 3             # v6 §3 Ruling 2: 3 health-stopped devices stop every tier deep step
@@ -3847,7 +3849,7 @@ def _rewrite(path: Path, rule) -> None:
         raise
 
 
-def _kill_group(proc: subprocess.Popen, grace: float = 5.0) -> None:
+def _kill_group(proc: subprocess.Popen, grace: float = KILL_GRACE_S) -> None:
     try:
         os.killpg(proc.pid, signal.SIGTERM)
     except ProcessLookupError:

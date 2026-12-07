@@ -281,13 +281,14 @@ FRAGILE_WORKERS = 8                     # spec 6: "over 8 workers"; the spec's c
 FRAGILE_WORKERS_CEILING = 16
 FRAGILE_BUDGET_MINUTES = 5              # site.yml fragile_budget_minutes default (spec 5.3)
 # The guard's derived overhead (NEXT 343 T8 r2): its own work can add LIGHT_GAP_S + lightwire.WALL_S + TIER_CALL_S
-# + healthjudge.FINAL_DELAY_S + healthjudge.FINAL_WALL_S = 0.5 + 10 + 60 + 10 + 30 = 110.5 seconds past the budget.
+# + healthjudge.FINAL_DELAY_S + healthjudge.FINAL_WALL_S + KILL_GRACE_S = 0.5 + 10 + 60 + 10 + 30 + 5 = 115.5 seconds
+# past the budget (the SIGTERM grace is included: the bound is the worst case, even a graceful shutdown).
 FRAGILE_BOUND_EXTRA_S = guard.TIER_PHASE_OVERHEAD_S
 
 
 def fragile_bound_s(budget_minutes=FRAGILE_BUDGET_MINUTES) -> int:
-    """The phase's worst case in seconds on any network size: `fragile_budget_minutes` x 60 + 110.5 s, rounded up
-    (spec 6; 411 s = 6 min 51 s at the default). A budget that is not a whole number of minutes from 1 to 60 reads
+    """The phase's worst case in seconds on any network size: `fragile_budget_minutes` x 60 + 115.5 s, rounded up
+    (spec 6; 416 s = 6 min 56 s at the default). A budget that is not a whole number of minutes from 1 to 60 reads
     as the default."""
     ok = isinstance(budget_minutes, int) and not isinstance(budget_minutes, bool) and 1 <= budget_minutes <= 60
     return math.ceil((budget_minutes if ok else FRAGILE_BUDGET_MINUTES) * 60 + FRAGILE_BOUND_EXTRA_S)
