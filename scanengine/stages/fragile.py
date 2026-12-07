@@ -12,10 +12,11 @@ after its last deep step. A leave_alone device gets nothing; a truly_fragile one
 basis).
 
 Fail closed, every path (one test each):
-- a quiet device (the guard's grow-only quiet set §4.5, NEXT 624b): no step of it is asked (light reads, baselines,
-  template calls), its record says why quiet, and `note_not_checked` records the address; a mark between steps is
-  caught by a re-read before each step, a `QuietRefused` is recorded "quiet" (never "refused"), an unreadable set
-  leaves every device out, and a final check owed for a call that may have started still runs (B1(A));
+- a quiet device (the guard's grow-only quiet set §4.5, NEXT 624b; a device is quiet when ANY of its addresses is,
+  main's rule): no step of it is asked (light reads, baselines, template calls), its record says why quiet, and
+  `note_not_checked` records every one of its addresses; a mark between steps is caught by a re-read before each
+  step, a `QuietRefused` is recorded "quiet" (never "refused"), an unreadable set leaves every device out, and a
+  final check owed for a call that may have started still runs (B1(A));
 - tiers off (`guard.tiers_on` not exactly True, read at call time): "skipped", SHADOW, and not one door is called, nothing
   capped, nothing audited by this stage (v6 §5.4; the pipeline checks first, this is the stage's own second wall);
 - no tier plan (the guard's record is {"error": ...}, today's "no tier sources" included): "skipped" with that error;
@@ -58,7 +59,7 @@ from scanengine import tierselect
 from scanengine.grammar import Refused
 from scanengine.guard import TIER_PHASE_OVERHEAD_S, TIER_TIMEOUTS, QuietRefused, Stopped, WindowEnded
 from scanengine.intensity import slots_of
-from scanengine.stages import QUIET, StageResult, note_not_checked, quiet_snapshot, without_quiet
+from scanengine.stages import QUIET, StageResult, note_not_checked, quiet_snapshot
 
 DEFAULT_BUDGET_MIN = 5                  # v6 §5.3: site.yml fragile_budget_minutes when absent (T9 site.FRAGILE_BUDGET_DEFAULT)
 BUDGET_MAX_MIN = 15                     # T9 site.FRAGILE_BUDGET_MAX: a larger value is not one load_site lets through
@@ -238,23 +239,35 @@ def _target(ip, port, kind=None) -> str:
     return f"{ip}:{port}" + (f" {kind}" if kind else "")
 
 
-def _quiet_now(ph: _Phase, ip) -> bool:
-    """NEXT 624b §4.5, read again before each step: an unreadable set counts as quiet (fail closed, never probe)."""
+def _quiet_now(ph: _Phase, dev: _Device) -> bool:
+    """NEXT 624b §4.5, read again before each step: a device is quiet when ANY of its addresses is in the set (main's
+    rule, pipeline.py:775-780); an unreadable set counts as quiet (fail closed, never probe)."""
     quiet = quiet_snapshot(ph.guard)
-    return quiet is None or ip in quiet
+    return quiet is None or bool(set(dev.ips) & quiet)
+
+
+def _quiet_rows(ph: _Phase, dev: _Device) -> None:
+    """§4.5: one row for every address of a device left out as quiet, as the hv reads write them (pipeline.py:775-780;
+    an unreadable set included: fail closed)."""
+    for ip in dev.ips:
+        ph.quiet_row(ip)
 
 
 def _quiet_filter(ph: _Phase, tiered: list) -> list:
-    """§4.5 (NEXT 624b): the plan's devices whose address is not quiet, every left-out device recorded "every probe:
-    quiet" and its address in `ph.quiet_rows`. A stopped run records its stop instead (never a quiet skip), and an
-    unreadable set leaves every device out (`without_quiet` fails closed). Only ever removes a device."""
+    """§4.5 (NEXT 624b): the plan's devices with no quiet address (a device is quiet when ANY of its addresses is,
+    main's rule), every left-out device recorded "every probe: quiet" with a row for each of its addresses. A stopped
+    run records its stop instead (never a quiet skip), and an unreadable set leaves every device out (fail closed).
+    Only ever removes a device."""
     if ph.why_not() is not None:
         return tiered
-    todo, rows = without_quiet(ph.guard, tiered, ip_of=lambda d: d.ips[0] if d.ips else None)
-    ph.quiet_rows.extend(rows)
+    quiet = quiet_snapshot(ph.guard)
+    todo = []
     for d in tiered:
-        if d not in todo:
-            d.skip("every probe", None, QUIET)
+        if quiet is not None and not set(d.ips) & quiet:
+            todo.append(d)
+            continue
+        _quiet_rows(ph, d)
+        d.skip("every probe", None, QUIET)
     return todo
 
 
@@ -265,8 +278,8 @@ def _reads(ph: _Phase, dev: _Device) -> None:
             for r in dev.reads[n:]:
                 dev.skip(LIGHT, _target(*r), why)
             return
-        if _quiet_now(ph, ip):                      # §4.5: a mark that landed after the stage's own read
-            ph.quiet_row(ip)
+        if _quiet_now(ph, dev):                     # §4.5: a mark that landed after the stage's own read
+            _quiet_rows(ph, dev)
             for r in dev.reads[n:]:
                 dev.skip(LIGHT, _target(*r), QUIET)
             return
@@ -274,8 +287,8 @@ def _reads(ph: _Phase, dev: _Device) -> None:
             answer = ph.guard.lightread(ip, port, kind)
         except Stopped:
             raise
-        except QuietRefused:                        # the gate refused this address: not checked, never "refused"
-            ph.quiet_row(ip)
+        except QuietRefused:                        # the gate refused this device: not checked, never "refused"
+            _quiet_rows(ph, dev)
             for r in dev.reads[n:]:
                 dev.skip(LIGHT, _target(*r), QUIET)
             return
@@ -295,14 +308,14 @@ def _deep(ph: _Phase, dev: _Device) -> None:
     if why is not None:
         dev.skip("deep steps", None, why)
         return
-    if _quiet_now(ph, dev.ips[0]):                  # §4.5: a mark that landed after the light phase
-        ph.quiet_row(dev.ips[0])
+    if _quiet_now(ph, dev):                         # §4.5: a mark that landed after the light phase
+        _quiet_rows(ph, dev)
         dev.skip("deep steps", None, QUIET)
         return
     try:
         basis = guard.tier_template_basis(dev.ips[0])
-    except QuietRefused:                            # the gate refused this address: not checked, never "refused"
-        ph.quiet_row(dev.ips[0])
+    except QuietRefused:                            # the gate refused this device: not checked, never "refused"
+        _quiet_rows(ph, dev)
         dev.skip("deep steps", None, QUIET)
         return
     except Refused as exc:
@@ -341,8 +354,8 @@ def _baselines(ph: _Phase, dev: _Device, ports: list) -> tuple[list, bool]:
             for p in ports[n:]:
                 dev.skip("baseline", _target(*p), why)
             break
-        if _quiet_now(ph, ip):                      # §4.5: before every step
-            ph.quiet_row(ip)
+        if _quiet_now(ph, dev):                     # §4.5: before every step
+            _quiet_rows(ph, dev)
             for p in ports[n:]:
                 dev.skip("baseline", _target(*p), QUIET)
             return based, True
@@ -350,8 +363,8 @@ def _baselines(ph: _Phase, dev: _Device, ports: list) -> tuple[list, bool]:
             base = guard.baseline(ip, port)
         except Stopped:
             raise
-        except QuietRefused:                        # the gate refused this address: not checked, never "refused"
-            ph.quiet_row(ip)
+        except QuietRefused:                        # the gate refused this device: not checked, never "refused"
+            _quiet_rows(ph, dev)
             for p in ports[n:]:
                 dev.skip("baseline", _target(*p), QUIET)
             return based, True
@@ -376,20 +389,20 @@ def _templates(ph: _Phase, dev: _Device, guard, steps: list) -> None:
         for n, (batch, ip, port) in enumerate(steps):
             paths = [e.path for e in batch]
             why = ph.why_not()
-            if why is None and _quiet_now(ph, ip):   # §4.5: a mark that landed before this deep call
-                ph.quiet_row(ip)
-                for _b, i, p in steps[n:]:
-                    dev.skip("templates", _target(i, p), QUIET)
-                return
             if why is None:
                 ph.nuclei.acquire()
                 try:
                     why = ph.why_not()      # the budget again once a slot is ours: the wait counts (n-6)
+                    if why is None and _quiet_now(ph, dev):   # §4.5: re-read after the slot wait, before the call
+                        _quiet_rows(ph, dev)
+                        for _b, i, p in steps[n:]:
+                            dev.skip("templates", _target(i, p), QUIET)
+                        return
                     if why is None:
                         try:
                             rc, _out = guard.tiernuclei(ip, port, paths)
-                        except QuietRefused:     # the gate refused this address: not checked, never "refused"
-                            ph.quiet_row(ip)
+                        except QuietRefused:     # the gate refused this device: not checked, never "refused"
+                            _quiet_rows(ph, dev)
                             for _b, i, p in steps[n:]:
                                 dev.skip("templates", _target(i, p), QUIET)
                             return

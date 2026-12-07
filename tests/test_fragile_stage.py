@@ -855,8 +855,7 @@ def test_the_stage_imports_only_what_it_is_allowed():
                ("scanengine.guard", "QuietRefused"), ("scanengine.guard", "Stopped"),
                ("scanengine.guard", "WindowEnded"), ("scanengine.intensity", "slots_of"),
                ("scanengine.stages", "QUIET"), ("scanengine.stages", "StageResult"),
-               ("scanengine.stages", "note_not_checked"), ("scanengine.stages", "quiet_snapshot"),
-               ("scanengine.stages", "without_quiet")}
+               ("scanengine.stages", "note_not_checked"), ("scanengine.stages", "quiet_snapshot")}
     assert got <= allowed, got - allowed
     assert ("scanengine", "tierselect") in got
 
