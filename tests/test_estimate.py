@@ -808,6 +808,40 @@ def test_revise_estimate_without_a_start_estimate_sets_no_first_value(tmp_path, 
     assert "estimate_first_s" not in counts and "estimate_first_s" not in saved
 
 
+def test_revise_estimate_without_a_start_estimate_and_two_calls_sets_no_first_value(
+        tmp_path, monkeypatch):
+    """C2 (641b carry): with a None start, two revisions leave estimate_first_s unset. The key is
+    the stage-START value (run.py COUNTS_NOT_SHOWN); a revision, even the first, is not one."""
+    counts, saved = _pipeline_web_counts(tmp_path, monkeypatch, [50, 70], start=None)
+    assert counts["estimate_s"] == 70 and saved["estimate_s"] == 70
+    assert counts["estimate_revised"] == "carry"
+    assert "estimate_first_s" not in counts and "estimate_first_s" not in saved
+
+
+def test_the_revise_hook_does_not_outlive_the_stage_loop(tmp_path, monkeypatch):
+    """C3 (641b N2): the two hooks bind to the last stage while the loop runs; at the loop's end they
+    are cleared, so a later caller (a post stage, a held ctx) cannot rewrite that stage's counts."""
+    from test_pipeline import make_ctx as pipeline_ctx
+    from test_pipeline import new_state, setup
+    monkeypatch.setattr(pipeline, "estimate",
+                        lambda name, counts_in, intensity: 100 if name == "web" else None)
+    run = setup(tmp_path)
+    held = []
+
+    def stage_fn(ctx):
+        held.append(ctx)
+        return StageResult("done", counts={"services": 5})
+
+    run_pipeline(new_state(["discover", "ports", "web"]), pipeline_ctx(run), {},
+                 {"discover": lambda ctx: StageResult("done"),
+                  "ports": lambda ctx: StageResult("done"),
+                  "web": stage_fn})
+    before = (run / "run.json").read_text()
+    held[0].revise_estimate(50)              # after the loop: the default no-op, not web's closure
+    held[0].report_counts({"services": 9})
+    assert (run / "run.json").read_text() == before
+
+
 import time                                                    # noqa: E402
 
 import test_web_incremental as web_inc                         # noqa: E402
@@ -817,7 +851,7 @@ from scanengine.stages import web                              # noqa: E402
 
 
 def _web_revise(tmp_path, monkeypatch, scan, carried=(), url_ips=None, elapsed=7,
-                carry_findings=None):
+                carry_findings=None, revise=None):
     """Run the REAL web.run with the incremental harness (FakeGuard, fake httpx output) and a fake
     carry plan; a recording ctx.revise_estimate; the stage's clock is pinned to `elapsed`.
     Returns (result, ctx, revise calls)."""
@@ -825,7 +859,7 @@ def _web_revise(tmp_path, monkeypatch, scan, carried=(), url_ips=None, elapsed=7
     guard = web_inc.player(run_dir, [web_inc.hx()])
     ctx = web_inc.ctx_for(run_dir, guard)
     calls: list[int] = []
-    ctx.revise_estimate = calls.append
+    ctx.revise_estimate = revise if revise is not None else calls.append
     if url_ips is not None:
         monkeypatch.setattr(web, "_name_url_ips", lambda confirmed: dict(url_ips))
 
@@ -899,17 +933,30 @@ def test_web_revision_falls_back_for_a_malformed_url(tmp_path, monkeypatch):
     assert calls == [_web_expected(ctx, 1, None)]
 
 
+def test_web_revision_does_not_swallow_a_stop(tmp_path, monkeypatch):
+    """C1 (641b N-a): a Stopped raised inside the revision block (here by the hook, as a future
+    stop-aware call would) ends the run: the broad estimate except no longer catches it."""
+    from scanengine.guard import Stopped
+
+    def stop(_seconds):
+        raise Stopped("run was stopped")
+
+    with pytest.raises(Stopped):
+        _web_revise(tmp_path, monkeypatch, ["https://192.0.2.10:443/"],
+                    carried=["https://192.0.2.99:443/"], revise=stop)
+
+
 # NEXT 641b: vulns model (the model, not a measurement: the office runs recorded 56 and 70
 # services and no host count; the tests below pin the formula, not provenance)
 
 
 def test_vulns_estimate_is_near_fixed_cost():
-    """NEXT 641b: vulns estimate = 10s base + 0.2s per open host (model, not measurement)."""
-    # 18 hosts -> 10 + 18*0.2 = 13.6s estimate
+    """NEXT 641b: vulns estimate = 10s base + 0.2s per open host (the model, not a measurement)."""
+    # 18 hosts on the model, not a measurement: 10 + 18*0.2 = 13.6s estimate
     est_18 = estimate("vulns", {"with_open": 18}, SCALE)
     assert 13 <= est_18 <= 14  # 10 + 18*0.2 = 13.6
 
-    # 23 hosts -> 10 + 23*0.2 = 14.6s estimate
+    # 23 hosts on the model, not a measurement: 10 + 23*0.2 = 14.6s estimate
     est_23 = estimate("vulns", {"with_open": 23}, SCALE)
     assert 14 <= est_23 <= 15  # 10 + 23*0.2 = 14.6
 
