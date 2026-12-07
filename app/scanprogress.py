@@ -1,4 +1,4 @@
-"""The running step of a scan, as the Scanning card and the run page show it (P2 spec §7.4).
+"""The running step of a scan, as the /ui Scanning card shows it (P2 spec §7.4).
 
 `progress_fields(status, run_dir, now=…)` reads a status dict (`ScanManager.status`'s shape: `stages`
 maps a stage name to `{state, started, counts}`) and gives three fields:

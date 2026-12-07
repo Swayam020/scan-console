@@ -215,15 +215,10 @@ def test_schema_and_readers_accept_the_new_keys(tmp_path):
 
 # --- the words -----------------------------------------------------------------------------------
 
-def test_counts_text_reads_times():
-    from app import views
-    assert views.counts_text({"live": 3, "estimate_s": 120, "actual_s": 180}) \
-        == "live 3 · estimate 2 min · took 3 min"
-    assert views.counts_text({"estimate_s": 40, "actual_s": 5}) == "estimate 40 s · took 5 s"
-    assert views.counts_text({"estimate_s": 3900}) == "estimate 1 h 5 min"
-    # the JS twin says the same words
-    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text()
-    assert "estimate" in js and "took" in js and "estimate_s" in js and "actual_s" in js
+def test_duration_text_reads_times():
+    # the console's stage-table twins (views.counts_text, app.js durationText) went with the run page (NEXT 458a)
+    from scanengine.estimate import duration_text
+    assert [duration_text(s) for s in (120, 180, 40, 5, 3900)] == ["2 min", "3 min", "40 s", "5 s", "1 h 5 min"]
 
 
 def test_report_appendix_flags_over_twice(tmp_path):
@@ -295,12 +290,8 @@ def test_estimate_error_leaves_the_stage_done(tmp_path, monkeypatch):   # S4
 
 
 def test_half_minutes_round_up():                                 # S3
-    from app import views
-    assert views.counts_text({"estimate_s": 150}) == "estimate 3 min"
-    assert views.counts_text({"estimate_s": 90}) == "estimate 2 min"
-    assert views.counts_text({"estimate_s": 89}) == "estimate 1 min"
-    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text()
-    assert "Math.floor((seconds + 30) / 60)" in js
+    from scanengine.estimate import duration_text
+    assert [duration_text(s) for s in (150, 90, 89)] == ["3 min", "2 min", "1 min"]
 
 
 def _planted(tmp_path, ports, versions=None):
@@ -448,15 +439,13 @@ def test_exact_tls_count(tmp_path):
 
 
 def test_estimate_basis_stays_out_of_the_words():                  # N5
-    from app import views
-    counts = {"live": 3, "estimate_s": 60, "estimate_basis": "exact"}
-    assert views.counts_text(counts) == "live 3 · estimate 1 min"
-    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text()
-    # app.js hides it through its HIDDEN_COUNTS list (= scanengine.run.COUNTS_NOT_SHOWN, tied by
-    # tests/test_z0_leftovers.py); the page must still never print the basis
-    hidden = re.search(r"const HIDDEN_COUNTS = \[([^\]]*)\]", js)
-    assert hidden and '"estimate_basis"' in hidden.group(1)
-    assert "!HIDDEN_COUNTS.includes(key)" in js
+    # the run page's twin (views.counts_text, app.js HIDDEN_COUNTS) went with that page (NEXT 458a); the CLI's stage line and
+    # the report's stage table read the engine's own tuple
+    from scanengine import cli
+    from scanengine.run import COUNTS_NOT_SHOWN, StageState
+    assert "estimate_basis" in COUNTS_NOT_SHOWN
+    line = cli.stage_line("discover", StageState("done", counts={"live": 3, "estimate_s": 60, "estimate_basis": "exact"}))
+    assert "estimate_basis" not in line and "exact" not in line
 
 
 def test_share_basis_after_a_partial_ports_stage_counts_only_confirmed_hosts(tmp_path, monkeypatch):
@@ -579,8 +568,8 @@ def test_z4_failure_reaches_run_json_with_its_error(tmp_path):
     c = state.stages["ports"].counts
     assert c["estimate_s"] > 0 and c["estimate_basis"] == "signature_ports_failed"
     assert c["estimate_extra_error"]
-    from app.views import HIDDEN_COUNTS
-    assert "estimate_extra_error" in HIDDEN_COUNTS
+    from scanengine.run import COUNTS_NOT_SHOWN
+    assert "estimate_extra_error" in COUNTS_NOT_SHOWN
 
 
 def test_z4_site_rules_reaching_the_helper(tmp_path):

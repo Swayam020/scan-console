@@ -200,13 +200,13 @@ def rebuild(sites_root: Path, run_dir: Path) -> None:
 
 def test_the_page_lists_the_unclassified_device_with_its_ports_and_its_suggestion(client):
     """One row per device nothing recognised: how to reach it, how to spot it on the LAN, and what
-    answered on it — the same words the device's own page uses, from the same inventory."""
+    answered on it, from the run's inventory (the device's own page went with NEXT 458a: its id is plain text)."""
     resp = client.get(UNCLASSIFIED_URL)
     assert resp.status_code == 200
     assert "text/html" in resp.headers["content-type"]
     body = resp.text
     block = device_slice(body, "192.0.2.30")
-    assert f'href="/runs/{SITE}/{RUN_ID}/hosts/192.0.2.30"' in block     # to the device itself
+    assert '<span class="mono">192.0.2.30</span>' in block and "/hosts/" not in body     # the device, by its id
     assert "192.0.2.31" in block                                         # its other address
     assert "aa:00:00:00:00:1e" in block                                  # its hardware address
     assert "Nexus" in block and "HOST-17" in block                       # vendor, and its name
@@ -259,9 +259,9 @@ def test_a_run_with_nothing_unclassified_says_so_and_shows_no_table(client):
     f"/runs/{SITE}/2026-11-12_140000/unclassified",     # not a run id the engine could have written
 ])
 def test_the_route_404s_for_a_run_or_a_name_that_cannot_be_one(client, path):
-    """Checked before the disk is touched, exactly as the findings page does it
-    (app/web_findings.py:42-46), so a URL can name neither a folder above the runs tree nor a run
-    the engine never wrote."""
+    """Checked before the disk is touched, exactly as the run reader does it
+    (`app/rundata.py`: `run_name_ok`), so a URL can name neither a folder above the runs tree nor a
+    run the engine never wrote."""
     assert client.get(UNCLASSIFIED_URL).status_code == 200    # there is a page at this path …
     assert client.get(path).status_code == 404
 
@@ -274,25 +274,19 @@ def test_the_page_of_a_run_whose_run_json_cannot_be_read_is_a_404(tmp_path):
     assert made.get(f"/runs/{SITE}/{BROKEN_ID}/unclassified").status_code == 404
 
 
-# --- reached from every other page of the run ------------------------------------------------------
+# --- the way back: the console (NEXT 458a: the run's row of old-page links went with those pages) -----------
 
-def test_the_page_names_its_own_run_link_as_a_label(client):
-    """The row of run links is the same wherever you are on one of them, and the page you are on is
-    named rather than linked — so `Unknowns` stands in that row as this page's own label."""
+def test_the_page_leads_back_to_the_console_on_this_run(client):
     body = client.get(UNCLASSIFIED_URL).text
-    assert '<span class="label">Unknowns</span>' in body
+    assert f'<a href="/ui?site={SITE}&amp;run={RUN_ID}">Console</a>' in body
     assert f'href="{UNCLASSIFIED_URL}"' not in body              # not a link to the page you are on
-    for other in (f"/runs/{SITE}/{RUN_ID}", f"/runs/{SITE}/{RUN_ID}/hosts",
-                  f"/runs/{SITE}/{RUN_ID}/findings"):
-        assert f'href="{other}"' in body, f"no way back to {other}"
+    for gone in (f'href="/runs/{SITE}/{RUN_ID}"', "/hosts", "/findings", 'href="/runs"', "/classic"):
+        assert gone not in body, gone
 
 
-def test_the_sidebar_keeps_its_three_entries(client):
-    """An unknowns page belongs to a run, so it is reached from a run's own row of links and not
-    from the workspace: the sidebar is what it has always been, three entries, plus the new console's
-    preview (P1, UI-MOVE)."""
+def test_the_sidebar_names_only_the_console(client):
     nav = re.search(r'<nav id="nav".*?</nav>', client.get(UNCLASSIFIED_URL).text, re.S).group(0)
-    assert nav.count("<a ") == 4
+    assert nav.count("<a ") == 1 and 'href="/ui"' in nav
     assert "Unknowns" not in nav
 
 
@@ -325,7 +319,7 @@ def test_a_device_that_gains_a_role_after_a_rules_yml_paste_leaves_the_page(tmp_
     body = made.get(UNCLASSIFIED_URL).text
     assert EMPTY_SENTENCE in body                                # nothing unclassified left to show
     assert "<table" not in body and "192.0.2.40" not in body
-    hosts = made.get(f"/runs/{SITE}/{RUN_ID}/hosts").text
-    assert "domain-controller" in hosts                     # the same inventory, the same answer
+    roles = {d["id"]: d.get("role") for d in json.loads((run_dir / "inventory.json").read_text(encoding="utf-8"))}
+    assert roles["192.0.2.40"] == "domain-controller"           # the same inventory, the same answer (the hosts page went, 458a)
     assert PRODUCT_RULES.read_bytes() == product_rules           # no product file was touched
     assert sorted(p.name for p in run_dir.iterdir()) == before   # and the run folder gained nothing

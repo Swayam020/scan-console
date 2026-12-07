@@ -16,11 +16,13 @@ export const getJSON = (url) => withTimeout(12000, async (signal) => {
 /** Does this URL answer a HEAD request with a 2xx? (false on any failure) */
 export const headOk = (url) => withTimeout(8000, async (signal) => { try { return (await fetch(url, { method: 'HEAD', signal })).ok; } catch { return false; } });
 
-/** POST a form body; resolves true (2xx), 'busy' (409: the server is already making it), false (any failure) or 'slow' (no answer within 120 s: the server may still finish). */
-export const postForm = (url, body) => withTimeout(120000, async (signal) => { try { const r = await fetch(url, { method: 'POST', body, signal }); if (r.ok) return true; if (r.status !== 409) return false; const j = await r.json().catch(() => null); return j && typeof j.detail === 'string' && j.detail.startsWith('a report is being made') ? 'busy' : false; } catch (e) { return e && e.name === 'AbortError' ? 'slow' : false; } });
+/** POST a form body; resolves true (2xx: the server answers 204, never a redirect), 'busy' (409: the server is already making
+ *  it), { detail } (a 4xx/5xx whose JSON says why: the server's own words, for the page to escape and show), false (any
+ *  other failure) or 'slow' (no answer within 120 s: the server may still finish). NEXT 458a: never follows a page. */
+export const postForm = (url, body) => withTimeout(120000, async (signal) => { try { const r = await fetch(url, { method: 'POST', body, signal, redirect: 'manual' }); if (r.ok) return true; const j = await r.json().catch(() => null); const d = j && typeof j.detail === 'string' ? j.detail : null; if (r.status === 409 && d !== null && d.startsWith('a report is being made')) return 'busy'; return r.status >= 400 && d !== null ? { detail: d } : false; } catch (e) { return e && e.name === 'AbortError' ? 'slow' : false; } });
 
 /** POST a form body once and hand back the answer itself: { status, json } (json null when the body is no JSON), 'slow'
- *  (no answer within `ms`: the server may still finish) or false (no answer at all). Never resent. P2's run-page Stop:
+ *  (no answer within `ms`: the server may still finish) or false (no answer at all). Never resent. The /ui Stop:
  *  its 202 and 409 bodies say which of their lines to show. */
 export const postAnswer = (url, body, ms) => withTimeout(ms, async (signal) => { try { const r = await fetch(url, { method: 'POST', body, signal }); return { status: r.status, json: await r.json().catch(() => null) }; } catch (e) { return e && e.name === 'AbortError' ? 'slow' : false; } });
 

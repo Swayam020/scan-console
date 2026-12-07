@@ -1,5 +1,5 @@
-"""P2b item 7: one dashboard. The loopback `/` opens the new console (/ui); the classic dashboard stays reachable at
-/classic by URL only; the classic sidebar's first entry is the new console. LAN `/` keeps its own 303 (ReadOnlyLan)."""
+"""P2b item 7: one dashboard. The loopback `/` opens the new console (/ui); the classic dashboard (/classic) went with the old
+pages (NEXT 458a), and the sidebar the kept old pages wear names only the console. LAN `/` keeps its own 303 (ReadOnlyLan)."""
 from fastapi.testclient import TestClient
 
 from app.console import NAV
@@ -21,11 +21,9 @@ def test_root_is_a_303_to_ui_with_no_other_content(tmp_path):
     assert client.get("/").url.path == "/ui"
 
 
-def test_the_classic_dashboard_is_kept_at_classic(tmp_path):
-    resp = _client(tmp_path).get("/classic")
-    assert resp.status_code == 200 and "text/html" in resp.headers["content-type"]
+def test_the_classic_dashboard_is_gone(tmp_path):
+    assert _client(tmp_path).get("/classic").status_code == 404
 
 
-def test_the_classic_sidebar_opens_the_new_console_first():
-    assert NAV[0] == ("/ui", "Console")
-    assert ("/", "Dashboard") not in NAV and ("/classic", "Dashboard") in NAV
+def test_the_sidebar_names_only_the_console():
+    assert NAV == (("/ui", "Console"),)

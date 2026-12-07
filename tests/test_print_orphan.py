@@ -72,23 +72,6 @@ def test_a_purge_keeps_a_run_whose_print_lock_is_held_even_with_no_site_lock_any
     assert [e.site_rel for e in again.entries if e.run_id == old]                   # free again: it is a candidate
 
 
-def test_the_dashboards_retention_gap_never_probes_the_print_lock(tmp_path, monkeypatch):
-    """No exclusive site lock is held there: probing would make a concurrent console print fail PRINT_BUSY."""
-    from datetime import timedelta
-    from scanengine import purge, sitelock
-    from test_purge_keep import NOW, make_lab, plant, rid, runs_at
-    site = make_lab(tmp_path, keep_last=1)
-    d = runs_at(tmp_path)
-    plant(d, rid(1, 5))
-    plant(d, rid(3, 5))
-    seen = []
-    real = sitelock.print_held
-    monkeypatch.setattr(sitelock, "print_held", lambda p: seen.append(p) or real(p))
-    monkeypatch.setattr(purge, "print_held", sitelock.print_held, raising=False)
-    purge.retention_gap(site, d, policy=site.retention, now=NOW + timedelta(days=400))
-    assert seen == []
-
-
 def test_print_held_probes_without_keeping_the_lock_or_registering_it(tmp_path):
     from scanengine import sitelock
     run = tmp_path / "run"
@@ -362,16 +345,17 @@ def test_a_failed_page_write_leaves_the_old_page_and_no_temp_file_and_a_good_one
     assert page.read_text() == "<p>new</p>" and _stat.S_IMODE(page.stat().st_mode) == 0o644
 
 
-def test_the_run_page_offers_no_report_link_for_a_planted_symlink(tmp_path):
-    """N-b: _report_info and the feed's report flags use the same no-follow check the download routes do."""
-    from app import web_runs
+def test_the_feed_offers_no_report_link_for_a_planted_symlink(tmp_path):
+    """N-b: the feed's report flags (what /ui Reports links from; the run page's _report_info went with NEXT 458a) use the same
+    no-follow check the download routes do."""
+    from scanengine.report import is_plain_file
     run = tmp_path / "run"
     run.mkdir()
     secret = tmp_path / "secret.txt"
     secret.write_text("x")
     (run / "report.html").symlink_to(secret)
-    assert web_runs._report_info(run) is None
+    assert is_plain_file(run / "report.html") is False
     (run / "report.html").unlink()
     (run / "report.html").write_text("<p>ok</p>")
     (run / "report.pdf").symlink_to(secret)
-    assert web_runs._report_info(run)["pdf"] is False
+    assert is_plain_file(run / "report.html") is True and is_plain_file(run / "report.pdf") is False

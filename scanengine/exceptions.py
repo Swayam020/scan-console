@@ -16,9 +16,9 @@ the ids in `config/rules.yml`, the ids in the site's `rules.yml` and `coverage.F
 write that rule next week, the tolerance `scanengine/rules.py:169-173` shows for `disable:`.
 
 That union is `known_rule_ids` here, because more than one reader needs it and two copies drifted to
-slightly different answers: it is what the findings page (`app/rundata.py`), the report and the doctor
-all check a site's ids against. `problem_lines` puts the two together — a site folder in, the problem
-lines out, exactly as the findings page reads them — so a command that only has to *say* what is wrong
+slightly different answers: it is what the console's run reader (`app/rundata.py`), the report and the
+doctor all check a site's ids against. `problem_lines` puts the two together — a site folder in, the
+problem lines out, exactly as the run reader reads them — so a command that only has to *say* what is wrong
 with a site's file cannot invent a second reading of it.
 """
 from dataclasses import dataclass
@@ -144,7 +144,7 @@ def known_rule_ids(site_dir: Path, product_rules: Path | None = None) -> set[str
     all (`scanengine/analyst.py:121-131` builds the same union to keep a proposal from duplicating
     them). A site `rules.yml` that will not read costs only its own ids, and a product file it cannot
     read leaves the fleet ids, so this answers what it can and is never a gap — the reading the
-    findings page, the report and the doctor all three owe the same site.
+    run reader, the report and the doctor all three owe the same site.
 
     `product_rules` is a seam for a caller holding its own product layer (a test's copied `config/`);
     by default it is the shipped `config/rules.yml`."""
@@ -161,10 +161,10 @@ def known_rule_ids(site_dir: Path, product_rules: Path | None = None) -> set[str
 
 
 def problem_lines(site_dir: Path, product_rules: Path | None = None) -> list[str]:
-    """A site folder's `exceptions.yml` problems, read the way the findings page reads them — the
-    loader's lines, with every rule id the site can fire handed to the unknown-id check, so a page, a
-    report and `scan doctor` say one thing about one file (`sites/example/exceptions.yml`: the run page
-    and `scan doctor` print one line per unreadable item). Only the lines: a caller that also wants the
+    """A site folder's `exceptions.yml` problems, read the way the run reader reads them — the
+    loader's lines, with every rule id the site can fire handed to the unknown-id check, so a reader, a
+    report and `scan doctor` say one thing about one file (`sites/example/exceptions.yml`: `scan doctor`
+    prints one line per unreadable item). Only the lines: a caller that also wants the
     items that DID read goes through `for_site`, which needs the site folder for nothing else.
 
     No file, no items, no lines (`_read`), because every site starts without one: this is a command's
@@ -207,8 +207,8 @@ def accepted(items, finding, today: date) -> dict | None:
     """What these exceptions say of one finding as of `today`, or None: the annotation a page puts
     beside a row the site has signed off, and nothing else — the finding keeps its place in the
     list, because an exception annotates and never rewrites. `status` answers for one device, this
-    for a whole finding, and it is the one rule both readers apply: the console's findings page
-    (through `app.rundata.accepted`) and the report's section 2 ask this, so they cannot disagree.
+    for a whole finding, and the report's section 2 asks this, so its main and annex pages cannot
+    disagree about whether a finding is accepted.
 
     One item is one rule on one device, so a finding is accepted only when EVERY device it names is
     excepted for its rule and still in date; where the devices' items disagree, the acceptance that

@@ -69,7 +69,7 @@ def _usable(entry) -> bool:
 
 
 def where(entries, device_id: str) -> str:
-    """Where one check matched on one device, as the report's Appendix C and the host page say it: "port 80 (2 results),
+    """Where one check matched on one device, as the report's Appendix C says it: "port 80 (2 results),
     port 443 (3 results), 192.0.2.11 port 8080". The address is named only when it is not the device's own; a line with no
     port reads "no port recorded". A hand-edited inventory: anything not of the shape is left out, never shown raw."""
     if not isinstance(entries, list):
