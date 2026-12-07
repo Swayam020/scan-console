@@ -64,9 +64,9 @@ from urllib.parse import urlsplit
 import json
 
 from scanengine import giveups, webcarry, webgroup
+from scanengine.estimate import estimate as stage_estimate
 from scanengine.grammar import NUCLEI_RAW_KEYS
 from scanengine.intensity import slots_of
-from scanengine.estimate import estimate as stage_estimate
 
 from scanengine.nuclei_pass_a import (
     PASS_A_DETECT,

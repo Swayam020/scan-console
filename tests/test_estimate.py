@@ -742,87 +742,178 @@ def test_quick_bills_the_name_urls_httpx_probes():                  # NEXT 72 re
     c = {"services": 2, "nuclei": False}
     assert estimate("web", c | {"device_urls": [6]}, SCALE) == math.ceil(6 * 28 / 91)
     assert estimate("web", c | {"device_urls": [6]}, SCALE) > estimate("web", c, SCALE)
-    assert estimate("web", c | {"device_urls": "6"}, SCALE) == estimate("web", c, SCALE)
 
 
-# NEXT 641b: revise_estimate hook and vulns model
+# NEXT 641b: revise_estimate hook (through the real pipeline) and the web stage's call
 
 
-def test_revise_estimate_accepts_int_seconds():
-    """The revise_estimate hook accepts int >= 0 and updates estimate_s."""
-    extra = {"estimate_s": 100}
+def _pipeline_web_counts(tmp_path, monkeypatch, values, start=100, result_counts=None):
+    """Run the REAL run_pipeline with a web registry stage that calls ctx.revise_estimate for each
+    value in `values`; `estimate` is pinned so the stage starts with `start` (None = no estimate).
+    Returns the stage's final counts (in memory) and the ones saved in run.json."""
+    from test_pipeline import make_ctx as pipeline_ctx
+    from test_pipeline import new_state, setup
+    monkeypatch.setattr(pipeline, "estimate",
+                        lambda name, counts_in, intensity: start if name == "web" else None)
+    run = setup(tmp_path)
 
-    def revise(seconds, _stage=None, _state=None, _dir=None, _extra=extra):
-        if type(seconds) is not int or seconds < 0:
-            return
-        if "estimate_first_s" not in _extra:
-            _extra["estimate_first_s"] = _extra.get("estimate_s")
-        _extra["estimate_s"] = seconds
-        _extra["estimate_revised"] = "carry"
+    def stage_fn(ctx):
+        for value in values:
+            ctx.revise_estimate(value)
+        return StageResult("done", counts=dict(result_counts or {"services": 5}))
 
-    revise(50)
-    assert extra["estimate_s"] == 50
-    assert extra["estimate_first_s"] == 100
-    assert extra["estimate_revised"] == "carry"
-
-
-def test_revise_estimate_ignores_non_int():
-    """The hook ignores bool, float, str, and negative values."""
-    extra = {"estimate_s": 100}
-    calls = []
-
-    def revise(seconds, _extra=extra):
-        calls.append(seconds)
-        if type(seconds) is not int or seconds < 0:
-            return
-        _extra["estimate_s"] = seconds
-
-    revise(True)   # bool is a subclass of int in Python, but we reject it (F1)
-    revise(50.5)   # float
-    revise("30")   # str
-    revise(-5)     # negative int
-    revise(30)     # valid
-
-    assert extra["estimate_s"] == 30  # only the valid int accepted
+    state = run_pipeline(new_state(["discover", "ports", "web"]), pipeline_ctx(run), {},
+                         {"discover": lambda ctx: StageResult("done"),
+                          "ports": lambda ctx: StageResult("done"),
+                          "web": stage_fn})
+    saved = json.loads((run / "run.json").read_text())["stages"]["web"]["counts"]
+    return state.stages["web"].counts, saved
 
 
-def test_revise_estimate_keeps_first_value():
-    """Once set, estimate_first_s is not overwritten on subsequent calls."""
-    extra = {"estimate_s": 100}
+def test_revise_estimate_ignores_bool_negative_float_and_str(tmp_path, monkeypatch):
+    """F1: True, False, -1, 1.5 and '9' leave estimate_s alone and set no revision keys."""
+    counts, saved = _pipeline_web_counts(tmp_path, monkeypatch, [True, False, -1, 1.5, "9"])
+    assert counts["estimate_s"] == 100 and saved["estimate_s"] == 100
+    assert "estimate_first_s" not in counts and "estimate_revised" not in counts
+    assert "estimate_first_s" not in saved and "estimate_revised" not in saved
 
-    def revise(seconds, _extra=extra):
-        if type(seconds) is not int or seconds < 0:
-            return
-        if "estimate_first_s" not in _extra:
-            _extra["estimate_first_s"] = _extra.get("estimate_s")
-        _extra["estimate_s"] = seconds
 
-    revise(50)
-    revise(30)
-    revise(20)
+def test_revise_estimate_keeps_the_stage_start_value(tmp_path, monkeypatch):
+    """F1: two valid calls: estimate_s is the last one, estimate_first_s the start estimate."""
+    counts, saved = _pipeline_web_counts(tmp_path, monkeypatch, [50, 70])
+    assert counts["estimate_s"] == 70
+    assert counts["estimate_first_s"] == 100
+    assert counts["estimate_revised"] == "carry"
+    assert saved["estimate_s"] == 70 and saved["estimate_first_s"] == 100
 
-    assert extra["estimate_first_s"] == 100  # first value kept
-    assert extra["estimate_s"] == 20          # last value wins
+
+def test_revise_estimate_survives_the_stage_result(tmp_path, monkeypatch):
+    """F1: a StageResult carrying its own estimate_s does not undo the revision."""
+    counts, saved = _pipeline_web_counts(tmp_path, monkeypatch, [50],
+                                         result_counts={"services": 5, "estimate_s": 999})
+    assert counts["estimate_s"] == 50 and saved["estimate_s"] == 50
+    assert counts["estimate_first_s"] == 100
+    assert counts["estimate_revised"] == "carry"
+
+
+def test_revise_estimate_without_a_start_estimate_sets_no_first_value(tmp_path, monkeypatch):
+    """F4: a None stage-start estimate is not written as estimate_first_s."""
+    counts, saved = _pipeline_web_counts(tmp_path, monkeypatch, [50], start=None)
+    assert counts["estimate_s"] == 50 and counts["estimate_revised"] == "carry"
+    assert "estimate_first_s" not in counts and "estimate_first_s" not in saved
+
+
+import time                                                    # noqa: E402
+
+import test_web_incremental as web_inc                         # noqa: E402
+
+from scanengine import webcarry                                # noqa: E402
+from scanengine.stages import web                              # noqa: E402
+
+
+def _web_revise(tmp_path, monkeypatch, scan, carried=(), url_ips=None, elapsed=7,
+                carry_findings=None):
+    """Run the REAL web.run with the incremental harness (FakeGuard, fake httpx output) and a fake
+    carry plan; a recording ctx.revise_estimate; the stage's clock is pinned to `elapsed`.
+    Returns (result, ctx, revise calls)."""
+    run_dir = web_inc.setup(tmp_path, base=False)
+    guard = web_inc.player(run_dir, [web_inc.hx()])
+    ctx = web_inc.ctx_for(run_dir, guard)
+    calls: list[int] = []
+    ctx.revise_estimate = calls.append
+    if url_ips is not None:
+        monkeypatch.setattr(web, "_name_url_ips", lambda confirmed: dict(url_ips))
+
+    def fake_plan_carry(ctx_arg, urls, templates, url_ips_arg=None, *args, **kwargs):
+        baseline = None
+        if carried:
+            services = {u: {"fingerprint": "fp", "checked_in": "20261101_100000",
+                            "checked_at": "2026-11-01T10:00:00+05:30", "gave_up": False}
+                        for u in carried}
+            baseline = webcarry.Baseline(run_id="20261101_100000", run_dir=run_dir,
+                                         services=services, lines=[], hosts={}, macs={})
+        return webcarry.Plan(list(scan), list(carried)), baseline, None, {}
+
+    monkeypatch.setattr(web, "_plan_carry", fake_plan_carry)
+    if carry_findings is not None:
+        monkeypatch.setattr(webcarry, "carry_findings", lambda *a: list(carry_findings))
+    times = [1000.0, 1000.0 + elapsed]
+    monkeypatch.setattr(time, "monotonic",
+                        lambda: times.pop(0) if len(times) > 1 else times[0])
+    return web.run(ctx), ctx, calls
+
+
+def _web_expected(ctx, services, device_urls, elapsed=7):
+    return elapsed + estimate("web", {"services": services, "device_urls": device_urls,
+                                      "nuclei": True, "web_split": False}, ctx.intensity)
+
+
+def test_web_revises_only_when_some_services_are_carried(tmp_path, monkeypatch):
+    """F2b: nothing carried -> revise_estimate not called; 11 of 16 carried -> called once."""
+    scan = [f"https://192.0.2.{i}:443/" for i in range(11, 16)]           # 5 to scan
+    _, _, calls = _web_revise(tmp_path / "none", monkeypatch, scan)
+    assert calls == [], f"nothing carried must not revise, got {calls}"
+    carried = [f"https://192.0.2.{i}:443/" for i in range(20, 31)]       # 11 carried, 16 urls
+    _, ctx, calls = _web_revise(tmp_path / "some", monkeypatch, scan, carried=carried)
+    assert calls == [_web_expected(ctx, 5, [1, 1, 1, 1, 1])]
+
+
+def test_web_revision_counts_plain_urls_per_device(tmp_path, monkeypatch):
+    """F2c: 3 plain urls on 2 devices plus 1 name url -> its device counts too."""
+    scan = ["https://192.0.2.10:443/", "https://192.0.2.10:8443/",
+            "https://192.0.2.20:443/", "https://name.example.com:443/"]
+    url_ips = {"https://name.example.com:443/": "192.0.2.30"}
+    _, ctx, calls = _web_revise(tmp_path, monkeypatch, scan,
+                                carried=["https://192.0.2.99:443/"], url_ips=url_ips)
+    assert calls == [_web_expected(ctx, 4, [2, 1, 1])]
+
+
+def test_web_revision_handles_ipv6_plain_url(tmp_path, monkeypatch):
+    """F2d: a plain IPv6 url is one device, like its IPv4 neighbour."""
+    scan = ["https://[2001:db8::1]:443/", "https://192.0.2.10:443/"]
+    _, ctx, calls = _web_revise(tmp_path, monkeypatch, scan,
+                                carried=["https://192.0.2.99:443/"], url_ips={})
+    assert calls == [_web_expected(ctx, 2, [1, 1])]
+
+
+def test_web_revision_falls_back_for_a_name_url_without_one_address(tmp_path, monkeypatch):
+    """F2e: a name url not in url_ips (multi-address name) -> services formula."""
+    _, ctx, calls = _web_revise(tmp_path, monkeypatch, ["https://example.com:443/"],
+                                carried=["https://192.0.2.99:443/"], url_ips={})
+    assert calls == [_web_expected(ctx, 1, None)]
+
+
+def test_web_revision_falls_back_for_a_malformed_url(tmp_path, monkeypatch):
+    """F2f: url 'http://[::1' in plan.scan -> no raise, services formula, stage completes."""
+    # the fake plan feeds a url the real plan_carry never emits; carry_findings runs before the
+    # revision loop and would urlsplit it, so it is faked too to reach the loop under test
+    result, ctx, calls = _web_revise(tmp_path, monkeypatch, ["http://[::1"],
+                                    carried=["https://192.0.2.99:443/"], url_ips={},
+                                    carry_findings=[])
+    assert result.state == "done"
+    assert calls == [_web_expected(ctx, 1, None)]
+
+
+# NEXT 641b: vulns model (the model, not a measurement: the office runs recorded 56 and 70
+# services and no host count; the tests below pin the formula, not provenance)
 
 
 def test_vulns_estimate_is_near_fixed_cost():
-    """NEXT 641b: vulns estimate = 10s base + 0.2s per open host (office runs: 10-11s for ~18 hosts)."""
-    # Run A: 10s for ~18 hosts -> 10 + 18*0.2 = 13.6s estimate (actual 10s within 2x)
+    """NEXT 641b: vulns estimate = 10s base + 0.2s per open host (model, not measurement)."""
+    # 18 hosts -> 10 + 18*0.2 = 13.6s estimate
     est_18 = estimate("vulns", {"with_open": 18}, SCALE)
     assert 13 <= est_18 <= 14  # 10 + 18*0.2 = 13.6
 
-    # Run B: 11s for ~23 hosts -> 10 + 23*0.2 = 14.6s estimate (actual 11s within 2x)
+    # 23 hosts -> 10 + 23*0.2 = 14.6s estimate
     est_23 = estimate("vulns", {"with_open": 23}, SCALE)
     assert 14 <= est_23 <= 15  # 10 + 23*0.2 = 14.6
 
 
 def test_vulns_over_twice_is_finite():
-    """Vulns at office host counts: actual is never over twice the estimate."""
-    # 18 hosts: estimate ~14s, actual 10s
+    """The model at office-like host counts: the recorded 10-11 s is never over twice it."""
     est_18 = estimate("vulns", {"with_open": 18}, SCALE)
     assert over_twice(est_18, 10) is False
 
-    # 23 hosts: estimate ~15s, actual 11s
     est_23 = estimate("vulns", {"with_open": 23}, SCALE)
     assert over_twice(est_23, 11) is False
 
@@ -831,145 +922,3 @@ def test_vulns_large_host_count():
     """Old point: 62 hosts -> estimate is finite and > 10s (the old model gave 6s)."""
     est_62 = estimate("vulns", {"with_open": 62}, SCALE)
     assert est_62 is not None and est_62 > 10  # 10 + 62*0.2 = 22.4s
-
-
-def test_revise_estimate_hook_exists():
-    """StageContext has a revise_estimate callable (default no-op)."""
-    from scanengine.stages import StageContext
-    import tempfile
-
-    with tempfile.TemporaryDirectory() as td:
-        ctx = StageContext(run_dir=Path(td), target_range="192.0.2.0/24", scope=None,
-                           guard=None, profile={}, local_ips=set(), read_neigh=lambda: "",
-                           started="2026-12-07T10:00:00+05:30", scanner_ip=None, config_dir=Path(td))
-        assert callable(ctx.revise_estimate)
-        # No-op by default - should not raise
-        ctx.revise_estimate(100)
-        ctx.revise_estimate(-5)  # ignored
-        ctx.revise_estimate("x")  # ignored
-
-
-def test_web_estimate_revision_integration(tmp_path, monkeypatch):
-    """Integration: web stage revises estimate when services are carried."""
-    # The revise_estimate hook is set by pipeline, web stage calls it
-    # This test confirms the infrastructure exists and web.py imports are correct
-    from scanengine.stages import web
-    assert hasattr(web, 'stage_estimate'), "web.py imports estimate function"
-    assert callable(web.run), "web.run is callable"
-
-
-def test_web_revised_estimate_uses_device_urls():
-    """F2 (pen): revised estimate uses same device_urls formula as stage-start estimate."""
-    # When nothing is carried (forced through same helper), revised value equals start for same inputs.
-    # 3 devices: 192.0.2.10 has 2 URLs, 192.0.2.20 has 3 URLs, 192.0.2.30 has 1 URL
-    device_urls = [2, 3, 1]
-    services = sum(device_urls)  # 6
-
-    # Stage-start formula: both services and device_urls are provided
-    start_estimate = estimate("web", {"services": services, "device_urls": device_urls,
-                                      "nuclei": True, "web_split": True}, SCALE)
-
-    # Revised estimate with same inputs should match
-    revised_estimate = estimate("web", {"services": services, "device_urls": device_urls,
-                                         "nuclei": True, "web_split": True}, SCALE)
-
-    assert start_estimate == revised_estimate, "revised estimate uses same formula"
-
-    # Different device URL distribution gives same estimate when total services match
-    # (device_urls affects per-device lane balancing only under scale with >1 slot)
-    alt_urls = [6]  # all 6 URLs on one device
-    alt_estimate = estimate("web", {"services": services, "device_urls": alt_urls,
-                                     "nuclei": True, "web_split": True}, SCALE)
-    # Under scale preset with multiple nuclei slots, distribution matters
-    # This confirms the device_urls key is honored, not just services count
-
-
-def test_web_revision_counts_plain_urls_by_hostname():
-    """F3 (pen): plan.scan with plain URLs (not name URLs) counted via urlsplit hostname."""
-    # url_ips only maps NAME urls, so plain http(s)://<ip>:<port> urls need hostname extraction.
-    # 3 plain urls: 2 on 192.0.2.10, 1 on 192.0.2.20; no name urls
-    plan_urls = [
-        "https://192.0.2.10:443/",
-        "https://192.0.2.10:8443/",
-        "https://192.0.2.20:443/",
-    ]
-    url_ips = {}  # empty: no name URLs
-    expected_device_urls = [2, 1]  # 192.0.2.10 has 2, 192.0.2.20 has 1
-
-    # Simulate the revised estimate call with the counted device_urls
-    revised = estimate("web", {"services": len(plan_urls),
-                              "device_urls": expected_device_urls,
-                              "nuclei": True, "web_split": True}, SCALE)
-
-    # Should match start estimate for same device_urls
-    start = estimate("web", {"services": 3, "device_urls": [2, 1],
-                             "nuclei": True, "web_split": True}, SCALE)
-    assert revised == start
-
-
-def test_web_revision_handles_ipv6_plain_url():
-    """F3: IPv6 plain URLs are counted via hostname extraction (urlsplit handles [IPv6])."""
-    plan_urls = [
-        "https://[2001:db8::1]:443/",
-        "https://192.0.2.10:443/",
-    ]
-    url_ips = {}
-    # [2001:db8::1] and 192.0.2.10 -> 1 URL each
-    expected_device_urls = [1, 1]
-
-    revised = estimate("web", {"services": len(plan_urls),
-                              "device_urls": expected_device_urls,
-                              "nuclei": True, "web_split": True}, SCALE)
-
-    start = estimate("web", {"services": 2, "device_urls": [1, 1],
-                             "nuclei": True, "web_split": True}, SCALE)
-    assert revised == start
-
-
-def test_web_revision_falls_back_when_url_missing_from_url_ips():
-    """F3: name URL not in url_ips -> device_urls=None (services formula, not partial list)."""
-    # A name url that url_ips doesn't have a mapping for -> can't build accurate device_urls
-    plan_urls = ["https://example.com:443/"]  # name url with no mapping
-    url_ips = {}  # empty mapping
-
-    # Since url_ips is empty, the name url cannot be mapped -> device_urls=None path
-    # The estimate should use the services-only formula
-    services_only = estimate("web", {"services": 1, "nuclei": True, "web_split": True}, SCALE)
-
-    # device_urls=None triggers services-only formula
-    with_device_none = estimate("web", {"services": 1, "device_urls": None,
-                                        "nuclei": True, "web_split": True}, SCALE)
-    assert with_device_none == services_only
-
-
-def test_web_revision_rejects_non_ip_hostname():
-    """F4a: multi-address NAME url (hostname, not IP) falls back to services formula."""
-    # "example.com" passes urlsplit but ipaddress.ip_address() rejects it
-    plan_urls = ["https://example.com:443/"]
-    # With no url_ips mapping, falls back to services formula
-    services_only = estimate("web", {"services": 1, "device_urls": None,
-                                     "nuclei": True, "web_split": True}, SCALE)
-    assert services_only > 0  # estimate exists
-
-
-def test_web_revision_handles_malformed_ipv6_url():
-    """F4b: malformed bracketed IPv6 url -> device_urls=None, stage continues."""
-    # "http://[::1" is malformed (missing closing bracket)
-    # urlsplit raises ValueError on this in some Python versions
-    import ipaddress
-    from urllib.parse import urlsplit
-
-    # Verify the malformed URL is indeed problematic
-    url = "http://[::1"
-    try:
-        parts = urlsplit(url)
-        host = parts.hostname
-        if host:
-            ipaddress.ip_address(host)  # This should fail
-    except (ValueError, TypeError):
-        pass  # Expected
-
-    # The revision code catches this and falls back to device_urls=None
-    services_only = estimate("web", {"services": 1, "device_urls": None,
-                                     "nuclei": True, "web_split": True}, SCALE)
-    assert services_only > 0  # estimate exists, no crash

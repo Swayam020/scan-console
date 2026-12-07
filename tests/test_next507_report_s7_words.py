@@ -229,6 +229,7 @@ def test_every_count_the_engine_writes_has_a_client_label_or_is_deliberately_hid
                 "kev likely possible ruled_out vmsa_rows vmsa_likely devices addresses rule_errors cdn_errors hv_devices "
                 "hv_cleared hv_confirmed hv_error hv_skipped hv_estimate_s hv_reads_s carried_from carried_findings "
                 "carried_web_findings carried_other_findings templates_version gave_up_hosts actual_s estimate_s "
+                "estimate_first_s estimate_revised "
                 "cache_checked cache_not_answering").split():
         assert key in keys, key
 

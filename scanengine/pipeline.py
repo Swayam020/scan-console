@@ -360,8 +360,8 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             """NEXT 641b: let a stage revise its own estimate (e.g., once web carry plan is known)."""
             if type(seconds) is not int or seconds < 0:
                 return   # int >= 0 only (bool is a subclass of int, so `type is int` rejects True/False)
-            if "estimate_first_s" not in _extra:
-                _extra["estimate_first_s"] = _extra.get("estimate_s")
+            if "estimate_first_s" not in _extra and _extra.get("estimate_s") is not None:
+                _extra["estimate_first_s"] = _extra["estimate_s"]
             _extra["estimate_s"] = seconds
             _extra["estimate_revised"] = "carry"
             _stage.counts = dict(_stage.counts or {}) | _extra

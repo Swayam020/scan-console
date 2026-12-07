@@ -78,6 +78,7 @@ COUNTS_NOT_SHOWN = ("estimate_basis", "auto_fragile_fallback", "estimate_extra_e
                      "cache_checked", "cache_not_answering",   # NEXT 301 r2 (pen): evidence in run.json + discover.log, not a report row
                      "templates_version", "templates_installed",   # NEXT 355: the method section's line says them
                      "template_safety",   # NEXT 352: per-rule counts (a map of rules: its size is no count); template_safety_entries is shown
+                     "estimate_first_s", "estimate_revised",  # NEXT 641b: stage-start value and carry flag for revised estimate
                      "raw_scrub_failed",  # NEXT 388(b): the method line says it (report._raw_left)
                      # NEXT 513: the vulns stage's internal time split (Stage times shows estimate/took);
                      # NEXT 514: the scanner load at a stage start (section 7's scanner-load line says them)
