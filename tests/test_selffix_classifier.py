@@ -744,3 +744,55 @@ def test_17_thirty_two_threads_number_their_rows_without_gaps(tmp_path):
     numbers = [r["n"] for r in record["actions"]]
     assert numbers == list(range(1, len(numbers) + 1))
     assert json.loads(json.dumps(record)) == record                 # every record row is JSON
+
+
+# --- pen R2a M1/M2: the reads are bounded, offset-based and inside the run --------------------------------------
+
+def test_a_log_slice_past_the_read_cap_is_truncated_once_and_acts_on_nothing(tmp_path):
+    """PEN-M1: only the bytes from the pre-read offset are read, capped; a capped slice is recorded once
+    and nothing in it is acted on (a part cannot judge the whole call)."""
+    b = Bench(tmp_path)
+    b.model.start_stage("web")
+    cap = selffix.READ_CAP
+    text = GIVEUP.format(host="192.0.2.10", port=80) + "x" * (cap + 1)
+    for _ in range(2):
+        b.feed("nuclei", ["-u", "http://192.0.2.10:80", "-json"], text=text)
+    record = b.finish()
+    assert record["actions"] == []
+    truncated = [r for r in record["observed"] if r["signal"] == "truncated"]
+    assert truncated == [{"class": "TOOL", "signal": "truncated", "stage": "web", "acted": False}]
+
+
+def test_a_large_earlier_log_does_not_hide_the_calls_own_lines(tmp_path):
+    """PEN-M1: the read starts at the pre-read offset, so a long earlier log neither costs the read nor
+    counts as truncated."""
+    b = Bench(tmp_path)
+    b.model.start_stage("web")
+    b.feed("nuclei", ["-u", "http://192.0.2.10:80", "-json"],
+           prior="x" * (selffix.READ_CAP + 1), text=GIVEUP.format(host="192.0.2.10", port=80))
+    record = b.finish()
+    assert [r["action"] for r in record["actions"]] == ["host_slowed"]
+    assert not any(r["signal"] == "truncated" for r in record["observed"])
+
+
+def test_an_httpx_output_file_outside_the_run_is_not_read(tmp_path):
+    """PEN-M2: the -o path is the caller's arg, and a call that raised was never vetted; a path that
+    resolves outside the run folder acts on nothing."""
+    outside = Path(tmp_path) / "outside.json"
+    outside.write_text(json.dumps({"url": "http://192.0.2.10:80", "host": "192.0.2.10", "scheme": "http",
+                                   "port": 80, "status_code": 429}) + "\n")
+    b = Bench(tmp_path)
+    b.model.start_stage("web")
+    b.feed("httpx", ["-u", "http://192.0.2.10:80", "-o", "../outside.json"], rc=0)
+    assert b.finish()["actions"] == []
+
+
+def test_an_httpx_call_without_an_exit_code_reads_no_output(tmp_path):
+    """PEN-M2: no exit code means the call did not finish normally; its -o file is not read."""
+    b = Bench(tmp_path)
+    b.model.start_stage("web")
+    out = b.run / "httpx.json"
+    out.write_text(json.dumps({"url": "http://192.0.2.10:80", "host": "192.0.2.10", "scheme": "http",
+                               "port": 80, "status_code": 429}) + "\n")
+    b.feed("httpx", ["-u", "http://192.0.2.10:80", "-o", "httpx.json"], rc=None)
+    assert b.finish()["actions"] == []

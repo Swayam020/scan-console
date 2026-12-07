@@ -49,6 +49,7 @@ QUIET_BURST = 3                   # §4.5: quiet marks within one window
 FIX_FLOOR_S = 300                 # §6: the allowance's floor
 FIX_SHARE = 25                    # §6: 25% of the stage's estimate
 MAX_ACTIONS = 200                 # §5/§8: then a count
+READ_CAP = 4 * 1024 * 1024        # pen R2a: the most of one call's own log a reader takes
 BLOCK_STATUS = (403, 406, 429, 503)
 BLOCK_DEVICES = 5                 # §4.8: same block page on 5+ devices
 SILENT_CALLS = 10                 # §4.8: went_silent over the last 10 calls
@@ -131,6 +132,19 @@ def _read_regular(path: Path) -> bytes:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise OSError(f"not a regular file: {path.name}")
         return handle.read()
+
+
+def _read_regular_since(path: Path, offset: int, cap: int) -> tuple[bytes, bool]:
+    """The same rules, from `offset` and at most `cap` bytes; the flag says more bytes followed."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(f"not a regular file: {path.name}")
+        start = offset if 0 <= offset <= info.st_size else 0
+        handle.seek(start)
+        data = handle.read(cap)
+        return data, start + len(data) < info.st_size
 
 
 def _exit_kind(tool: str, rc, single: bool):
@@ -371,7 +385,7 @@ class Classifier:
         elif tool == "nmap":
             self._nmap(call, path, size)
         elif tool == "httpx":
-            self._httpx(call, args, urls)
+            self._httpx(call, args, urls, rc)
         elif tool == "ssh-audit":
             if single and parse_ssh_audit(self._since(path, size)) is not None:
                 call["clean"] = call["one"]
@@ -410,15 +424,18 @@ class Classifier:
         return words
 
     def _since(self, path, size) -> str:
-        """The text the call appended to its own log, from the pre-read offset (§4.1's reading rules)."""
+        """The text the call appended to its own log, from the pre-read offset (§4.1's reading rules).
+        At most READ_CAP bytes are taken; a slice past the cap is recorded once and acts on nothing."""
         if path is None:
             return ""
         try:
-            data = _read_regular(Path(path))
+            data, truncated = _read_regular_since(Path(path), size if type(size) is int else 0, READ_CAP)
         except (OSError, TypeError):
             return ""
-        offset = size if type(size) is int and 0 <= size <= len(data) else 0
-        return data[offset:].decode("utf-8", "replace")
+        if truncated:
+            self._observe("TOOL", "truncated")
+            return ""
+        return data.decode("utf-8", "replace")
 
     def _nuclei(self, call, path, size, urls) -> None:
         if self._version_words("nuclei"):
@@ -456,7 +473,9 @@ class Classifier:
                 else:
                     self._unattributed += 1
 
-    def _httpx(self, call, args, urls) -> None:
+    def _httpx(self, call, args, urls, rc) -> None:
+        if rc is None:
+            return                                   # no exit code: the call did not finish normally, no read
         asked = set()
         for url in urls:
             sock = _socket(url)
@@ -466,7 +485,13 @@ class Classifier:
         out = _arg_value(args, "-o")
         if not out:
             return
-        path = self._run_dir / out
+        try:
+            root = self._run_dir.resolve()
+            path = (self._run_dir / out).resolve()
+        except (OSError, RuntimeError):
+            return
+        if path == root or not path.is_relative_to(root):
+            return                                   # PEN-M2: never read outside the run folder
         try:
             data = _read_regular(path)
         except (OSError, TypeError):

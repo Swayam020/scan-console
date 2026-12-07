@@ -346,13 +346,13 @@ class Site:
     cloud_deny: frozenset[str] = frozenset()
     # site.yml `cloud_cred:`: where the read-only key is, an optional audit role + external id file
     cloud_cred: CloudCred | None = None
-    # site.yml `cred:` (the account a credentialed check logs in as, and its one-line secret file);
-    # None when the site has no `cred:` block. The bytes are never loaded here: see scanengine.creds.
-    creds: SiteCreds | None = None
     # site.yml `self_fix:` (NEXT 624c2, self-fixing scans spec §2): off | record | on. Absent is
     # "record" (the v1 default: the classifier records, nothing acts). "on" is refused until 624d
     # lifts the refusal, whether the raw word is quoted or bare (YAML reads a bare `on` as True).
     self_fix: str = "record"
+    # site.yml `cred:` (the account a credentialed check logs in as, and its one-line secret file);
+    # None when the site has no `cred:` block. The bytes are never loaded here: see scanengine.creds.
+    creds: SiteCreds | None = None
     # site.yml `retention:` (how long this site's run files are kept); the product policy when absent.
     # Kept last because test_site_retention pins it (new fields go above it).
     retention: Retention = DEFAULT_RETENTION
