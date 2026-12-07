@@ -240,6 +240,7 @@ def run(ctx: StageContext) -> StageResult:
         return StageResult("skipped", reason=SECRET_IN_ARGS)
     hosts: list[dict] = []
     failed: dict[str, int] = {}
+    quiet_dropped = 0                     # hosts the per-host re-read found quiet: never called
     left = list(todo)                                 # the host at [0] is the one in flight
     err: BaseException | None = None
     try:
@@ -248,6 +249,7 @@ def run(ctx: StageContext) -> StageResult:
             record = _try_one(ctx, ip, clause, password, quiet_rows)   # NEXT 624b (§4.5)
             left = left[1:]
             if record is None:               # a mark that landed after the stage's read: not checked
+                quiet_dropped += 1           # not attempted, not "not read": a not_checked row
                 continue
             hosts.append(record)
             kind = _failure_kind(record)
@@ -271,7 +273,8 @@ def run(ctx: StageContext) -> StageResult:
                 "skipped": ([{"ip": ip, "reason": NOT_TRIED} for ip in left]
                             + [{"ip": ip, "reason": OVER_MAX} for ip in not_tried])})
         counts = _counts(approved, todo, hosts, failed, fragile, not_windows,
-                         len(left) + len(not_tried))     # cut short and over max are both "not tried"
+                         len(left) + len(not_tried),     # cut short and over max are both "not tried"
+                         quiet_dropped)
         note_not_checked(counts, quiet_rows)             # §4.5: left out, never failed, never a timeout
     if err is not None:
         err.counts = counts           # pipeline._attempt keeps a Stopped's counts (NEXT 255)
@@ -279,17 +282,19 @@ def run(ctx: StageContext) -> StageResult:
     reason = None
     if failed:
         parts = ", ".join(f"{kind}: {failed[kind]}" for kind in ERROR_KINDS if kind in failed)
-        reason = f"{sum(failed.values())} of {len(todo)} hosts not read ({parts})"
+        reason = f"{sum(failed.values())} of {len(todo) - quiet_dropped} hosts not read ({parts})"
     return StageResult("done", counts=counts, reason=reason)
 
 
 def _counts(approved, todo, hosts, failed, fragile, not_windows,
-            not_tried: int) -> dict[str, int]:
-    """The stage's scalar counts: every value an int, so run.json, the report and the console can
-    read one shape whether the loop finished or was cut (must-fix 2)."""
-    counts: dict[str, int] = {
+            not_tried: int, quiet_dropped: int) -> dict[str, int | list]:
+    """The stage's counts, one shape whether the loop finished or was cut (must-fix 2): an int for
+    every scalar, and "not_checked" (a list of rows, added by note_not_checked) when a host was left
+    out quiet. `attempted` counts only the hosts actually tried: a host the per-host re-read found
+    quiet is a not_checked row, never attempted and never "not read"."""
+    counts: dict[str, int | list] = {
         "approved": len(approved),
-        "attempted": len(todo),
+        "attempted": len(todo) - quiet_dropped,
         "ok": sum(1 for r in hosts if r.get("ok") is True),
         "fragile_skipped": fragile,
         "not_windows": not_windows,
