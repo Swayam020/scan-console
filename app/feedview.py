@@ -37,7 +37,7 @@ from app import livestep
 from app.manager import STAGE_LOGS, STOP_MARKER, web_log_lines
 from app.rundata import PRODUCT_RULES, run_dir_for
 from app.web_runs import RUN_FILES
-from scanengine import acktext, inventory, likely_roles, oui, samehost
+from scanengine import acktext, inventory, likely_roles, oui, samehost, seenview
 from scanengine import roles as role_rules
 from scanengine.area_words import (AREA_FILE, AREA_STAGE, BEING, CHECKED, LIVE, NOT_CHECKED,  # noqa: F401 (re-exported)
                                    PARTLY, PLAIN_REASON, RECORDED, TABLE_STATES, WAITING, _FILE_REASONS,
@@ -1144,6 +1144,10 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             # NEXT 275 (RED 8): always carried, None when analyse gave none, so the record clears a mid-scan hint
             ("role", "analyse", bool(d.get("role")),
              {"role": d.get("role"), "role_provisional": False, "role_likely": likely_role(d),
+              # NEXT 495c (§9.1, §9.2): what the listener heard, a display label only: analyse's `seen` step writes it
+              # from listen.json, and seenview guarantees it only sits on an unknown device with no likely role. A class
+              # word and a rule id only, validated again here; None clears it.
+              "seen": _seen_fact(d.get("seen")),
               # NEXT 496: the fixed reason the role is unknown (None for a named role); LAN may show it
               "unknown_why": unknown_reason(d, ports_checked),
               # NEXT 395/406 (report/UI batch): devicewords' display words, analyst view only (LAN_PATCH lists neither)
@@ -1388,6 +1392,7 @@ def _lan_text(s: str) -> str:
 # template ids, and every id, state and word) is SCALAR / STRINGS, through client_text. Every
 # string, either kind, is capped at LAN_TEXT_MAX.
 SCALAR, STRINGS, BOOL, SEEN, INT, CIDRS = "scalar", "strings", "bool", "seen_by", "int", "cidrs"
+_SEEN_RULE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 STEP_WORD, STEP_PCT = "step_word", "step_pct"     # LAN progress (LAN-LIVE-26N)
 STEP_WORDS = frozenset(entry["plain"] for entry in STAGE_CATALOG.values())
 STEP_PCT_MAX = 95                                 # app/scanprogress.py CAP: a live step never reads more
@@ -1477,6 +1482,21 @@ def _scalar(value, raw: bool = False):
     if isinstance(value, float) and not math.isfinite(value):
         return None
     return value if value is None or isinstance(value, (bool, int, float)) else None
+
+
+def _seen_fact(value) -> dict | None:
+    """NEXT 495c: the listener's hint as the analyst page may show it — {"class", "rule"} only, the class of the closed
+    §8.4 vocabulary (scanengine.seenview) and the rule a plain id — else None. The live record's role patch passes
+    through here, so a hand-built or torn `seen` can never carry another key or another word to a page. The LAN copy
+    never carries it (MUST-FIX-1: the spec puts the hint on the console host page only)."""
+    if not isinstance(value, dict):
+        return None
+    cls, rule = value.get("class"), value.get("rule")
+    if not isinstance(cls, str) or cls not in seenview.SEEN_CLASSES:
+        return None
+    if not isinstance(rule, str) or not _SEEN_RULE.fullmatch(rule):
+        return None
+    return {"class": cls, "rule": rule}
 
 
 def _copy(value, shape):

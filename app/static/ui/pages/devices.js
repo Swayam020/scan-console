@@ -31,8 +31,9 @@ export const guessOfRow = (r, model) => (r.cls === 'unknown' && r.v.role_likely?
  *  NEXT 496: an unguessed unknown row adds the fixed reason ("Not identified yet — no open ports"),
  *  which the engine computed; a caller that supplied no reason still reads exactly "Not identified yet". */
 export const roleOfRow = (r, model, ui) => (r.g ? model.guessOne(r.v.role_likely.label)
-  : ui.roleLabel(r.v)) + (!r.g && r.cls === 'unknown' && r.v.role === 'unknown' && r.v.unknown_why
-  ? ` — ${r.v.unknown_why}` : '');   // NEXT 496 r1 (nit 8): an em dash, never "…: fragile: not probed"
+  : ui.roleLabel(r.v)) + (!r.g && r.cls === 'unknown' && r.v.role === 'unknown'
+  ? (r.v.seen && !r.v.role_likely ? ` — ${model.seenWords(r.v.seen)}`      // NEXT 495c: the listener's hint
+    : r.v.unknown_why ? ` — ${r.v.unknown_why}` : '') : '');   // NEXT 496 r1 (nit 8): an em dash, never "…: fragile: not probed"
 /** NEXT 496: per-reason counts for the side panel, in the engine's order. Every device whose role is unknown is
  *  counted, a partially-identified guess too (its role is still unknown), so the counts sum to the unknown total. */
 export const unknownWhyData = (rows, order) => {

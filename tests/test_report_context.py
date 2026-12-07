@@ -227,16 +227,17 @@ def run_files(over: dict) -> dict:
 def plant(tmp_path: Path, *, site_name: str = SITE, engagement: str | None = EID,
           tools: dict | None = TOOL_VERSIONS, artefacts: dict | None = None,
           state: str = "done", stages: dict | None = None,
-          gaps: list | None = None) -> Path:
+          gaps: list | None = None, listen: dict | None = None) -> Path:
     """One finished run folder as the engine leaves it: run.json, then every artefact named.
-    `gaps` is what the doctor left in run.json; None is a host it found nothing to say about."""
+    `gaps` is what the doctor left in run.json; None is a host it found nothing to say about.
+    `listen` is run.json's short listener summary (schema 1.8); None is a run without one."""
     run_dir = tmp_path / "runs" / (site_name or "no-site") / RUN_ID
     run_dir.mkdir(parents=True)
     RunState(id=RUN_ID, range=RANGE, profile=PROFILE, started=STARTED, scanner_ip=SCANNER,
              privileged=True, stages=STAGES if stages is None else stages, state=state,
              finished=FINISHED, site=site_name,
              engagement=engagement, tools=tools or {},
-             pre_run_gaps=list(gaps or [])).save(run_dir)
+             pre_run_gaps=list(gaps or []), listen=listen).save(run_dir)
     for name, value in (FULL if artefacts is None else artefacts).items():
         (run_dir / name).write_text(json.dumps(value), encoding="utf-8")
     return run_dir
@@ -294,7 +295,8 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
                         "feed_ages",                                         # NEXT 439: cover feed ages
                         "fragile_counts",                                    # NEXT 509: one definition per fragile count
                         "unknown_reasons",                                   # NEXT 496: fixed reason per unknown device
-                        "unknown_reason_counts"}                             # NEXT 496: per-reason counts
+                        "unknown_reason_counts",                              # NEXT 496: per-reason counts
+                        "seen_only"}                                         # NEXT 495c: heard only by listening
 
 
 def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):
@@ -539,7 +541,9 @@ def test_method_reports_stages_tools_fragile_hosts_and_the_site_scope(tmp_path, 
                        "fragile": ["192.0.2.7/32"]},
         "retention": DEFAULT_RETENTION_LINE,
         "analyst": {"included": False, "why_not": "the analyst was not run on this run",
-                    "why_not_plain": "the analyst was not run on this run"}}
+                    "why_not_plain": "the analyst was not run on this run"},
+        # NEXT 495c: the listener's one method sentence, None on this old run (its own tests pin the words)
+        "listener": None}
 
 
 def test_method_states_the_site_s_own_retention_policy(tmp_path):

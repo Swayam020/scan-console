@@ -463,12 +463,14 @@ def test_the_live_feed_tails_the_winreg_stages_per_host_logs(tmp_path):
 
     logs = tmp_path / "winreg"
     logs.mkdir()
-    older, newer = logs / "192.0.2.20.log", logs / "192.0.2.21.log"
-    older.write_text("192.0.2.20: no remote registry\n", encoding="utf-8")
-    newer.write_text("192.0.2.21: remote registry started\n", encoding="utf-8")
+    # the older mtime sits on the higher name, so this pins oldest-first by mtime: a name-only sort
+    # (.20 before .21) would show the newer file first and fail (A1-n).
+    older, newer = logs / "192.0.2.21.log", logs / "192.0.2.20.log"
+    older.write_text("192.0.2.21: no remote registry\n", encoding="utf-8")
+    newer.write_text("192.0.2.20: remote registry started\n", encoding="utf-8")
     os.utime(older, (1_760_000_000, 1_760_000_000))
     os.utime(newer, (1_760_000_300, 1_760_000_300))
 
     assert "winreg/*.log" in STAGE_LOGS["winreg"]
     assert feedview.stage_logs(tmp_path)["winreg"] == [
-        "192.0.2.20: no remote registry", "192.0.2.21: remote registry started"]
+        "192.0.2.21: no remote registry", "192.0.2.20: remote registry started"]

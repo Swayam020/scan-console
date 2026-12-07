@@ -377,6 +377,7 @@ def test_winreg_gate_refusal_is_a_quiet_row_and_the_next_host_is_called(tmp_path
                        eng=engagement(f"{OTHER}/32", f"{refused}/32", f"{after}/32"))
     result = winreg_ran(ctx)
     assert result.state == "done", result
+    assert result.counts["attempted"] == 2           # the gate's quiet refusal is never attempted (A4-n)
     assert not argv_mentions(guard, refused)
     assert argv_mentions(guard, OTHER) and argv_mentions(guard, after)   # the stage went on
     assert row_in(result, refused)

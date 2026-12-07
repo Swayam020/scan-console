@@ -344,6 +344,14 @@ def test_a_netbios_request_whose_broadcast_bit_is_clear_is_dropped():
     assert not out.facts and out.counts["dropped_third_party"] == 1
 
 
+def test_a_netbios_registration_without_its_additional_record_is_dropped():
+    """r3 carry (e): ARCOUNT 0 means no NB_ADDRESS record, so the sender cannot be confirmed: not the kept shape."""
+    packet = bytearray(nb137())
+    struct.pack_into("!H", packet, 10, 0)                      # ARCOUNT 0
+    out = decode([udp_frame(SRC, 137, 137, bytes(packet), dst_ip="192.0.2.255", dst_mac=BROADCAST)])
+    assert not out.facts and out.counts["dropped_third_party"] == 1
+
+
 def test_a_netbios_response_is_never_kept():
     packet = bytearray(nb137())
     struct.pack_into("!H", packet, 2, 0x8000 | (5 << 11))      # R=1
@@ -556,6 +564,19 @@ def test_a_netbios_announcement_with_a_too_short_word_count_is_presence_only():
     """MS-CIFS 2.2.4.33.1: a Transaction request has WordCount >= 14 before its DataOffset word can be trusted."""
     body = bytearray(host_announcement(SRC)[14:])
     body[2 * 34 + 32] = 13                     # WordCount 13: fewer words than the DataOffset field needs
+    out = decode([udp_frame(SRC, 138, 138, nb138(SRC, bytes(body)), dst_ip="192.0.2.255",
+                            dst_mac=BROADCAST)])
+    assert out.facts[0].browser_flags is None
+
+
+def test_a_netbios_announcement_at_the_data_offset_boundary_is_presence_only():
+    """r3 carry (a): DataOffset = 33 + 2*WordCount + 1 (one byte past the words and the byte count) is too low. The
+    byte at that offset is patched to a valid browser command, so only the boundary check can reject it."""
+    body = bytearray(host_announcement(SRC)[14:])
+    smb = 2 * 34
+    boundary = 32 + 1 + 2 * 17 + 1             # 33 + 2*WordCount + 1 for the fixture's WordCount 17
+    struct.pack_into("<H", body, smb + 57, boundary)
+    body[smb + boundary] = 1                   # a valid browser command exactly at the refused boundary
     out = decode([udp_frame(SRC, 138, 138, nb138(SRC, bytes(body)), dst_ip="192.0.2.255",
                             dst_mac=BROADCAST)])
     assert out.facts[0].browser_flags is None

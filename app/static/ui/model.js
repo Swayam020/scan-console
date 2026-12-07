@@ -531,9 +531,32 @@ export function tipSpot({ cx, cy, w, h, vw, vh, avoid = [], gap = 14, pad = 8 })
 }
 
 export const roleLabel = (v) => (v.role_label && v.role_label !== v.role ? v.role_label : ROLE_FALLBACK[v.role] || v.role_label || 'Not identified yet');
+/** NEXT 495c (spec §9.1): "Seen" is a proof word of its own, defined here as in scanengine/report_main.py (SEEN,
+ *  SEEN_MEANS, SEEN_CLASS_WORDS; a node test pins the twins equal). It means only that the device announced this about
+ *  itself; the label never sends it a packet. The class words are the closed §8.4 vocabulary. */
+export const SEEN = 'Seen';
+export const SEEN_MEANS = 'the device announced this about itself; nothing was checked';
+export const SEEN_CLASS_WORDS = {
+  phone: ['phone or tablet', 'phones or tablets'], tablet: ['phone or tablet', 'phones or tablets'],
+  computer: ['computer', 'computers'], printer: ['printer', 'printers'], camera: ['camera', 'cameras'],
+  tv: ['TV', 'TVs'], speaker: ['speaker', 'speakers'], network: ['network device', 'network devices'],
+  appliance: ['appliance', 'appliances'], other: ['device', 'devices'],
+};
+const aOrAn = (noun) => (/^[aeiou]/i.test(noun) ? `an ${noun}` : `a ${noun}`);
+/** §9.1's cell words, e.g. "announces a printer service (seen, not checked)" (twin of report_main.seen_words). An own
+ *  key only: `constructor`, `toString` and other prototype names read as "a device service", never their function. */
+export const seenWords = (seen) => {
+  const cls = seen && seen.class;
+  const w = typeof cls === 'string' && Object.prototype.hasOwnProperty.call(SEEN_CLASS_WORDS, cls)
+    ? SEEN_CLASS_WORDS[cls] : SEEN_CLASS_WORDS.other;
+  return `announces ${aOrAn(w[0])} service (seen, not checked)`;
+};
 /** NEXT 496: the role word plus why it is unknown: "Not identified yet — no open ports". A real role is
- *  unchanged; the reason is one of feed.js's fixed UNKNOWN_WHY strings, never free text. */
-export const roleWithWhy = (v) => (v && v.role === 'unknown' && v.unknown_why ? `${roleLabel(v)} — ${v.unknown_why}` : roleLabel(v));
+ *  unchanged; the reason is one of feed.js's fixed UNKNOWN_WHY strings, never free text. NEXT 495c: a "Seen" hint
+ *  (an unguessed unknown device the listener heard) takes the place of the reason in the same cell. */
+export const roleWithWhy = (v) => (v && v.role === 'unknown' && v.seen && v.seen.class && !v.role_likely
+  ? `${roleLabel(v)} — ${seenWords(v.seen)}`
+  : v && v.role === 'unknown' && v.unknown_why ? `${roleLabel(v)} — ${v.unknown_why}` : roleLabel(v));
 
 /** Plain words for the client: never a stage or a tool (Swayam 23 Nov: no "part of scan it is on"). */
 export function clientPhase(state) {
