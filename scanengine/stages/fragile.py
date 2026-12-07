@@ -192,10 +192,13 @@ class _Phase:
         self.quiet_rows: list = []                  # §4.5: each address left out, {"item": ip, "why": "quiet"}
 
     def quiet_row(self, ip) -> None:
-        """§4.5: record `ip` not checked (one row, deduplicated) for the stage's own not_checked list."""
+        """§4.5: record `ip` not checked (one row, deduplicated) for the stage's own not_checked list. The step
+        workers run in threads, so the check and append are taken under the phase lock (the list is read once, on
+        the main thread, after every worker has joined)."""
         row = {"item": ip, "why": QUIET}
-        if row not in self.quiet_rows:
-            self.quiet_rows.append(row)
+        with self.lock:
+            if row not in self.quiet_rows:
+                self.quiet_rows.append(row)
 
     def stopped(self, exc: Stopped) -> None:
         with self.lock:

@@ -25,7 +25,7 @@ from helpers import FakeGuard, make_ctx, make_scope, nmap_xml, tool_infos, xhost
 from scanengine import guard as guard_mod
 from scanengine import loginread
 from scanengine.grammar import Ctx
-from scanengine.guard import Guard, Stopped
+from scanengine.guard import Guard, QuietRefused, Stopped
 from scanengine.intensity import SCALE, TODAY, Intensity
 from scanengine.pipeline import FILTERED_STAGES, NO_PROBE_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import RunState, StageState
@@ -442,6 +442,44 @@ def test_5b_fragile_a_final_check_owed_before_a_mark_still_runs(tmp_path, wire, 
     assert result.state == "done", result.reason
     assert any(c[0] == "tiernuclei" and c[1] == PAN for c in calls)
     assert any(c[0] == "final_check" and c[1] == PAN for c in calls)   # owed, so it still runs
+
+
+def test_5b_fragile_a_tier_gate_quiet_refusal_is_recorded_quiet(tmp_path, wire, monkeypatch):
+    """DO 2 / B1: the stage's own re-reads see an empty set (the mark landed between a re-read and the call), so only
+    the guard's tier gate can stop it: its QuietRefused is recorded "not checked: quiet", never "refused: ...", the
+    address is in counts not_checked, and the next device is still asked; the stage does not fail."""
+    g = wire_calls(make(tmp_path))
+    build(g)
+    assert g.quiet_set() == frozenset()                       # nothing for the stage filter to catch: the gate refuses
+    refusal = QuietRefused(f"quiet: {PAN2} was marked after the stage's re-read")
+    calls = spy(g, monkeypatch,
+                fail=lambda name, a: refusal if name == "tiernuclei" and a and a[0] == PAN2 else None)
+    result = fragile.run(make_ctx(g.ctx.run_dir, guard=g, scope=g.ctx.scope, intensity=ONE_AT_A_TIME))
+    assert result.state == "done", result.reason
+    device = next(d for d in result.counts[fragile.RECORD]["devices"] if PAN2 in d["ips"])
+    assert any(s["step"] == "templates" and s["reason"] == "quiet" for s in device["steps_skipped"])
+    assert not [s for s in device["steps_skipped"] if str(s["reason"]).startswith("refused")]
+    assert row_in(result, PAN2)
+    assert any(c[0] == "tiernuclei" and c[1] == PAN for c in calls)     # the next device is still asked
+
+
+def test_5b_fragile_a_baseline_quiet_refusal_is_recorded_quiet(tmp_path, wire, monkeypatch):
+    """DO 2 / B1: a baseline gate QuietRefused is the same race: the device's baseline and template steps are recorded
+    quiet, never "refused", its address is in not_checked, and the next device is still asked; the stage does not fail."""
+    g = wire_calls(make(tmp_path))
+    build(g)
+    assert g.quiet_set() == frozenset()                       # nothing for the stage filter to catch: the gate refuses
+    refusal = QuietRefused(f"quiet: {PAN2} was marked after the stage's re-read")
+    calls = spy(g, monkeypatch,
+                fail=lambda name, a: refusal if name == "baseline" and a and a[0] == PAN2 else None)
+    result = fragile.run(make_ctx(g.ctx.run_dir, guard=g, scope=g.ctx.scope, intensity=ONE_AT_A_TIME))
+    assert result.state == "done", result.reason
+    device = next(d for d in result.counts[fragile.RECORD]["devices"] if PAN2 in d["ips"])
+    assert any(s["step"] == "baseline" and s["reason"] == "quiet" for s in device["steps_skipped"])
+    assert any(s["step"] == "template steps" and s["reason"] == "quiet" for s in device["steps_skipped"])
+    assert not [s for s in device["steps_skipped"] if str(s["reason"]).startswith("refused")]
+    assert row_in(result, PAN2)
+    assert any(c[0] == "baseline" and c[1] == PAN for c in calls)       # the next device is still asked
 
 
 # --- 5c: the structural invariant ----------------------------------------------------------------------------------
