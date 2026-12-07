@@ -448,6 +448,7 @@ def test_5b_fragile_a_device_with_two_addresses_and_a_quiet_second_is_left_out(t
     device = next(d for d in result.counts[fragile.RECORD]["devices"] if set(d["ips"]) == {PAN, PAN2})
     assert device["steps_run"] == [] and device["step_log"] == []
     assert any(s["reason"] == "quiet" for s in device["steps_skipped"])
+    assert any(s["step"] == "every probe" and s["reason"] == "quiet" for s in device["steps_skipped"])
     assert any(c[0] == "lightread" and c[1] == FW for c in calls)    # the other devices still run
 
 
@@ -523,6 +524,58 @@ def test_5b_fragile_a_baseline_quiet_refusal_is_recorded_quiet(tmp_path, wire, m
     assert row_in(result, PAN)
     refused_at = next(i for i, c in enumerate(calls) if c[0] == "baseline" and c[1] == PAN)
     assert any(c[0] == "baseline" and c[1] == PAN2 for c in calls[refused_at + 1:])     # asked after the refusal
+
+
+@pytest.mark.parametrize("broken", ["raises", "absent"], ids=["reader-raises", "no-reader"])
+def test_5b_fragile_fails_closed_when_the_quiet_set_cannot_be_read(tmp_path, wire, broken):
+    """m1(a)/(b): a quiet set that cannot be read (a reader that raises, or none at all, so quiet_snapshot gives
+    None) leaves EVERY planned device out: not one door is called, every planned address is a quiet row, and the
+    stage is done."""
+    g = wire_calls(make(tmp_path))
+    build(g)
+    if broken == "raises":
+        def unreadable():
+            raise OSError("quiet set unreadable")
+        g.quiet_set = unreadable
+    else:
+        g.quiet_set = None                                 # quiet_snapshot's `getattr(..., None)` finds no reader
+    planned = {ips: reads for ips, reads in g.tier_reads().items() if reads}   # every device this stage would probe
+    assert planned
+    with pytest.MonkeyPatch.context() as mp:
+        calls = spy(g, mp)
+        result = fragile.run(make_ctx(g.ctx.run_dir, guard=g, scope=g.ctx.scope, intensity=ONE_AT_A_TIME))
+    assert result.state == "done", result.reason
+    assert calls == []                                     # fail closed: not one door was called
+    for ips in planned:
+        for ip in ips:
+            assert row_in(result, ip), ip
+        device = next(d for d in result.counts[fragile.RECORD]["devices"] if tuple(d["ips"]) == ips)
+        assert device["steps_run"] == [] and device["step_log"] == []
+        assert any(s["step"] == "every probe" and s["reason"] == "quiet" for s in device["steps_skipped"])
+
+
+def test_5b_fragile_fails_closed_when_the_quiet_set_stops_being_readable(tmp_path, wire):
+    """m1(c): the stage-start read and the first step's re-read work (empty set), then every later read raises: the
+    first light read goes out, the device's remaining steps are skipped quiet, and no further door is called."""
+    g = wire_calls(make(tmp_path))
+    build(g)
+    reads = []
+
+    def reader():
+        reads.append(1)
+        if len(reads) > 2:
+            raise OSError("quiet set unreadable")
+        return frozenset()
+    g.quiet_set = reader
+    with pytest.MonkeyPatch.context() as mp:
+        calls = spy(g, mp)
+        result = fragile.run(make_ctx(g.ctx.run_dir, guard=g, scope=g.ctx.scope, intensity=ONE_AT_A_TIME))
+    assert result.state == "done", result.reason
+    assert calls == [("lightread", PAN, 22, "ssh")]        # one read went out; every later re-read failed closed
+    device = next(d for d in result.counts[fragile.RECORD]["devices"] if PAN in d["ips"])
+    assert any(s["step"] == "light reads" and s["reason"] == "quiet" for s in device["steps_skipped"])
+    assert any(s["step"] == "deep steps" and s["reason"] == "quiet" for s in device["steps_skipped"])
+    assert row_in(result, PAN)
 
 
 # --- 5c: the structural invariant ----------------------------------------------------------------------------------
