@@ -48,8 +48,8 @@ from scanengine.run import (BLOCKED_MARK, BUDGET_REASON, PROBLEM_STATES, WINDOW_
                             now_iso, private_mkdir)
 from scanengine.site import Site, SiteError, scope_sha256
 from scanengine.sitelock import LockHeld, acquire_print
-from scanengine.stages import (StageContext, confirmed_only, note_not_checked, quiet_snapshot,
-                               usable)
+from scanengine.stages import (_noop_counts, _noop_revise_estimate, StageContext, confirmed_only,
+                               note_not_checked, quiet_snapshot, usable)
 
 STAGE_ORDER = ("discover", "ports", "versions", "smb", "winreg", "web", "login", "tls", "ssh",
                "fragile", "wazuh")
@@ -440,14 +440,18 @@ def _stages(state, ctx, oui_table: dict, registry: dict, blocked: str | None,
             _stage.counts = dict(counts) | _extra
             _state.save(_dir)
 
-        def revise_estimate(seconds, _stage=stage, _state=state, _dir=ctx.run_dir, _extra=extra):
+        start_estimate = extra.get("estimate_s")      # the stage-start value, before any revision
+        def revise_estimate(seconds, _stage=stage, _state=state, _dir=ctx.run_dir, _extra=extra,
+                            _start=start_estimate):
             """NEXT 641b: let a stage revise its own estimate (e.g., once web carry plan is known)."""
             if type(seconds) is not int or seconds < 0 or seconds > 10 ** 8:
                 # int >= 0 only (bool is a subclass of int, so `type is int` rejects True/False);
                 # the cap keeps a huge value out of run.json (json refuses ints over 4300 digits)
                 return
-            if "estimate_first_s" not in _extra and _extra.get("estimate_s") is not None:
-                _extra["estimate_first_s"] = _extra["estimate_s"]
+            # estimate_first_s is the stage-START value (run.py COUNTS_NOT_SHOWN): _start is captured
+            # before any revision, so a None start stays unset even after two valid revisions.
+            if "estimate_first_s" not in _extra and _start is not None:
+                _extra["estimate_first_s"] = _start
             _extra["estimate_s"] = seconds
             _extra["estimate_revised"] = "carry"
             _stage.counts = dict(_stage.counts or {}) | _extra
@@ -492,6 +496,11 @@ def _stages(state, ctx, oui_table: dict, registry: dict, blocked: str | None,
             else:
                 _tier_none(state, ctx, "no tier plan: the hand-off failed or the deep stages are blocked")
 
+    # NEXT 641b N2: the two hooks above are closures over the stage just run; reset them at the
+    # loop's end so no later caller (a post stage, a held ctx) can rewrite that stage's counts.
+    # Assign the instance attributes (the class defaults would bind as methods): the no-op defaults.
+    ctx.report_counts = _noop_counts
+    ctx.revise_estimate = _noop_revise_estimate
     vulns_devices = None
     if "vulns" in state.stages:
         vulns_devices = _vulns_stage(state, ctx, oui_table)

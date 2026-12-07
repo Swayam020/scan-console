@@ -982,10 +982,11 @@ def test_red12_varied_devices_the_feeds_pass_has_a_measured_cap(monkeypatch):
     over 8899). The count catches an algorithmic loss (the unchanged-stage skip, a re-scan per stage), not constant
     factors: r1 without the hit reuse made 9292 matches; the vendor patterns compiled once only show in time. That time
     is bounded against a same-thread yardstick (_reference_cpu), not an absolute cap (NEXT 638: the old 0.5 s cap flaked
-    at load ~30, 0.599 s). Quiet on the merged base, 7 Dec: pass ~151 ms, yardstick ~17.5 ms, ratio ~8.6; the cap is
-    60x the yardstick (7x quiet), and an exactly 10x slower pass body makes the ratio ~82 and fails (checked 7 Dec). The pass runs only when a stage finishes or a done stage's data
-    changes (r3: the memo compares stripped views), never for a stage still streaming its findings
-    (test_r3_findings_of_a_stage_not_done_yet_do_not_rerun_the_pass)."""
+    at load ~30, 0.599 s). Quiet on the merged base, 7 Dec: pass ~151 ms, yardstick ~17.5 ms, ratio
+    ~8.6; the cap is 60x the yardstick (7x quiet), and an exactly 10x slower pass body makes the
+    ratio ~82 and fails (checked 7 Dec). The pass runs only when a stage finishes or a done stage's
+    data changes (r3: the memo compares stripped views), never for a stage still streaming its
+    findings (test_r3_findings_of_a_stage_not_done_yet_do_not_rerun_the_pass)."""
     devs = _varied()
     table, roles = tables()
     n = [0]
@@ -999,7 +1000,8 @@ def test_red12_varied_devices_the_feeds_pass_has_a_measured_cap(monkeypatch):
     best = min(_timed(devs, table, roles) for _ in range(5))
     reference = _reference_cpu()
     assert best <= 60 * reference, (best, reference)        # NEXT 638: load-normalised, still catches a 10x slower body
-    assert best < 3.0, best                                 # a hang backstop whatever the machine's speed
+    # an absolute ceiling on a returned pass; not a hang backstop (a hang never returns to this assert)
+    assert best < 3.0, best
 
 
 def test_r3_findings_of_a_stage_not_done_yet_do_not_rerun_the_pass(tmp_path, monkeypatch):

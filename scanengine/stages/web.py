@@ -769,6 +769,8 @@ def run(ctx: StageContext) -> StageResult:
                                                  if webcarry.line_service_url(o) not in plan.carried)}
         # NEXT 641b: revise web estimate once carry planning shows how many services to really scan
         if plan.carried:  # only revise when some were carried (plan.scan is fewer than original)
+            # local import: the guard module imports the stages package (see _no_raw)
+            from scanengine.guard import Stopped
             try:
                 elapsed = int(time.monotonic() - stage_t0)
                 # Compute the same device_urls shape as the stage-start estimate (pipeline._exact_inputs).
@@ -804,6 +806,8 @@ def run(ctx: StageContext) -> StageResult:
                                          ctx.intensity)
                 if revised is not None:
                     ctx.revise_estimate(elapsed + revised)
+            except Stopped:  # NEXT 641b N-a: a Stop inside the revision block still ends the run
+                raise
             except Exception:  # broad: an estimate never stops a stage (pipeline.py rule)
                 pass
         if ctx.full_web:
