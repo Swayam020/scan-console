@@ -632,6 +632,26 @@ def test_a_listener_start_that_raises_is_skipped_internal_error(tmp_path, monkey
     assert not (run / "listen.log").exists()           # no capture ever started
 
 
+def test_a_refused_thread_start_leaves_the_run_going(tmp_path, monkeypatch):
+    """r3 carry (b): Thread.start itself raises (no resources). begin catches it, clears the thread that never ran,
+    and finish() (whose join would raise RuntimeError on an unstarted thread) returns cleanly."""
+    run = run_dir(tmp_path)
+    guard, _ = ready_guard(tmp_path, monkeypatch)
+    ctx = on_ctx(guard, run)
+    state = new_state()
+
+    def refuse(_thread):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    listener = listen.begin(state, ctx)
+    assert listener.thread is None                     # the never-started thread was cleared
+    assert state.listen["setting"] is True and state.listen["state"] == "skipped"
+    assert state.listen["reason"] == "internal-error"
+    listener.finish()                                  # must not raise
+    assert doc(run)["state"] == "skipped"
+
+
 def test_a_stage_exception_finishes_the_listener_without_the_fixtures_help(tmp_path, monkeypatch):
     """P1: the try/finally is run_pipeline's own. A stage that raises leaves no live non-daemon thread behind, and
     the autouse fixture's teardown call is not what ends it."""

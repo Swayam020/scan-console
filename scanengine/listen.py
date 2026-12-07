@@ -277,7 +277,7 @@ class Listener:
         timeout; a thread still alive after it is recorded stopped and its own writes stay the last word."""
         self.finish_event.set()
         thread = self.thread
-        if thread is None:
+        if thread is None or thread.ident is None:   # None, or a start that was refused: nothing to join (carry b)
             return
         thread.join(timeout)
         if thread.is_alive():
@@ -579,7 +579,8 @@ def begin(state, ctx) -> Listener:
     listener = Listener(state, ctx)
     try:
         listener.start()
-    except Exception as exc:  # noqa: BLE001  # broad: begin's own docstring, and the pipeline calls it outside a try
+    except Exception as exc:  # noqa: BLE001  # broad: begin's own docstring; run_pipeline's try has only a finally
+        listener.thread = None   # a Thread whose start() was refused was never running: finish() must not join it (carry b)
         try:
             listener._skip("internal-error", f"internal error: {type(exc).__name__}")
         except Exception:  # noqa: BLE001  # broad: there may be no run folder to write to
