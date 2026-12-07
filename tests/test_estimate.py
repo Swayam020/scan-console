@@ -742,6 +742,7 @@ def test_quick_bills_the_name_urls_httpx_probes():                  # NEXT 72 re
     c = {"services": 2, "nuclei": False}
     assert estimate("web", c | {"device_urls": [6]}, SCALE) == math.ceil(6 * 28 / 91)
     assert estimate("web", c | {"device_urls": [6]}, SCALE) > estimate("web", c, SCALE)
+    assert estimate("web", c | {"device_urls": "6"}, SCALE) == estimate("web", c, SCALE)
 
 
 # NEXT 641b: revise_estimate hook (through the real pipeline) and the web stage's call
@@ -772,8 +773,9 @@ def _pipeline_web_counts(tmp_path, monkeypatch, values, start=100, result_counts
 
 def test_revise_estimate_accepts_only_ints_and_keeps_the_start_value(tmp_path, monkeypatch):
     """F1: two valid calls set the last estimate_s and the start estimate_first_s; True, False,
-    -1, 1.5 and '9' leave estimate_s alone (they come last, so an accepted one would show)."""
-    values = [50, 70, True, False, -1, 1.5, "9"]
+    -1, 1.5, '9' and an over-cap 10**8+1 or 10**5000 leave estimate_s alone (they come last, so
+    an accepted one would show); the huge int would make json's save of run.json raise."""
+    values = [50, 70, True, False, -1, 1.5, "9", 10 ** 8 + 1, 10 ** 5000]
     counts, saved = _pipeline_web_counts(tmp_path, monkeypatch, values)
     assert counts["estimate_s"] == 70 and saved["estimate_s"] == 70
     assert counts["estimate_first_s"] == 100 and saved["estimate_first_s"] == 100

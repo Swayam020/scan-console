@@ -769,40 +769,43 @@ def run(ctx: StageContext) -> StageResult:
                                                  if webcarry.line_service_url(o) not in plan.carried)}
         # NEXT 641b: revise web estimate once carry planning shows how many services to really scan
         if plan.carried:  # only revise when some were carried (plan.scan is fewer than original)
-            elapsed = int(time.monotonic() - stage_t0)
-            # Compute the same device_urls shape as the stage-start estimate (pipeline._exact_inputs).
-            # url_ips maps only NAME urls; plain urls (scheme://<ip>:<port>) need hostname extraction.
-            scan_device_urls: dict[str, int] = {}
-            device_urls_valid = True
-            for url in plan.scan:
-                ip = (url_ips or {}).get(url)  # name url -> ip
-                if ip is None:
-                    # plain url: extract hostname (must be a valid IP address, IPv6 included)
-                    try:
-                        parts = urlsplit(url)
-                        host = parts.hostname
-                        # F4a: accept valid IP address only (ipaddress.ip_address validates)
-                        # multi-address NAME urls are not IPs -> falls back to services formula
-                        if host:
-                            ipaddress.ip_address(host)  # raises ValueError if not an IP
-                            ip = host
-                    except (ValueError, TypeError):
-                        # F4b: malformed URL, non-IP hostname, or urlsplit raised -> fallback
-                        ip = None
-                if ip:
-                    scan_device_urls[ip] = scan_device_urls.get(ip, 0) + 1
-                else:
-                    # Cannot map this url to a device -> fall back to services formula
-                    device_urls_valid = False
-                    break
-            revised = stage_estimate("web",
-                                     {"services": len(plan.scan),
-                                      "device_urls": list(scan_device_urls.values()) if device_urls_valid else None,
-                                      "nuclei": nuclei,
-                                      "web_split": per_device},
-                                     ctx.intensity)
-            if revised is not None:
-                ctx.revise_estimate(elapsed + revised)
+            try:
+                elapsed = int(time.monotonic() - stage_t0)
+                # Compute the same device_urls shape as the stage-start estimate (pipeline._exact_inputs).
+                # url_ips maps only NAME urls; plain urls (scheme://<ip>:<port>) need hostname extraction.
+                scan_device_urls: dict[str, int] = {}
+                device_urls_valid = True
+                for url in plan.scan:
+                    ip = (url_ips or {}).get(url)  # name url -> ip
+                    if ip is None:
+                        # plain url: extract hostname (must be a valid IP address, IPv6 included)
+                        try:
+                            parts = urlsplit(url)
+                            host = parts.hostname
+                            # F4a: accept valid IP address only (ipaddress.ip_address validates)
+                            # multi-address NAME urls are not IPs -> falls back to services formula
+                            if host:
+                                ipaddress.ip_address(host)  # raises ValueError if not an IP
+                                ip = host
+                        except (ValueError, TypeError):
+                            # F4b: malformed URL, non-IP hostname, or urlsplit raised -> fallback
+                            ip = None
+                    if ip:
+                        scan_device_urls[ip] = scan_device_urls.get(ip, 0) + 1
+                    else:
+                        # Cannot map this url to a device -> fall back to services formula
+                        device_urls_valid = False
+                        break
+                revised = stage_estimate("web",
+                                         {"services": len(plan.scan),
+                                          "device_urls": list(scan_device_urls.values()) if device_urls_valid else None,
+                                          "nuclei": nuclei,
+                                          "web_split": per_device},
+                                         ctx.intensity)
+                if revised is not None:
+                    ctx.revise_estimate(elapsed + revised)
+            except Exception:  # broad: an estimate never stops a stage (pipeline.py rule)
+                pass
         if ctx.full_web:
             counts["full_web"] = True
         elif not plan.carried and why:
