@@ -37,6 +37,7 @@ LINE = ("3 more devices announced themselves on the network but did not answer t
         "(2 phones or tablets, 1 printer)")
 ANNEX_WORD = "seen only by listening, not tested"
 NO_LINK = "Listening for devices was not used this time: the scan link is not an Ethernet network."
+LISTEN_ON = {"setting": True, "state": "done", "reason": None, "devices": 0, "chunks": 1}
 
 
 def _row(ip, cls="printer", rule="printer-service", sources=("arp",)):
@@ -219,7 +220,7 @@ def test_no_seen_only_entry_without_a_broadcast_arp_sender():
 def test_seen_only_devices_stay_out_of_counts_and_kpis(tmp_path):
     site = _site(tmp_path)
     rows = [_row("203.0.113.21", "phone"), _row("203.0.113.22", "phone"), _row("203.0.113.23", "printer")]
-    run_dir = rc.plant(tmp_path)
+    run_dir = rc.plant(tmp_path, listen=LISTEN_ON)
     without = build_context(run_dir, site, rc.NOW)
     (run_dir / "listen.json").write_text(json.dumps(_listen(rows)), encoding="utf-8")
     with_rows = build_context(run_dir, site, rc.NOW)
@@ -240,7 +241,7 @@ def test_seen_only_excludes_discovered_and_mdns_only(tmp_path):
     mdns_only["sources"] = ["mdns"]  # mDNS only, not ARP
     arp_heard = _row("192.0.2.30")  # ARP sender
     # Plant a run with a discovered device
-    run_dir = rc.plant(tmp_path)
+    run_dir = rc.plant(tmp_path, listen=LISTEN_ON)
     # Add the discovered device to inventory.json
     inventory = json.loads((run_dir / "inventory.json").read_text())
     inventory.append({"id": discovered_ip, "ips": [discovered_ip], "role": "printer", "ports": []})
@@ -260,7 +261,8 @@ def test_seen_only_excludes_discovered_and_mdns_only(tmp_path):
 def test_the_client_line_is_the_specified_sentence(tmp_path):
     site = _site(tmp_path)
     rows = [_row("203.0.113.21", "phone"), _row("203.0.113.22", "phone"), _row("203.0.113.23", "printer")]
-    ctx = build_context(rc.plant(tmp_path, artefacts=rc.run_files({"listen.json": _listen(rows)})), site, rc.NOW)
+    ctx = build_context(rc.plant(tmp_path, artefacts=rc.run_files({"listen.json": _listen(rows)}),
+                                 listen=LISTEN_ON), site, rc.NOW)
     main = r5.text(render_main(ctx))
     assert LINE in main
 
@@ -268,7 +270,8 @@ def test_the_client_line_is_the_specified_sentence(tmp_path):
 def test_the_annex_lists_seen_only_by_ip_class_and_the_fixed_phrase(tmp_path):
     site = _site(tmp_path)
     rows = [_row("203.0.113.21", "phone"), _row("203.0.113.23", "printer")]
-    ctx = build_context(rc.plant(tmp_path, artefacts=rc.run_files({"listen.json": _listen(rows)})), site, rc.NOW)
+    ctx = build_context(rc.plant(tmp_path, artefacts=rc.run_files({"listen.json": _listen(rows)}),
+                                 listen=LISTEN_ON), site, rc.NOW)
     annex = r5.text(render_annex(ctx))
     assert "203.0.113.21" in annex and "203.0.113.23" in annex
     assert "phone or tablet" in annex and "printer" in annex
@@ -292,13 +295,59 @@ def test_the_method_note_uses_fixed_words_and_never_the_reason_text(tmp_path):
     assert ctx["method"]["listener"] == NO_LINK
 
 
-def test_a_used_listener_says_so_and_defines_seen(tmp_path):
+def test_a_used_listener_says_so_without_defining_seen(tmp_path):
+    """MUST-FIX-2(d): the used sentence carries no "Seen:" definition; the PDF has no listener Seen cell to define."""
     site = _site(tmp_path)
     ctx = build_context(rc.plant(tmp_path, artefacts=rc.run_files({"listen.json": _listen([])}),
                                  listen={"setting": True, "state": "done", "reason": None,
                                          "devices": 0, "chunks": 1}), site, rc.NOW)
-    assert ctx["method"]["listener"] == f"Listening for devices was used this time. Seen: {MEANS}."
-    assert f"Seen: {MEANS}." in r5.text(render_main(ctx))
+    assert ctx["method"]["listener"] == "Listening for devices was used this time."
+    main = r5.text(render_main(ctx))
+    assert "Listening for devices was used this time." in main
+    assert f"Seen: {MEANS}" not in main
+
+
+@pytest.mark.parametrize("state,reason,data_ok,expected", [
+    ("done", None, True, "Listening for devices was used this time."),
+    ("listening", None, True, "Listening for devices was used this time."),
+    ("done", None, False, None),                       # a missing/corrupt listen.json: no listener sentence
+    ("listening", None, False, None),
+    ("skipped", "no-link", True, NO_LINK),             # §9.5's own sentence
+    ("skipped", "no-link", False, NO_LINK),            # no capture file was ever made, and the sentence stays true
+    ("skipped", "no-rights", True, None),              # MINOR-1: the other skip phrases are builder words -> none
+    ("skipped", "tools", True, None),
+    ("paused", "paused", True, None),                  # MUST-FIX-2(a): "paused" is not printed
+    ("stopped", "join-timeout", True, None),           # MUST-FIX-2(b): never "stopped early: it did not stop in time"
+    ("stopped", "window", True, None),                 # MINOR-1: the end phrases are builder words -> none
+    ("failed", "packet-storm", True, None),
+    ("off", None, True, None),                         # MUST-FIX-2(c): an unknown state -> nothing
+    (None, None, True, None),
+    (5, None, True, None),
+    ("LISTENING", "window", True, None),               # an unknown state with a known end id: still nothing
+])
+def test_the_listener_method_note_pairs(state, reason, data_ok, expected):
+    assert report_main.listener_note(
+        {"setting": True, "state": state, "reason": reason}, data_ok) == expected
+
+
+@pytest.mark.parametrize("summary", [None, {}, [], "done", {"setting": "true", "state": "done"},
+                                     {"setting": 1, "state": "done"}, {"setting": False, "state": "done"}])
+def test_the_listener_method_note_needs_setting_true(summary):
+    assert report_main.listener_note(summary, True) is None
+
+
+@pytest.mark.parametrize("payload", [None, rc.JUNK])
+def test_a_done_summary_with_no_readable_listen_json_prints_no_listener_sentence(tmp_path, payload):
+    """MUST-FIX-2: a missing or corrupt listen.json shows no listener sentence (fail closed)."""
+    site = _site(tmp_path)
+    run_dir = rc.plant(tmp_path, artefacts=rc.run_files({"listen.json": None}),
+                       listen={"setting": True, "state": "done", "reason": None, "devices": 0, "chunks": 1})
+    if payload is not None:
+        (run_dir / "listen.json").write_text(payload, encoding="utf-8")
+    ctx = build_context(run_dir, site, rc.NOW)
+    assert ctx["method"]["listener"] is None
+    main = r5.text(render_main(ctx))
+    assert "Listening for devices" not in main and MEANS not in main
 
 
 # --- the binding: no listener, no "Seen" text, never an error -----------------------------------------------------------
@@ -323,6 +372,37 @@ def test_a_corrupt_listen_json_never_errors(tmp_path):
     (run_dir / "listen.json").write_text(rc.JUNK, encoding="utf-8")
     ctx = build_context(run_dir, site, rc.NOW)
     assert ctx["seen_only"] is None
+
+
+def test_seen_only_needs_the_run_summary_to_say_the_listener_was_on(tmp_path):
+    """NIT-5: listen.json rows alone, with no run.json listen summary, show no line and no annex rows."""
+    site = _site(tmp_path)
+    ctx = build_context(rc.plant(tmp_path, artefacts=rc.run_files(
+        {"listen.json": _listen([_row("203.0.113.24")])})), site, rc.NOW)
+    assert ctx["seen_only"] is None
+    assert ANNEX_WORD not in r5.text(render_annex(ctx))
+
+
+def test_one_address_repeated_in_listen_json_is_one_seen_only_row(tmp_path):
+    """NIT-1: a repeated address keeps its first row; the count is one, not the number of rows."""
+    run = tmp_path / "run"
+    run.mkdir()
+    doc = _listen([_row("192.0.2.50"), _row("192.0.2.50", "computer", "computer-service")])
+    (run / "listen.json").write_text(json.dumps(doc), encoding="utf-8")
+    rows = seenview.load(run)
+    assert [r["ip"] for r in rows] == ["192.0.2.50"]
+    assert rows[0]["class"] == "printer"                       # the first row wins
+    assert len(seenview.seen_only(rows, [])) == 1
+
+
+def test_a_classless_seen_only_row_reads_device_and_needs_no_parenthesis():
+    """NIT-6: a classless row is "device" in the line and the annex, and an all-classless line has no "(2 devices)"."""
+    classless = [{"ip": "192.0.2.70", "class": None}, {"ip": "192.0.2.71", "class": None}]
+    assert report_main.seen_only_sentence(classless) == (
+        "2 more devices announced themselves on the network but did not answer the scan; they were not tested")
+    assert report_main.seen_class_word(None) == report_main.seen_class_word("other") == "device"
+    mixed = [{"ip": "192.0.2.72", "class": "printer"}, {"ip": "192.0.2.73", "class": None}]
+    assert report_main.seen_only_sentence(mixed).endswith("(1 printer)")
 
 
 def test_a_non_regular_listen_json_returns_empty(tmp_path):
@@ -361,12 +441,25 @@ def test_the_lan_copy_lets_only_a_valid_seen_fact_through():
 
 @needs_node
 def test_the_python_and_js_seen_words_are_the_same():
+    """NIT-2: the article rule is compared class by class, not only the constants (M9/M18); NIT-3 pins the third
+    copy of §8.4's class set to listen.SEEN_CLASSES; NIT-4: a prototype name is never read as a class."""
     out = _js(f"""const m = await import({json.dumps((UI / 'model.js').as_uri())});
-console.log(JSON.stringify([m.SEEN, m.SEEN_MEANS, m.SEEN_CLASS_WORDS]));""")
-    assert out[0] == report_main.SEEN == "Seen"
-    assert out[1] == report_main.SEEN_MEANS == MEANS
-    assert out[2] == {k: list(v) for k, v in report_main.SEEN_CLASS_WORDS.items()}
-    assert set(report_main.SEEN_CLASS_WORDS) == set(listen.SEEN_CLASSES)
+const classes = [...Object.keys(m.SEEN_CLASS_WORDS), 'made-up'];
+console.log(JSON.stringify({{ consts: [m.SEEN, m.SEEN_MEANS, m.SEEN_CLASS_WORDS],
+  words: classes.map(c => [c, m.seenWords({{ class: c }})]),
+  none: m.seenWords(null), own: m.seenWords({{ class: 'constructor' }}),
+  roleOwn: m.roleWithWhy({{ role: 'unknown', seen: {{ rule: 'r' }} }}) }}));""")
+    assert out["consts"][0] == report_main.SEEN == "Seen"
+    assert out["consts"][1] == report_main.SEEN_MEANS == MEANS
+    assert out["consts"][2] == {k: list(v) for k, v in report_main.SEEN_CLASS_WORDS.items()}
+    assert set(report_main.SEEN_CLASS_WORDS) == set(listen.SEEN_CLASSES) == set(seenview.SEEN_CLASSES)
+    pairs = dict(out["words"])
+    assert sorted(pairs) == sorted([*report_main.SEEN_CLASS_WORDS, "made-up"])
+    for cls in [*report_main.SEEN_CLASS_WORDS, "made-up"]:
+        assert pairs[cls] == report_main.seen_words(cls), cls
+    assert out["none"] == report_main.seen_words(None)                 # no class -> "a device service"
+    assert out["own"] == report_main.seen_words(None)                  # a prototype name is no class
+    assert out["roleOwn"] == "Not identified yet"                      # no class word: no Seen cell
 
 
 @needs_node
@@ -394,12 +487,18 @@ console.log(JSON.stringify([d.roleOfRow({{ v: {{ role: 'unknown', seen: fact }},
 
 @needs_node
 def test_the_feed_keeps_a_seen_fact_only_on_an_unguessed_unknown_device():
+    """§9.1 plus review NIT-8: an unknown device with no guessed label and no named gateway keeps it; a guessed label,
+    a named gateway and a real role each clear it (the gateway half lives only here)."""
     out = _js(f"""globalThis.document = {{ querySelector: () => null, querySelectorAll: () => [] }};
 const {{ createFeed }} = await import({json.dumps((UI / 'feed.js').as_uri())});
 const fact = {{ class: 'printer', rule: 'printer-service' }};
 const f = createFeed({{ snapshot: {{ events: [
   {{ t: 0, type: 'device', id: '192.0.2.61', record: {{ id: '192.0.2.61', seen: fact }} }},
-  {{ t: 0, type: 'device', id: '192.0.2.62', record: {{ id: '192.0.2.62' }} }}] }} }});
+  {{ t: 0, type: 'device', id: '192.0.2.62', record: {{ id: '192.0.2.62' }} }},
+  {{ t: 0, type: 'device', id: '192.0.2.63', record: {{ id: '192.0.2.63', seen: fact, role_likely: {{ label: 'PC' }} }} }},
+  {{ t: 0, type: 'device', id: '192.0.2.64', record: {{ id: '192.0.2.64', seen: fact, gateway: 'the office router' }} }},
+  {{ t: 0, type: 'device', id: '192.0.2.65', record: {{ id: '192.0.2.65', seen: fact, role: 'printer' }} }}] }} }});
 f.start();
-console.log(JSON.stringify([f.device('192.0.2.61').seen, f.device('192.0.2.62').seen]));""")
-    assert out == [{"class": "printer", "rule": "printer-service"}, None]
+console.log(JSON.stringify(['192.0.2.61', '192.0.2.62', '192.0.2.63', '192.0.2.64', '192.0.2.65']
+  .map(ip => f.device(ip).seen)));""")
+    assert out == [{"class": "printer", "rule": "printer-service"}, None, None, None, None]

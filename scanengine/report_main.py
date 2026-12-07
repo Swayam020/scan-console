@@ -382,14 +382,19 @@ def seen_words(cls) -> str:
 
 
 def seen_class_word(cls) -> str:
-    """One hint's class as the annex's class column says it: a singular class word, or "not identified" with no class."""
-    return SEEN_CLASS_WORDS[cls][0] if cls in SEEN_CLASS_WORDS else "not identified"
+    """One hint's class as the annex's class column says it: a singular class word. A hint with no class (or an
+    unknown one) reads "device", the same word the client line counts it as (review NIT-6)."""
+    return SEEN_CLASS_WORDS[cls][0] if cls in SEEN_CLASS_WORDS else SEEN_CLASS_WORDS["other"][0]
 
 
 def seen_class_list(classes) -> str:
     """§9.3: the client line's classes, e.g. "2 phones or tablets, 1 printer": one count per class word (phone and tablet
-    together), in a fixed order, a classless hint counted as "device"."""
-    counts = Counter("phone" if cls == "tablet" else (cls if cls in SEEN_CLASS_WORDS else "other") for cls in classes)
+    together), in a fixed order, a classless hint counted as "device". Empty when no row has a class, so an all-classless
+    line carries no redundant "(2 devices)" (review NIT-6)."""
+    known = [cls for cls in classes if cls in SEEN_CLASS_WORDS]
+    if not known:
+        return ""
+    counts = Counter("phone" if cls == "tablet" else cls for cls in known)
     parts = []
     for cls in _SEEN_CLASS_ORDER:
         if counts[cls]:
@@ -420,42 +425,25 @@ def seen_only_block(rows) -> dict | None:
 
 
 # §9.5: the client method note prints fixed words chosen by reason id, never a §5.2 reason text and never a tool name.
-LISTEN_USED = f"Listening for devices was used this time. {SEEN}: {SEEN_MEANS}"
-_LISTEN_SKIP = {
-    "no-rights": "the scanner did not have permission to read the network",
-    "tools": "its capture tools were not usable",
-    "no-link": "the scan link is not an Ethernet network",
-    "no-target": "no target was on the scanner's own network segment",
-    "blocks": "the targets covered too many separate network ranges",
-    "filter": "the listener's filter check failed",
-    "window": "too little of the scan window was left",
-    "hints": "the table that reads device announcements could not be loaded",
-    "internal-error": "an internal error",
-}
-_LISTEN_END = {
-    "window": "the scan window ended", "stop": "the scan was stopped",
-    "packet-storm": "the network was too busy to read safely", "refused": "its capture was refused",
-    "capture-failed": "the capture ended", "join-timeout": "it did not stop in time",
-    "internal-error": "an internal error",
-}
+# MINOR-1: only the sentence the spec gives is printed ("… not used this time: the scan link is not an Ethernet network",
+# §9.5 verbatim); the eight other skip phrases and every "stopped early" phrase the first round added were builder words,
+# so every other reason and every stopped/paused/unknown state prints nothing (the brief's "shows less" default).
+LISTEN_USED = "Listening for devices was used this time."     # MUST-FIX-2(d): no "Seen:" clause
+_LISTEN_SKIP = {"no-link": "the scan link is not an Ethernet network"}     # §9.5's own example
 
 
-def listener_note(summary) -> str | None:
+def listener_note(summary, data_ok: bool = False) -> str | None:
     """§9.5: run.json's short listen summary as the client method note, in fixed words only — the reason id picks the
-    sentence and its `text` is never read. None for a run with no listener (listen off, an older run), for an unknown
-    state, or for paused (fail closed: less is shown)."""
+    sentence and its `text` is never read. A missing or corrupt listen.json (`data_ok` False) and an unknown state or
+    reason print nothing; stopped and paused print nothing (fail closed: less is shown)."""
     if not isinstance(summary, dict) or summary.get("setting") is not True:
         return None
-    state, rid = summary.get("state"), summary.get("reason")
-    if state == "listening" or state == "done":
-        return f"{LISTEN_USED}."
-    if state == "paused":                       # §9.5: paused prints nothing (the listener did not finish)
-        return None
-    why = (_LISTEN_SKIP if state == "skipped" else _LISTEN_END).get(rid) if isinstance(rid, str) else None
-    if why is None:                              # unknown state or unknown reason: print nothing
-        return None
-    return f"Listening for devices was not used this time: {why}." if state == "skipped" \
-        else f"Listening for devices stopped early: {why}."
+    state = summary.get("state")
+    if state in ("listening", "done"):
+        return LISTEN_USED if data_ok else None     # no data file: no listener sentence
+    rid = summary.get("reason")
+    why = _LISTEN_SKIP.get(rid) if state == "skipped" and isinstance(rid, str) else None
+    return f"Listening for devices was not used this time: {why}." if why else None
 
 
 GUESS_LABEL_MAX = 120     # r2c (review e173e520 MINOR-1): a label is cut before any pattern reads it, so its cost stays linear

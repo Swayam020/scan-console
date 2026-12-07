@@ -1609,10 +1609,13 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
         ctx["ai_cited"] = ai_cited.for_report(run_dir, ctx, site)   # NEXT 168 R6: None unless a note survives the checks
         # NEXT 495c (§9.3, §9.5): the devices heard only by listening (a line and annex rows, never a device in the
         # counts) and the method note's fixed words by reason id. Both read listen.json through seenview and run.json's
-        # listen summary; a run with no listener gives None for both, and neither ever fails the report.
-        ctx["seen_only"] = report_main.seen_only_block(
-            seenview.seen_only(seenview.load(run_dir), devices))
-        ctx["method"]["listener"] = report_main.listener_note(run.listen)
+        # listen summary; a run with no listener gives None for both, and neither ever fails the report. The line and
+        # the annex rows show only on a summary that says the listener was on (review NIT-5); the method sentence needs a
+        # readable listen.json too (MUST-FIX-2: a missing or corrupt file shows no listener sentence).
+        listen_rows = seenview.load(run_dir)
+        listens = isinstance(run.listen, dict) and run.listen.get("setting") is True
+        ctx["seen_only"] = report_main.seen_only_block(seenview.seen_only(listen_rows, devices)) if listens else None
+        ctx["method"]["listener"] = report_main.listener_note(run.listen, seenview.present(run_dir))
         return ctx
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         # a hand-edited or imported folder: refuse naming the run, as for a corrupt file

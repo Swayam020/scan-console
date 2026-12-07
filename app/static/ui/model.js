@@ -543,15 +543,18 @@ export const SEEN_CLASS_WORDS = {
   appliance: ['appliance', 'appliances'], other: ['device', 'devices'],
 };
 const aOrAn = (noun) => (/^[aeiou]/i.test(noun) ? `an ${noun}` : `a ${noun}`);
-/** §9.1's cell words, e.g. "announces a printer service (seen, not checked)" (twin of report_main.seen_words). */
+/** §9.1's cell words, e.g. "announces a printer service (seen, not checked)" (twin of report_main.seen_words). An own
+ *  key only: `constructor`, `toString` and other prototype names read as "a device service", never their function. */
 export const seenWords = (seen) => {
-  const w = SEEN_CLASS_WORDS[seen && seen.class] || SEEN_CLASS_WORDS.other;
+  const cls = seen && seen.class;
+  const w = typeof cls === 'string' && Object.prototype.hasOwnProperty.call(SEEN_CLASS_WORDS, cls)
+    ? SEEN_CLASS_WORDS[cls] : SEEN_CLASS_WORDS.other;
   return `announces ${aOrAn(w[0])} service (seen, not checked)`;
 };
 /** NEXT 496: the role word plus why it is unknown: "Not identified yet — no open ports". A real role is
  *  unchanged; the reason is one of feed.js's fixed UNKNOWN_WHY strings, never free text. NEXT 495c: a "Seen" hint
  *  (an unguessed unknown device the listener heard) takes the place of the reason in the same cell. */
-export const roleWithWhy = (v) => (v && v.role === 'unknown' && v.seen && !v.role_likely
+export const roleWithWhy = (v) => (v && v.role === 'unknown' && v.seen && v.seen.class && !v.role_likely
   ? `${roleLabel(v)} — ${seenWords(v.seen)}`
   : v && v.role === 'unknown' && v.unknown_why ? `${roleLabel(v)} — ${v.unknown_why}` : roleLabel(v));
 
