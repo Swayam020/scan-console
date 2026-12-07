@@ -61,7 +61,9 @@ def test_a_web_hit_on_another_cve_keeps_the_banner_item():
     """Banner CVE-Y + web CVE-X on one device: two flaws, two known-exploited items (was one: the banner item was dropped)."""
     plan = _plan([_banner_finding([D1]), _web([D1], "CVE-2099-0002")], [_banner_row(D1, "CVE-2099-0001")])
     assert _keys(plan) == ["f:vuln-kev-banner", "f:web-template-kev:CVE-2099-0002"]
-    assert report_plan.kev_fixes(plan.items) + report_plan.kev_held(plan.items) == 2
+    # NEXT 641a r4: web-template-kev is confirmed-tier (k=1); vuln-kev-banner is possible (kp=1)
+    assert report_plan.kev_fixes(plan.items) + report_plan.kev_held(plan.items) == 1
+    assert report_plan.kev_possible(plan.items) == 1
     assert plan.kev_pairs == 2                                        # NEXT 366: two CVEs on one device
 
 

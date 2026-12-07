@@ -136,8 +136,9 @@ def _headline(run_state: str, ran: bool, findings: list, n: int, k: int, h: int 
     second = ("" if not k else (" It is for a flaw attackers already use." if n == 1 else
                                 f" {'Both' if n == 2 else 'All'} are for flaws attackers already use.") if k == n
               else f" {num_word(k)} {_pl(k, 'is for a flaw', 'are for flaws')} attackers already use.")
-    # NEXT 641a: optional clause for possible KEV (version banner only, not confirmed)
-    possible_clause = "" if not kp else " One may be for a flaw attackers already use (version banner only, not confirmed)."
+    # NEXT 641a r4: plural "One/Two/N may be" for possible KEV
+    possible_clause = ("" if not kp else f" {num_word(kp)} {_pl(kp, 'may be for a flaw', 'may be for flaws')}"
+                       f" attackers already use (version banner only, not confirmed).")
     return {"lead": "", "hl": first, "rest": second + held_words(n, k, h) + possible_clause}
 
 
@@ -153,7 +154,8 @@ def _means(it) -> str:
     is: a CVE match says confirmed or likely; a rule finding that rests on a banner (plan.js `sure` false) says possible."""
     out = [MEANS_BY_RULE.get(it.key[2:]) if it.kind == "finding" else None]
     out = [out[0] or LEVEL_MEANS.get(it.level, LEVEL_MEANS["unknown"])]
-    if it.kev:
+    # NEXT 641a r4: only confirmed KEV says "Attackers are already using this flaw"
+    if it.confirmedKev:
         out.append(KEV_MEANS)
     if it.kind == "vuln" or not it.sure:
         out.append(SURE_MEANS if it.sure else LIKELY_MEANS if it.kind == "vuln" else BANNER_MEANS)

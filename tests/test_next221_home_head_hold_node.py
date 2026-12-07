@@ -24,8 +24,8 @@ assert HARNESS.count(_NOTES) == 1
 # a run stopped by hand: its end note (stopNote()), as the feed gives it; the head must not say it before the slot is read
 STOPPED = HARNESS.replace(_NOTES, "notes: [{ kind: 'stopped', text: 'The scan was stopped. The results are partial.' }], devices: new Map(), coverage: [] },")
 # NEXT 325b: plan.js counts the kev fixes on the array (items.kevFixes / kevHeld) and gives the held sentence (heldWords)
-# NEXT 641a: added sure property to indicate confirmed KEV (vs banner-only/possible)
-PLAN = ("export const buildPlan = () => Object.assign([{ kev: true, sure: true, kevfix: true, devs: new Map() }, { kev: true, sure: true, kevfix: true, devs: new Map() },"
+# NEXT 641a r4: confirmedKev = True for confirmed-tier KEV (vs possible/banner-only which get kp count)
+PLAN = ("export const buildPlan = () => Object.assign([{ kev: true, sure: true, kevfix: true, confirmedKev: true, devs: new Map() }, { kev: true, sure: true, kevfix: true, confirmedKev: true, devs: new Map() },"
         " { kev: false, sure: false, devs: new Map() }], { kevFixes: 2, kevHeld: 0 });\n"
         f"export {{ heldWords }} from {json.dumps((UI / 'pages' / 'plan.js').as_uri())};\n")
 

@@ -198,42 +198,58 @@ def test_patching_counts_a_kev_fix_only_when_a_kev_row_has_a_fix():
     assert "<b>1</b> fix for known-exploited CVEs" in patching_html([_row("CVE-2026-0001", NOFIX), _row("CVE-2026-0002")])
 
 
-# NEXT 641a: possible-KEV (vuln-kev-banner) should not count as "attackers already use" in the headline unless confirmed
+# NEXT 641a r4: possible-KEV (vuln-kev-banner) should not count as "attackers already use" in the headline unless confirmed
 def test_only_confirmed_kev_counts_in_headline():
     """A possible-KEV finding (vuln-kev-banner, version banner only) should NOT say "attackers already use" in the headline."""
-    # One possible-KEV only -> no "attackers already use", has possible clause
-    rows = [{"device": "192.0.2.10", "port": 22, "cve": "CVE-2099-0001", "cvss": 9.8, "kev": True,
-             "confidence": "banner", "status": "possible, version banner only"}]
-    plan = report_plan.build_plan(DEVS, [], rows)
-    assert report_plan.kev_fixes(plan.items) == 0, "possible KEV should not count as kevfix"
-    assert report_plan.kev_held(plan.items) == 0, "possible KEV is not held either (it doesn't appear in plan as confirmed)"
-    # Test headline: should not say "attackers already use" for possible only
+    # Need both the banner row AND the vuln-kev-banner finding to create a plan item
+    from scanengine import report_vulns
+    row = {"device": "192.0.2.10", "port": 22, "cve": "CVE-2099-0001", "cvss": 9.8, "kev": True,
+           "confidence": "banner", "status": report_vulns.BANNER_ONLY}
+    finding = {"rule": "vuln-kev-banner", "severity": "high", "title": "banner", "action": "x",
+               "devices": [{"id": "192.0.2.10", "name": "192.0.2.10"}]}
+    plan = report_plan.build_plan(DEVS, [finding], [row])
+    k = report_plan.kev_fixes(plan.items)
+    h = report_plan.kev_held(plan.items)
+    kp = report_plan.kev_possible(plan.items)
+    assert k == 0, "possible KEV should not count as kevfix"
+    assert h == 0, "possible KEV is not held either"
+    assert kp == 1, "possible KEV should count as kev_possible"
+    # Test headline with actual counts: should say "may be for a flaw" not "attackers already use"
     from scanengine.report_main import _headline
-    hd = _headline("done", True, [], 1, 0, 0)  # n=1, k=0, h=0 (possible doesn't show)
-    assert "attackers already use" not in hd["hl"] and "attackers already use" not in hd["rest"]
+    hd = _headline("done", True, [], 1, k, h, kp)
+    assert "attackers already use." not in hd["rest"], f"should not claim 'attackers already use' for possible KEV, got {hd}"
+    assert "may be for a flaw" in hd["rest"], f"should have possible clause, got {hd}"
 
 
 def test_confirmed_and_possible_kev_gives_correct_headline():
     """One confirmed KEV + one possible-KEV -> headline says "One is for a flaw..." + possible clause."""
-    # One confirmed KEV fixable + one possible-KEV
+    # One confirmed KEV fixable + one possible-KEV (different devices so both appear)
+    from scanengine import report_vulns
     confirmed_row = {"device": "192.0.2.20", "port": 22, "cve": "CVE-2026-0001", "cvss": 9.8, "kev": True,
                      "confidence": "distro", "status": "vulnerable"}
     possible_row = {"device": "192.0.2.21", "port": 443, "cve": "CVE-2026-0002", "cvss": 9.8, "kev": True,
-                    "confidence": "banner", "status": "possible, version banner only"}
-    plan = report_plan.build_plan(DEVS, [], [confirmed_row, possible_row])
-    assert report_plan.kev_fixes(plan.items) == 1, "only confirmed KEV counts as kevfix"
-    # Test headline (k=1 confirmed, h=0 held because possible KEV isn't in plan as confirmed KEV)
+                    "confidence": "banner", "status": report_vulns.BANNER_ONLY}
+    possible_finding = {"rule": "vuln-kev-banner", "severity": "high", "title": "banner", "action": "x",
+                        "devices": [{"id": "192.0.2.21", "name": "192.0.2.21"}]}
+    plan = report_plan.build_plan(DEVS, [possible_finding], [confirmed_row, possible_row])
+    k = report_plan.kev_fixes(plan.items)
+    h = report_plan.kev_held(plan.items)
+    kp = report_plan.kev_possible(plan.items)
+    assert k == 1, f"only confirmed KEV counts as kevfix, got k={k}"
+    assert h == 0, f"no held, got h={h}"
+    assert kp == 1, f"possible KEV should count as kev_possible, got kp={kp}"
+    # Test headline with actual counts
     from scanengine.report_main import _headline
-    hd = _headline("done", True, [], 2, 1, 0)
-    assert "One is for a flaw attackers already use" in hd["rest"]
-    assert "possible" not in hd["rest"].lower() or "version banner" in hd["rest"].lower()
+    hd = _headline("done", True, [], 2, k, h, kp)
+    assert "One is for a flaw attackers already use" in hd["rest"], f"should have confirmed KEV sentence, got {hd}"
+    assert "One may be for a flaw" in hd["rest"], f"should have possible clause, got {hd}"
 
 
 def test_console_js_possible_kev_not_in_kevfix():
-    """The console's plan.js should also exclude possible-KEV from kevFixes count."""
+    """The console's plan.js should also exclude possible-KEV from kevFixes count and track confirmedKev."""
     import json
     from test_uip_a3_one_stop_source_node import UI, _node
-    # One possible-KEV row
+    # One possible-KEV row (banner-only) - ensures no plan item, but kp should be tracked
     rows = [{"device": "192.0.2.10", "port": 22, "cve": "CVE-2099-0001", "cvss": 9.8, "kev": True,
              "confidence": "banner", "status": "possible, version banner only"}]
     src = (f"const m = await import({json.dumps((UI / 'model.js').as_uri())});\n"
@@ -241,8 +257,11 @@ def test_console_js_possible_kev_not_in_kevfix():
            f"const devs = {json.dumps({d['id']: {**d, 'names': {}} for d in DEVS})};\n"
            f"const feed = {{ state: {{ findings: [], headline: {json.dumps(rows)} }}, device: (id) => devs[id] }};\n"
            "const items = buildPlan(feed, m);\n"
-           "console.log(JSON.stringify({ kevFixes: items.kevFixes, kevHeld: items.kevHeld, items: items.map((it) => [it.key, it.kev, it.kevfix, it.kind]) }));")
+           "console.log(JSON.stringify({ kevFixes: items.kevFixes, kevHeld: items.kevHeld, kevPossible: items.filter(x => x.kev && !x.confirmedKev).length, items: items.map((it) => [it.key, it.kev, it.confirmedKev, it.kind]) }));")
     out = _node("globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };\n(async () => {\n" + src + "\n})();")
     # Possible KEV rows don't get their own plan item (they're covered by banner), so kevFixes should be 0
     assert out["kevFixes"] == 0, f"possible KEV should not count as kevFixes, got {out}"
-    assert out["kevHeld"] == 0
+    assert out["kevHeld"] == 0, f"kevHeld should be 0, got {out}"
+    # kp = items with kev but not confirmedKev (possible-tier KEV)
+    # Since there are no plan items for banner KEV alone, kevPossible should be 0 here
+    assert out["kevPossible"] == 0, f"no plan items for banner-only KEV, got {out}"

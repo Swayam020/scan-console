@@ -70,19 +70,20 @@ def kev_list_missing(kb) -> bool:
 
 def kev_fixes(items: list) -> int:
     """plan.js items.kevFixes: the plan's fixes that clear a flaw attackers already use (NEXT 325b: a group or the
-    vuln-kev-confirmed finding with no fix released is no such fix, nor is a group whose kev rows all lack one)."""
+    vuln-kev-confirmed finding with no fix released is no such fix, nor is a group whose kev rows all lack one).
+    NEXT 641a r4: only confirmed-tier KEV (confirmedKev) counts, not possible (banner-only)."""
     return sum(1 for it in items if it.kevfix)
 
 
 def kev_held(items: list) -> int:
     """plan.js items.kevHeld: confirmed KEV plan problems with no fix released yet for their known-exploited flaws.
-    NEXT 641a: only confirmed (sure=True) KEV items count, not possible (banner-only) ones."""
-    return sum(1 for it in items if it.kev and it.sure and not it.kevfix)
+    NEXT 641a r4: only confirmed-tier KEV (confirmedKev) counts, not possible (banner-only) ones."""
+    return sum(1 for it in items if it.confirmedKev and not it.kevfix)
 
 
 def kev_possible(items: list) -> int:
-    """NEXT 641a: count of possible KEV items (banner-only, not confirmed)."""
-    return sum(1 for it in items if it.kev and not it.sure)
+    """NEXT 641a r4: count of possible KEV items (banner-only, not confirmed-tier)."""
+    return sum(1 for it in items if it.kev and not it.confirmedKev)
 
 
 def kev_pair_set(items: list, extra=()) -> set:
@@ -173,6 +174,7 @@ class Item:
     sure_at: str | None = None
     nofix: bool = False            # NEXT 325b: a CVE group whose every row has no fix released yet
     kevfix: bool = False           # NEXT 325b r1: making it fixes a flaw attackers already use (plan.js it.kevfix)
+    confirmedKev: bool = False      # NEXT 641a r4: any KEV row is confirmed-tier (vs possible/banner-only)
 
 
 @dataclass
@@ -309,6 +311,9 @@ def _finding_items(findings, rows, by_id, by_key, info) -> None:
         it = tgt.get(key) or Item(key=key, kind="finding", level=sev, sure=True,
                                   kev=bool(KEV.search(_js(f.get("rule")) if f.get("rule") else "")),
                                   title=_text(f.get("title")), text=_text(f.get("action")))
+        # NEXT 641a r4: web-template-kev and vuln-kev-confirmed findings have confirmedKev=True
+        if it.kev and it.key != "f:vuln-kev-banner":
+            it.confirmedKev = True
         skip = isinstance(f.get("cve"), str) and f.get("rule") == WEB_KEV_RULE
         for d in f.get("devices") or []:
             d = d if isinstance(d, dict) else {}                    # JS reads d.id of a non-object as undefined
@@ -347,6 +352,9 @@ def _row_items(rows, by_id, by_key) -> None:
         if rank_of(lv) > rank_of(it.level):
             it.level = lv
         it.kev = it.kev or bool(r.get("kev"))
+        # NEXT 641a r4: confirmedKev = any KEV row is confirmed-tier
+        if r.get("kev") and tier_of(r) == "confirmed":
+            it.confirmedKev = True
         if tier_of(r) == "confirmed":
             it.sure_at = lv if rank_of(lv) > rank_of(it.sure_at or "unknown") else (it.sure_at or lv)
         it.devs[v.get("id")] = name_of(v)
@@ -394,6 +402,7 @@ def _drop_covered_banners(by_key, vuln_devs) -> None:
     for it in by_key.values():
         if it.kind == "finding" and BANNER.search(it.key):
             it.sure = False
+            it.confirmedKev = False  # NEXT 641a r4: banner-only KEV is not confirmed-tier
 
 
 def _set_item_text(items, rows) -> None:
@@ -412,8 +421,13 @@ def _set_item_text(items, rows) -> None:
                 kr = [r for r in rows or [] if isinstance(r, dict) and r.get("device") in it.devs and r.get("kev")
                       and tier_of(r) == "confirmed"]
                 it.nofix = bool(kr) and all(is_no_fix(r) for r in kr)
-            # NEXT 641a: only confirmed KEV (sure=True) counts as "attackers already use"
-            it.kevfix = it.kev and it.sure and not it.nofix
+                # NEXT 641a r4: vuln-kev-confirmed has confirmedKev=True
+                it.confirmedKev = bool(kr)
+            elif it.kev and not BANNER.search(it.key):
+                # NEXT 641a r4: other non-banner KEV findings (web-template-kev) have confirmedKev=True
+                it.confirmedKev = True
+            # NEXT 641a r4: only confirmed-tier KEV (confirmedKev) counts as "attackers already use"
+            it.kevfix = it.confirmedKev and not it.nofix
 
 
 def _disambiguate_titles(items) -> None:

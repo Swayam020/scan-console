@@ -221,7 +221,8 @@ def test_each_fix_carries_its_confirmed_likely_and_known_exploited_words(tmp_pat
     old = items["v:OpenSSH 8.9p1 Ubuntu 3ubuntu0.1"]
     assert old["means"] == f'{report_main.LEVEL_MEANS["critical"]} {report_main.SURE_MEANS}'
     kev = items["v:nginx 1.18.0"]
-    assert kev["means"] == f'{report_main.LEVEL_MEANS["high"]} {report_main.KEV_MEANS} {report_main.LIKELY_MEANS}'
+    # NEXT 641a r4: product-build KEV is likely-tier, not confirmed; no KEV_MEANS ("Attackers are already using")
+    assert kev["means"] == f'{report_main.LEVEL_MEANS["high"]} {report_main.LIKELY_MEANS}'
 
 
 def test_a_full_runs_headline_reach_and_figures(tmp_path):

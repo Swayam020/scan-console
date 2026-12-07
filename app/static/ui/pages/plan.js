@@ -60,13 +60,17 @@ export function buildPlan(feed, model) {
       if (b.size && [...b].every((c) => cves.has(c))) vulnDevs.add(id);
     }
     for (const [k, it] of [...byKey]) if (it.kind === 'finding' && /banner/i.test(it.key) && it.devs.size && [...it.devs.keys()].every((id) => vulnDevs.has(id))) byKey.delete(k);
-    for (const it of byKey.values()) if (it.kind === 'finding' && /banner/i.test(it.key)) it.sure = false;
+    // NEXT 641a r4: banner-only KEV is not confirmed-tier, webkev and vuln-kev-confirmed are
+    for (const it of byKey.values()) if (it.kind === 'finding' && /banner/i.test(it.key)) { it.sure = false; it.confirmedKev = false; }
+    else if (it.kind === 'finding' && it.kev) it.confirmedKev = true;  // web-template-kev and vuln-kev-confirmed
     const items = [...byKey.values()];
+    // NEXT 641a r4: track confirmedKev for vulns (any confirmed-tier KEV row)
+    for (const it of items) if (it.kind === 'vuln') it.confirmedKev = it.rows.some((r) => r.kev && honesty(r).confirmed);
     for (const it of items) if (it.kind === 'vuln') {
       const pr = [...it.prods], n = it.cves.size;
       if (it.text === FIX_LINE) it.text = fixLine(it.rows);   // item 4 #23: one CVE or many; NEXT 325: a no-fix row is never told to update
       it.nofix = it.rows.length > 0 && it.rows.every(model.isNoFix);   // NEXT 325b: no fix released for any of its rows (report_plan nofix)
-      it.kevfix = it.rows.some((r) => r.kev && honesty(r).confirmed && !model.isNoFix(r));     // NEXT 641a: only confirmed-tier KEV counts (report_plan kevfix)
+      it.kevfix = it.confirmedKev && it.rows.some((r) => r.kev && honesty(r).confirmed && !model.isNoFix(r));     // NEXT 641a r4: only confirmed-tier KEV counts (report_plan kevfix)
       it.title = `${pr.length ? pr.slice(0, 2).join(' and ') + (pr.length > 2 ? ` and ${pr.length - 2} more` : '') : 'Affected software'}: ${plural(n, 'known vulnerability', 'known vulnerabilities')}`;
     }
     // NEXT 506 r1 (review 4e50552f minor): two raw package strings can share one short title
@@ -81,9 +85,9 @@ export function buildPlan(feed, model) {
       it.title = `${head}: ${plural(n, 'known vulnerability', 'known vulnerabilities')}`;
     }
     for (const it of items) if (it.kind !== 'vuln') {                  // NEXT 325b r1 MUST-1: the vuln-kev-confirmed finding's rows
-      if (it.key === `f:${KEV_CONFIRMED_RULE}`) { const kr = s.headline.filter((r) => it.devs.has(r.device) && r.kev && honesty(r).confirmed); it.nofix = kr.length > 0 && kr.every(model.isNoFix); }
-      // NEXT 641a: only confirmed KEV (sure=true) counts as "attackers already use"
-      it.kevfix = it.kev && it.sure && !it.nofix;
+      if (it.key === `f:${KEV_CONFIRMED_RULE}`) { const kr = s.headline.filter((r) => it.devs.has(r.device) && r.kev && honesty(r).confirmed); it.nofix = kr.length > 0 && kr.every(model.isNoFix); it.confirmedKev = kr.length > 0; }
+      // NEXT 641a r4: only confirmed-tier KEV (confirmedKev) counts as "attackers already use"
+      it.kevfix = it.confirmedKev && !it.nofix;
     }
     const tier = (x) => (x.kev && x.sure ? 1 : x.sure && rankOf(x.level) >= 3 ? 2 : x.kev ? 3 : 4);
     items.sort((a, b) => tier(a) - tier(b) || rankOf(b.level) - rankOf(a.level) || b.sure - a.sure || b.devs.size - a.devs.size);
@@ -91,8 +95,8 @@ export function buildPlan(feed, model) {
     for (const it of items) { it.action = it.text; it.devices = it.devs; }
     items.info = [...info.values()];
     items.kevFixes = items.filter((x) => x.kevfix).length;          // report_plan.kev_fixes
-    // NEXT 641a: only confirmed KEV (sure=true) counts in kevHeld, not possible (banner-only)
-    items.kevHeld = items.filter((x) => x.kev && x.sure && !x.kevfix).length;  // report_plan.kev_held
+    // NEXT 641a r4: only confirmed-tier KEV (confirmedKev) counts in kevHeld, not possible (banner-only)
+    items.kevHeld = items.filter((x) => x.confirmedKev && !x.kevfix).length;  // report_plan.kev_held
     // NEXT 366 (report_plan.kev_pairs): known-exploited CVEs once per device, not the fix lines. Every KEV row the plan
     // holds is one (CVE, device); a KEV finding that names one CVE adds its devices; banner-only KEV rows still count
     // when their banner item was dropped above (the CVE is still on the device: the possible list and Appendix H).
