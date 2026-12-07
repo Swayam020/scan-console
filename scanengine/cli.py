@@ -204,7 +204,8 @@ from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.authority import effective_time_budget
 from scanengine.grammar import Ctx
-from scanengine.guard import MODES as FRAGILE_MODES, TIERPLAN, Guard, HvSources, TierSources, scrub_nuclei_jsonl
+from scanengine.guard import (MODES as FRAGILE_MODES, TIERPLAN, Guard, HvSources, ListenSetup, TierSources,
+                              scrub_nuclei_jsonl)
 from scanengine.text import plural
 from scanengine import hostnet, samehost, sitecover, sitekey
 from scanengine.intensity import (DEFAULT_INTENSITY, resolve_intensity, tls_parallel_source)
@@ -639,6 +640,11 @@ def cmd_run(args) -> int:
         # by: the range's first in-scope address, or a name run's first resolved one (no range to ask)
         probe = targets[0] if targets else cast(resolve.Targets, named).addresses()[0]
         scanner_src, scanner_dev = scanner_route_for(probe)    # one `ip route get`: source address + interface
+        # NEXT 495: the passive listener's setup, or its skip. Built here, before the guard, so a failure is the
+        # listener's skip and the run goes on (r2 nit 7); off, the site's listen: says so and nothing is built
+        listen_setup, listen_skip = _scan_listen_setup(
+            site, scanner_src, scanner_dev, target_range or "", scope, mine, links,
+            tuple(named.items) if named is not None else ())
         state = RunState(id=run_dir.name, range=label, profile=args.profile, started=now_iso(),
                          scanner_ip=scanner_src,
                          # GIVEUP-1: the link to the FIRST target only, wired / wireless / not known
@@ -708,12 +714,18 @@ def cmd_run(args) -> int:
                                             oui=oui.DEFAULT_OUI, profile=profile,
                                             ports_extra=site.ports_extra()) if site.hypervisor_read else None),
                       # NEXT 343 T9: the guard's own tier sources (None: no tier plan); never hv_sources (I18)
-                      tier_sources=tier_sources)
+                      tier_sources=tier_sources,
+                      # NEXT 495: the listener's setup, or None (off or skipped); the guard vets it once here
+                      listen=listen_setup)
+        # §6.6: a usable listener adds its two tool rows (the capture binary and the group leader), so the console
+        # can prove and kill the group; an off or skipped one adds none
+        state.tools.update(guard.listen_tool_rows())
         # one audit line: what this run's fragile tiers were set to, and from what; none for a run where no source said
         # anything (the defaults, no tier sources: today's run and today's audit log)
         if fragile.record() != QUIET_FRAGILE.record() or tier_sources is not None:
             guard._audit({"result": "SETTINGS", "tool": TIERPLAN, "args": [], **fragile.record(),
                           "tier_sources": tier_sources is not None})
+        state.save(run_dir)
         ctx = StageContext(run_dir=run_dir, target_range=target_range or "", scope=scope, guard=guard,
                            profile=profile, local_ips=mine, links=links, read_neigh=discover.read_neigh,
                            read_addrs=discover.read_addrs,
@@ -731,6 +743,8 @@ def cmd_run(args) -> int:
                            ports_extra=site.ports_extra(),
                            # NEXT 409: the site's default-login read switch (site.yml default_login_read)
                            login_read=site.default_login_read,
+                           # NEXT 495: the listener's setup (or None with the §5.2 skip the run records)
+                           listen_setup=listen_setup, listen_skip=listen_skip,
                            # NEXT 277: the site's time budget, lowered (never raised) by the engagement's (RED 3);
                            # None = no budget, today's run; pipeline.BUDGET_STAGES
                            time_budget_s=effective_time_budget(site.time_budget_s, auth.time_budget_s))
@@ -744,7 +758,12 @@ def cmd_run(args) -> int:
         try:
             state = run_pipeline(state, ctx, _oui_table())
         finally:
-            guard.sweep_nuclei_raw(running_too=True)    # NEXT 361 r1: the run's end, however it ended
+            # §6.6: a capture still live at the run's end is killed with its group and audited LISTEN-LEFT (a plain
+            # check, never an assert); the pipeline's own finish has normally ended it already
+            try:
+                guard.kill_listen_left()
+            finally:
+                guard.sweep_nuclei_raw(running_too=True)    # NEXT 361 r1: NIT 8, never skipped by a kill's error
         if not args.no_baseline:
             # run_pipeline set `finished` before it returned (pipeline.py: the last save), so it is a stamp here
             baseline.mark_end(state.id, _site_clock(cast(str, state.finished), site), path=site.baseline_file)
@@ -1811,6 +1830,29 @@ def _scan_link(iface: str | None) -> dict | None:
         return environment.scan_link(iface, _host_probes())
     except Exception:  # broad: a host that will not answer never stops a run
         return None
+
+
+def _scan_listen_setup(site, scanner_src, scanner_dev, target_range, scope, local_ips, links, targets,
+                       read_addrs=None):
+    """§5.1: this run's `guard.ListenSetup`, or the §5.2 skip that stands in its place: (setup, None) or (None,
+    (id, text)). The site's `listen:` off gives (None, None), the pipeline's off state. Any failure here is the
+    listener's skip, never the run's (r2 nit 7): the read of the scanner's own links, the on-link link, T (the
+    sweep's own list, on that link) and the link edges. `read_addrs` is the seam tests plant."""
+    if not getattr(site, "listen", False):
+        return None, None
+    try:
+        text = (read_addrs or discover.read_addrs)()
+        link = discover.link_of(text, scanner_src, target_range)
+        if link is None or scanner_src is None or link[0] != scanner_dev:
+            return None, ("no-link", "no Ethernet scan link to listen on")
+        iface, link_net = link
+        on_link = tuple(address for address in discover.sweep_addresses(scope, target_range, local_ips, links, targets)
+                        if ipaddress.IPv4Address(address) in link_net)
+        if not on_link:
+            return None, ("no-target", "no target on the scanner's own network segment")
+        return ListenSetup(iface, link_net, on_link, frozenset(local_ips), scope_link_edges(links)), None
+    except Exception:  # broad: a listener setup that cannot be built never stops the run
+        return None, ("filter", "listen filter check failed")
 
 
 def _host_probes() -> environment.Probes:
