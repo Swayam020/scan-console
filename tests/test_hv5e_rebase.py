@@ -26,7 +26,7 @@ from helpers import FakeGuard, make_ctx, make_scope, tool_infos
 from node_timeout import NODE_TIMEOUT
 from scanengine import autofragile, cli, hvread, pipeline, rules, vulns
 from scanengine.guard import Ctx, Guard, HvSources
-from scanengine.run import RunState, StageState
+from scanengine.run import RUN_SCHEMA, RunState, StageState
 from scanengine.vulnkb import vmsa
 from test_hvcheck_fixround import OffGuard
 from test_hvcheck_step3_handoff import runs
@@ -239,10 +239,13 @@ def test_the_drawer_shows_no_note_beside_the_vmsa_rows(tmp_path):
 # --- §7: run.json records the hypervisor signatures the hand-off judged with --------------------------------------------
 
 def test_run_schema_1_6_puts_the_signatures_beside_the_record():
+    """What 1.6 pinned still holds at 1.8: the record's fields, exactly after it, the signatures. 1.7 and 1.8 only
+    append (fragile_tiers, then listen), so the pair never moves."""
+    assert RUN_SCHEMA == "1.8"
     names = [f.name for f in dataclasses.fields(RunState)]
-    i = names.index("free_run_hours")      # 1.7 (NEXT 343 T7a-1) appends fragile_tiers after them
+    i = names.index("free_run_hours")
     assert names[i:i + 3] == ["free_run_hours", "hypervisor", "hypervisor_signatures"], names[i:]
-    assert names[i + 3:] in ([], ["fragile_tiers"]), names[i:]
+    assert names[i + 3:] == ["fragile_tiers", "listen"], names[i:]
 
 
 def _hand_off(tmp_path, config_dir=CONFIG_RULES.parent, state=None):

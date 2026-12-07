@@ -44,6 +44,13 @@ report: { org: "Example Org", footer: "Example Org · SOC" }
 # as fragile, unread. Turn it on only with the owner's go. true or false; anything else is a load error.
 # hypervisor_read: false
 
+# The passive listener (NEXT 495) is OFF unless this says true: while the scan runs, the scanner's own
+# link is read for the targets' broadcast announcements (ARP, mDNS, NetBIOS, SSDP), and only a device's
+# own announcements from a target in scope are kept, with no name stored. It needs capture rights (run as
+# root or with CAP_NET_RAW) and an Ethernet link on the targets' segment. true or false; anything else is
+# a load error. Off is the v1 default.
+# listen: false
+
 # Optional credentialed check (product defaults shown; an unknown key is a load error). The one
 # service account this site is logged into its hosts as; `domain` is a Windows domain account, and
 # leaving it out means a local account on each host. site.yml still holds no secret: `secret_file`

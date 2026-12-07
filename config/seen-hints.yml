@@ -1,0 +1,48 @@
+# NEXT 495b (spec docs/superpowers/specs/2026-12-06-passive-listener-design.md §8.4): the passive listener's class hints.
+# Ordered rules of {id, class, words, when}. The FIRST rule whose `when` a device's kept announcement satisfies gives it
+# that class and this id as `hint_reason`; no match says nothing. This is a hint, never a role, and the words are the
+# only thing a reader may show: names, TXT strings and SSDP SERVER words are matched here in memory and then dropped,
+# and none of them is ever stored (v1 keeps no names; Swayam, 6 Dec).
+# `when` takes service_any, ssdp_device_any (fullmatch regular expressions), netbios_suffix_any, browser_flags_any
+# (integers), and name_token_any, server_token_any, txt_token_any (regular expressions over whole words, any case, on
+# the scrubbed text). Every condition given must hold. The table loads strictly: an unknown key, an unknown class or a
+# bad regex gives no hints at all, with the error in listen.json. Classes: phone, tablet, computer, printer, camera, tv,
+# speaker, network, appliance, other.
+seen:
+  - id: phone-apple
+    class: phone
+    words: "a phone or tablet made by Apple"
+    when:
+      name_token_any: ['iphone', 'ipad', 'ipod']
+
+  - id: phone-android
+    class: phone
+    words: "a phone or tablet running Android"
+    when:
+      name_token_any: ['galaxy', 'pixel-?[0-9]', 'oneplus', 'redmi', 'xiaomi']
+
+  - id: printer-service
+    class: printer
+    words: "a printer"
+    when:
+      service_any: ['_ipp\._tcp\.local', '_printer\._tcp\.local', '_pdl-datastream\._tcp\.local']
+
+  - id: windows-pc
+    class: computer
+    words: "a computer running Windows"
+    when:
+      name_token_any: ['desktop-[a-z0-9-]+', 'windows']
+
+  - id: network-device
+    class: network
+    words: "a network device such as a router or a wireless access point"
+    when:
+      ssdp_device_any: ['urn:schemas-upnp-org:device:InternetGatewayDevice:[0-9]{1,3}',
+                        'urn:schemas-upnp-org:device:WANDevice:[0-9]{1,3}',
+                        'urn:schemas-upnp-org:device:WANConnectionDevice:[0-9]{1,3}']
+
+  - id: media-renderer
+    class: tv
+    words: "a media device, such as a TV or a streaming box"
+    when:
+      ssdp_device_any: ['urn:schemas-upnp-org:device:MediaRenderer:[0-9]{1,3}']
