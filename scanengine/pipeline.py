@@ -92,7 +92,7 @@ HV_GRACE_S = 15.0                       # then each started read gets this long 
 # discover and ports are never left out but count; wazuh, vulns, analyse and the post stages (the AI notes, the report) are
 # neither left out nor counted. The budget never sets guard.stopped, never kills a stage and changes no rate or timeout.
 # NEXT 343 T8 (v6 §5.3 R3-MF-2): `fragile` is judged by its phase bound (fragile_budget_minutes*60 + the guard's derived
-# 110.5 s overhead), not an estimate, and only while tiers are on (_fragile_gate).
+# 115.5 s overhead), not an estimate, and only while tiers are on (_fragile_gate).
 BUDGET_STAGES = ("versions", "smb", "web", "login", "tls", "ssh", "fragile")
 BUDGET_COUNTED = ("discover", "ports") + BUDGET_STAGES
 _monotonic = time.monotonic                 # the budget's clock: a wall-clock jump never skips or admits a stage

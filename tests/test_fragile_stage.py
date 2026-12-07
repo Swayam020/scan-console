@@ -852,8 +852,11 @@ def test_the_stage_imports_only_what_it_is_allowed():
             got |= {(node.module, a.name) for a in node.names}
     allowed = {("threading", None), ("time", None), ("scanengine", "tierselect"), ("scanengine.grammar", "Refused"),
                ("scanengine.guard", "TIER_PHASE_OVERHEAD_S"), ("scanengine.guard", "TIER_TIMEOUTS"),
-               ("scanengine.guard", "Stopped"), ("scanengine.guard", "WindowEnded"),
-               ("scanengine.intensity", "slots_of"), ("scanengine.stages", "StageResult")}
+               ("scanengine.guard", "QuietRefused"), ("scanengine.guard", "Stopped"),
+               ("scanengine.guard", "WindowEnded"), ("scanengine.intensity", "slots_of"),
+               ("scanengine.stages", "QUIET"), ("scanengine.stages", "StageResult"),
+               ("scanengine.stages", "note_not_checked"), ("scanengine.stages", "quiet_snapshot"),
+               ("scanengine.stages", "without_quiet")}
     assert got <= allowed, got - allowed
     assert ("scanengine", "tierselect") in got
 

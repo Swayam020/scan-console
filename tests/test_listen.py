@@ -739,7 +739,7 @@ def test_site_yml_listen_is_a_strict_off_by_default_switch(tmp_path):
             _listen_read(value, f, text)
 
 
-def test_the_run_schema_is_one_eight_and_keeps_the_listen_summary(tmp_path):
+def test_the_run_schema_is_one_nine_and_keeps_the_listen_summary(tmp_path):
     # listen arrived in 1.8 (NEXT 495); NEXT 343 T8 appended its fragile fields as 1.9, so the engine writes 1.9
     assert RUN_SCHEMA == "1.9"
     state = new_state()

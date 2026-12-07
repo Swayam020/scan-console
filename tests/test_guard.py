@@ -2573,6 +2573,15 @@ def test_624a_tier_phase_overhead_includes_kill_grace():
     )
 
 
+def test_624a_kill_group_default_grace_is_kill_grace_s():
+    """NEXT 343 T8 r2 n-b: `_kill_group`'s default grace IS KILL_GRACE_S, so a later `grace: float = 5.0` (or 10.0)
+    cannot silently drift from the phase bound that names it."""
+    import inspect
+    from scanengine import guard as guard_mod
+    param = inspect.signature(guard_mod._kill_group).parameters["grace"]
+    assert param.default is guard_mod.KILL_GRACE_S
+
+
 def test_624a_fragile_stage_and_tier_modules_do_not_call_audit_self_fix():
     """The fragile stage and its tier-reading helpers never call audit_self_fix; a later self-fix call from
     fragile is caught here (by AST walk), not by a ValueError at run time. Matches bare calls and attribute
@@ -2603,6 +2612,13 @@ def test_624a_fragile_stage_and_tier_modules_do_not_call_audit_self_fix():
                     attr = node.func.attr
                     if attr == "audit_self_fix":
                         raise AssertionError(f"{p.relative_to(repo)} calls .audit_self_fix (fragile must not use self-fix)")
+                # Match getattr(obj, "audit_self_fix")(...): the literal name as getattr's second argument (n-c)
+                if isinstance(node.func, ast.Call) and isinstance(node.func.func, ast.Name) \
+                        and node.func.func.id == "getattr" and len(node.func.args) >= 2 \
+                        and isinstance(node.func.args[1], ast.Constant) \
+                        and node.func.args[1].value == "audit_self_fix":
+                    raise AssertionError(f"{p.relative_to(repo)} calls getattr(..., \"audit_self_fix\") "
+                                         f"(fragile must not use self-fix)")
 
 
 @FUZZ

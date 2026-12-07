@@ -15,21 +15,25 @@ import shutil
 import threading
 import time
 from concurrent.futures import Future
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
 
 from helpers import FakeGuard, make_ctx, make_scope, nmap_xml, tool_infos, xhost, xport
+from scanengine import guard as guard_mod
 from scanengine import loginread
 from scanengine.grammar import Ctx
 from scanengine.guard import Guard, Stopped
 from scanengine.intensity import SCALE, TODAY, Intensity
 from scanengine.pipeline import FILTERED_STAGES, NO_PROBE_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import RunState, StageState
-from scanengine.stages import (StageResult, login, ports, smb, ssh, tls, versions, web,
+from scanengine.stages import (StageResult, fragile, login, ports, smb, ssh, tls, versions, web,
                               without_quiet)
 from test_hvcheck_step3_handoff import ESXI, HvGuard, PLAN, hand_off, runs
+from test_fragile_stage import spy
+from test_next343_t7b_door import PAN, PAN2, build, make, wire, wire_calls  # noqa: F401  (the fragile world; `wire` is its fixture)
 from test_stages import (CDN, CDN_IP, NAME, SEQUENTIAL, SSH_LOG, TESTSSL_JSON, name_tls_ctx,
                          name_web_ctx, naabu_then_nmap, nxc_plays, play_ssh_audit, play_testssl,
                          ports_json, versions_json)
@@ -42,6 +46,7 @@ DEAD = "192.0.2.5"                     # the address a mid-stage mark lands on
 INTERRUPTED = json.dumps([
     {"id": "SSLv2", "severity": "OK", "finding": "not offered"},
     {"id": "scanTime", "severity": "WARN", "finding": "Scan interrupted"}])
+ONE_AT_A_TIME = replace(TODAY, fragile_devices_parallel=1)     # the fragile world's fake clock: one device at a time
 
 
 @pytest.fixture(autouse=True)
@@ -281,8 +286,30 @@ def case_hv_reads(tmp_path):
     assert {"item": ESXI, "why": "quiet"} in (stage.counts.get("not_checked") or [])
 
 
+def case_fragile(tmp_path):
+    """NEXT 343 T8 (B1(A)): the fragile stage's devices come from the guard's tier plan, so the filter removes a
+    whole device: a quiet device gets no door call at all (no light read, baseline, template call or final check), its
+    record says why quiet, and every other planned device still runs. A plan device is seeded through the real Guard,
+    as the other cases seed their addresses."""
+    g = wire_calls(make(tmp_path))
+    build(g)
+    seeded = quiet_guard(tmp_path, [PAN2])                    # the run names the address, then marks it quiet
+    g.quiet_set = seeded.quiet_set                            # the stage reads the real guard's grow-only set
+    with pytest.MonkeyPatch.context() as mp:
+        calls = spy(g, mp)
+        result = fragile.run(make_ctx(g.ctx.run_dir, guard=g, scope=g.ctx.scope, intensity=ONE_AT_A_TIME))
+    assert result.state == "done", result.reason
+    assert not [c for c in calls if PAN2 in c[1:]]            # no door ever sees the quiet device
+    assert any(c[0] == "lightread" and c[1] == PAN for c in calls)   # every other device is still read
+    assert row_in(result, PAN2)
+    device = next(d for d in result.counts[fragile.RECORD]["devices"] if PAN2 in d["ips"])
+    assert device["steps_run"] == [] and device["step_log"] == []
+    assert any(s["reason"] == "quiet" for s in device["steps_skipped"])
+
+
 CASES = {"ports": case_ports, "versions": case_versions, "smb": case_smb, "web": case_web,
-         "login": case_login, "tls": case_tls, "ssh": case_ssh, "hv-reads": case_hv_reads}
+         "login": case_login, "tls": case_tls, "ssh": case_ssh, "fragile": case_fragile,
+         "hv-reads": case_hv_reads}
 
 
 def test_5a_dispatch_covers_every_filtered_stage_and_the_hv_reads():
@@ -292,7 +319,9 @@ def test_5a_dispatch_covers_every_filtered_stage_and_the_hv_reads():
 
 
 @pytest.mark.parametrize("stage", sorted(CASES))
-def test_5a_a_seeded_quiet_address_is_left_out_of_every_call(tmp_path, stage):
+def test_5a_a_seeded_quiet_address_is_left_out_of_every_call(tmp_path, request, stage):
+    if stage == "fragile":
+        request.getfixturevalue("wire")           # the real-Guard fragile world (FRAGILE_TIERS_ON, fake wire)
     CASES[stage](tmp_path)
 
 
@@ -364,6 +393,55 @@ def test_5b_ssh_filters_a_mark_between_two_targets_in_the_loop(tmp_path):
     assert result.state == "done"
     assert result.counts["targets"] == 2 and result.counts["checked"] == 1
     assert {"item": DEAD, "why": "quiet"} in result.counts["not_checked"]
+
+
+def test_5b_fragile_filters_a_mark_after_the_first_devices_read(tmp_path, wire, monkeypatch):
+    """§4.5 fragile row: the re-read before each device's first step catches a mark that lands after another device
+    started (one device at a time, longest first): the marked device gets no door call and is recorded quiet."""
+    g = wire_calls(make(tmp_path))
+    build(g)
+    seeded = quiet_guard(tmp_path, [PAN2], mark=False)        # named, not quiet yet
+    g.quiet_set = seeded.quiet_set
+    real_read = guard_mod.lightwire.read
+    marked = []
+
+    def read(ip, port, kind, **kw):
+        answer = real_read(ip, port, kind, **kw)
+        if not marked:
+            marked.append(ip)
+            seeded.quiet(PAN2, "no_answer")                    # the mark lands during the first device's first read
+        return answer
+
+    monkeypatch.setattr(guard_mod.lightwire, "read", read)
+    calls = spy(g, monkeypatch)
+    result = fragile.run(make_ctx(g.ctx.run_dir, guard=g, scope=g.ctx.scope, intensity=ONE_AT_A_TIME))
+    assert result.state == "done", result.reason
+    assert marked and marked[0] != PAN2                        # PAN is read first, then the mark lands
+    assert not [c for c in calls if PAN2 in c[1:]]             # caught by the per-device re-read, never refused
+    assert any(c[0] == "lightread" and c[1] == PAN for c in calls)
+    assert row_in(result, PAN2)
+
+
+def test_5b_fragile_a_final_check_owed_before_a_mark_still_runs(tmp_path, wire, monkeypatch):
+    """B1(A): a final check owed for a template call that may have started is never dropped for a mark that lands
+    afterwards: the device was touched, so its own safety check still runs (only new steps are filtered)."""
+    g = wire_calls(make(tmp_path))
+    build(g)
+    seeded = quiet_guard(tmp_path, [PAN], mark=False)         # named, not quiet yet
+    g.quiet_set = seeded.quiet_set
+    real = g.tiernuclei
+
+    def tiernuclei(ip, port, paths):
+        out = real(ip, port, paths)
+        seeded.quiet(PAN, "no_answer")                         # the mark lands after the call started
+        return out
+
+    monkeypatch.setattr(g, "tiernuclei", tiernuclei)
+    calls = spy(g, monkeypatch)
+    result = fragile.run(make_ctx(g.ctx.run_dir, guard=g, scope=g.ctx.scope, intensity=ONE_AT_A_TIME))
+    assert result.state == "done", result.reason
+    assert any(c[0] == "tiernuclei" and c[1] == PAN for c in calls)
+    assert any(c[0] == "final_check" and c[1] == PAN for c in calls)   # owed, so it still runs
 
 
 # --- 5c: the structural invariant ----------------------------------------------------------------------------------
