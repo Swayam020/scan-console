@@ -760,13 +760,13 @@ def test_site_yml_listen_is_a_strict_off_by_default_switch(tmp_path):
 
 
 def test_the_run_schema_is_one_nine_and_keeps_the_listen_summary(tmp_path):
-    # listen arrived in 1.8 (NEXT 495); NEXT 343 T8 appended its fragile fields as 1.9, so the engine writes 1.9
-    assert RUN_SCHEMA == "1.9"
+    # listen arrived in 1.8 (NEXT 495); NEXT 343 T8 appended its fragile fields as 1.9 and NEXT 624c2 self_fix as 1.10
+    assert RUN_SCHEMA == "1.10"
     state = new_state()
     state.listen = {"setting": False, "state": "off", "reason": None, "devices": 0, "chunks": 0}
     state.save(tmp_path)
     assert RunState.load(tmp_path).listen == state.listen
-    assert json.loads((tmp_path / "run.json").read_text())["schema_version"] == "1.9"
+    assert json.loads((tmp_path / "run.json").read_text())["schema_version"] == "1.10"
 
 
 # --- no capture outlives the engine (§6.6) -------------------------------------------------------

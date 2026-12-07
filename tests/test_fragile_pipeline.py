@@ -72,7 +72,7 @@ def test_standard_and_full_run_it_quick_does_not():
 
 
 def test_run_json_carries_the_fragile_record():
-    assert run_mod.RUN_SCHEMA == "1.9"   # NEXT 343 T8: 1.9 (1.8 is NEXT 495's listen)
+    assert run_mod.RUN_SCHEMA == "1.10"   # NEXT 343 T8: 1.9 (1.8 is NEXT 495's listen); 1.10 is NEXT 624c2's self_fix
     assert {"fragile", "fragile_settings"} <= {f.name for f in run_mod.dataclass_fields(RunState)}
     assert RunState.__dataclass_fields__["fragile_settings"].default is None
     src = (REPO / "scanengine" / "run.py").read_text().splitlines()
