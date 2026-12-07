@@ -34,6 +34,7 @@ from __future__ import annotations
 import heapq
 import math
 
+from scanengine import guard
 from scanengine.intensity import (Intensity, NMAP_HOSTGROUP_MAX, naabu_rate, nmap_lone_rate,
                                   nuclei_rl, slots_of, tls_parallel_of)
 
@@ -279,14 +280,16 @@ FRAGILE_SWEEP_S_PER_PORT = 2
 FRAGILE_WORKERS = 8                     # spec 6: "over 8 workers"; the spec's ceiling is 16
 FRAGILE_WORKERS_CEILING = 16
 FRAGILE_BUDGET_MINUTES = 5              # site.yml fragile_budget_minutes default (spec 5.3)
-FRAGILE_BOUND_EXTRA_S = 100             # 60 s step + 10 s pause + 30 s final check past the budget (spec 6 worst case)
+# The guard's derived overhead (NEXT 343 T8 r2): its own work can add LIGHT_GAP_S + lightwire.WALL_S + TIER_CALL_S
+# + healthjudge.FINAL_DELAY_S + healthjudge.FINAL_WALL_S = 0.5 + 10 + 60 + 10 + 30 = 110.5 seconds past the budget.
+FRAGILE_BOUND_EXTRA_S = guard.TIER_PHASE_OVERHEAD_S
 
 
 def fragile_bound_s(budget_minutes=FRAGILE_BUDGET_MINUTES) -> int:
-    """The phase's worst case in seconds on any network size: `fragile_budget_minutes` x 60 + 100 (spec 6; 400 s = 6 min 40 s
-    at the default). A budget that is not a whole number of minutes from 1 to 60 reads as the default."""
+    """The phase's worst case in seconds on any network size: `fragile_budget_minutes` x 60 + 110.5 (spec 6; 410.5 s ≈
+    6 min 50 s at the default). A budget that is not a whole number of minutes from 1 to 60 reads as the default."""
     ok = isinstance(budget_minutes, int) and not isinstance(budget_minutes, bool) and 1 <= budget_minutes <= 60
-    return (budget_minutes if ok else FRAGILE_BUDGET_MINUTES) * 60 + FRAGILE_BOUND_EXTRA_S
+    return int((budget_minutes if ok else FRAGILE_BUDGET_MINUTES) * 60 + FRAGILE_BOUND_EXTRA_S)
 
 
 def _fragile(c: dict, i: Intensity) -> int | None:

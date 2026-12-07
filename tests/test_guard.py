@@ -2551,10 +2551,12 @@ def test_624a_a_floor_never_raises_a_start_value_under_one(ctx, tmp_path):
 
 def test_624a_self_fix_stages_are_the_pipeline_stages_plus_hv():
     """Nit 6: SELF_FIX_STAGES is pipeline.STAGE_ORDER plus "hv"; a stage added there (623b) is caught here, not by a
-    ValueError at the first audit_self_fix(stage=...)."""
+    ValueError at the first audit_self_fix(stage=...). Exception: fragile (NEXT 343 T8) is a gated tier-reading stage
+    that does not participate in the self-fix system."""
     from scanengine import guard as guard_mod
     from scanengine import pipeline
-    assert guard_mod.SELF_FIX_STAGES == (*pipeline.STAGE_ORDER, "hv")
+    stages_minus_fragile = tuple(s for s in pipeline.STAGE_ORDER if s != "fragile")
+    assert guard_mod.SELF_FIX_STAGES == (*stages_minus_fragile, "hv")
 
 
 @FUZZ
