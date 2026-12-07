@@ -52,6 +52,7 @@ give_up_budget, give_up_stopped (one row per socket, with the call it stopped in
 import contextlib
 import subprocess
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
@@ -64,6 +65,7 @@ import json
 from scanengine import giveups, webcarry, webgroup
 from scanengine.grammar import NUCLEI_RAW_KEYS
 from scanengine.intensity import slots_of
+from scanengine.estimate import estimate as stage_estimate
 
 from scanengine.nuclei_pass_a import (
     PASS_A_DETECT,
@@ -612,6 +614,7 @@ def run(ctx: StageContext) -> StageResult:
     if not httpx and not nuclei:
         return StageResult("skipped", reason=f"{unusable_reason(ctx, 'httpx')}; "
                                              "this profile does not run nuclei")
+    stage_t0 = time.monotonic()  # NEXT 641b: track elapsed for web estimate revision
     # fragile hosts get discovery and port listing only, never a web probe
     keep = lambda table: {ip: v for ip, v in (table or {}).items()  # noqa: E731
                           if not ctx.scope.is_fragile(ip)}
@@ -732,6 +735,13 @@ def run(ctx: StageContext) -> StageResult:
                                                if webcarry.line_service_url(o) in plan.carried),
                    "carried_other_findings": sum(1 for o in lines
                                                  if webcarry.line_service_url(o) not in plan.carried)}
+        # NEXT 641b: revise web estimate once carry planning shows how many services to really scan
+        if plan.carried:  # only revise when some were carried (plan.scan is fewer than original)
+            elapsed = int(time.monotonic() - stage_t0)
+            revised = stage_estimate("web", {"services": len(plan.scan), "web_split": per_device},
+                                     ctx.intensity)
+            if revised is not None:
+                ctx.revise_estimate(elapsed + revised)
         if ctx.full_web:
             counts["full_web"] = True
         elif not plan.carried and why:

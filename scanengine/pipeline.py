@@ -356,7 +356,19 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             _stage.counts = dict(counts) | _extra
             _state.save(_dir)
 
+        def revise_estimate(seconds, _stage=stage, _state=state, _dir=ctx.run_dir, _extra=extra):
+            """NEXT 641b: let a stage revise its own estimate (e.g., once web carry plan is known)."""
+            if not isinstance(seconds, int) or seconds < 0:
+                return   # int >= 0 only; ignore anything else, never raise into the stage
+            if "estimate_first_s" not in _extra:
+                _extra["estimate_first_s"] = _extra.get("estimate_s")
+            _extra["estimate_s"] = seconds
+            _extra["estimate_revised"] = "carry"
+            _stage.counts = dict(_stage.counts or {}) | _extra
+            _state.save(_dir)
+
         ctx.report_counts = report_counts
+        ctx.revise_estimate = revise_estimate
         t0 = _monotonic()
         _attempt(stage, lambda: registry[name](ctx))
         if name in BUDGET_COUNTED:

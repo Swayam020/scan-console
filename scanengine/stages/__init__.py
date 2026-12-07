@@ -28,6 +28,11 @@ def _noop_counts(_counts: dict) -> None:
     return None
 
 
+def _noop_revise_estimate(_seconds: int) -> None:
+    """Default no-op for revise_estimate hook (NEXT 641b)."""
+    return None
+
+
 @dataclass
 class StageContext:
     run_dir: Path
@@ -62,6 +67,8 @@ class StageContext:
     tls_parallel_source: str = "default"
     # pipeline sets this so a long-running stage can write counts into run.json mid-stage
     report_counts: Callable[[dict], None] = _noop_counts
+    # NEXT 641b: revise the stage-start estimate from inside the stage (e.g., once web carry plan is known)
+    revise_estimate: Callable[[int], None] = _noop_revise_estimate
     # site nuclei-templates root; Pass A walks it only to log the live selected count
     templates_dir: Path | None = None
     # incremental web (scanengine.webcarry): the profile's name, for the same-profile baseline

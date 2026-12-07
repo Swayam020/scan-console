@@ -323,7 +323,12 @@ _MODELS = {"discover": _discover, "ports": _ports, "versions": _versions, "web":
 # per-service SQLite work dominates, and a service only exists on a host with an open port, so
 # `with_open` is the count this model follows (a share of the open hosts, as versions/web/tls do).
 # The stage records its own split (inventory_build_s / lookup_s) so this can be re-measured.
-VULNS_S_PER_OPEN_HOST = 380 / 62
+# Old point (30 Nov): 380 s for 62 open hosts (older KB). NEXT 641b: the lookup is a near-fixed cost.
+# Run A (7 Dec): 10 s actual for 56 services (unknown host count), lookup_s 10.20, inventory_build_s 0.057.
+# Run B (7 Dec): 11 s actual for 70 services (unknown host count), lookup_s 10.30.
+# Model: VULNS_S_BASE (10 s) + 0.2 s per open host (both office runs within 2x).
+VULNS_S_BASE = 10
+VULNS_S_PER_OPEN_HOST = 0.2
 
 
 def _vulns(c: dict, i: Intensity) -> int | None:
@@ -331,7 +336,7 @@ def _vulns(c: dict, i: Intensity) -> int | None:
     if hosts is None:
         return None
     # even an empty lookup opens the KB and builds the inventory: never a 0 s estimate
-    return max(1, math.ceil(hosts * VULNS_S_PER_OPEN_HOST))
+    return max(1, math.ceil(VULNS_S_BASE + hosts * VULNS_S_PER_OPEN_HOST))
 
 
 _MODELS = {"discover": _discover, "ports": _ports, "versions": _versions, "web": _web, "tls": _tls, "fragile": _fragile,
