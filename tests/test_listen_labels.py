@@ -136,6 +136,34 @@ def test_analyse_writes_seen_and_findings_are_identical(tmp_path):
     assert result_h["devices"] == result_w["devices"] == 1           # §9.3: a seen-only row adds no device
 
 
+def test_fixture_names_never_written_to_any_output(tmp_path):
+    """MINOR-4: spec test 10 re-run - fixture names stay in listen.json, nowhere else."""
+    # Plant fixture names in every ignored key
+    hostile = {"ip": "192.0.2.99", "class_hint": "printer", "hint_reason": "printer-service", "sources": ["arp"],
+               "name": "Alice-iPhone", "names": ["DESKTOP-AB12CD"], "txt": "TXT-MODEL-HERE",
+               "server": "SERVER-NAME", "services": [{"port": 80}], "mac": "00:11:22:33:44:55"}
+    run_dir = rc.plant(tmp_path, artefacts=rc.run_files({"listen.json": _listen([hostile])}))
+    # Run analyse
+    analyse(run_dir, _config(tmp_path), make_scope(["192.0.2.0/24"]), {}, "192.0.2.0/24", "standard",
+            devices=[rc.device("192.0.2.99")])
+    # Run the report
+    site = _site(tmp_path)
+    ctx = build_context(run_dir, site, rc.NOW)
+    main = r5.text(render_main(ctx))
+    annex = r5.text(render_annex(ctx))
+    # Grep every output: none should have any fixture name
+    outputs = [
+        ("inventory.json", (run_dir / "inventory.json").read_text()),
+        ("findings.json", (run_dir / "findings.json").read_text()),
+        ("main HTML", main),
+        ("annex HTML", annex),
+    ]
+    forbidden = ("Alice-iPhone", "DESKTOP-AB12CD", "TXT-MODEL-HERE", "SERVER-NAME", "00:11:22:33:44:55")
+    for name, text in outputs:
+        for bad in forbidden:
+            assert bad not in text, f"{name} contains forbidden fixture string '{bad}'"
+
+
 def test_only_the_listener_and_the_analyse_loader_read_listen_json():
     """MINOR-3: walk scanengine/ and app/; flag any Constant 'listen.json' and LISTEN_FILE outside the allow-list."""
     allowed = {"scanengine/listen.py", "scanengine/seenview.py"}
