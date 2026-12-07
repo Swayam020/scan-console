@@ -319,6 +319,39 @@ def test_winreg_marks_a_host_quiet_after_the_first_host_call(tmp_path):
     assert not [k for k in result.counts if k.startswith("failed_")]
 
 
+def test_winreg_quiet_mid_loop_is_neither_attempted_nor_in_the_reason(tmp_path):
+    """N1 (623b quiet review): `attempted` and the "N of M hosts not read" reason name only hosts
+    actually tried. A host the per-host re-read finds quiet after the first call is a not_checked
+    row: it is never called, never counted as attempted, and never part of the reason's M (the
+    stage-start filter already leaves its hosts out of both)."""
+    d = sub_run(tmp_path, "winreg-mid-quiet")
+    plant_ports(d, OTHER, LATE)
+    real = quiet_guard(tmp_path, [LATE], mark=False)
+    state = DeferredQuiet(real)
+
+    def handler(tool, args, log_name):
+        ip = args[args.index("--target") + 1]
+        if ip == OTHER:                       # the mark lands mid-stage, through the real Guard
+            real.quiet(LATE, "no_answer")
+            state.on = True
+        failed = ip == OTHER
+        (d / args[args.index("--out") + 1]).write_text(json.dumps(record(
+            ip, ok=not failed, error="auth-failed" if failed else None,
+            started=False)), encoding="utf-8")
+        return 0
+
+    guard = FakeGuard(d, handler=handler)
+    guard.quiet_set = state
+    ctx = winreg_stage(d, guard, creds=winreg_creds(winreg_secret(tmp_path, "winreg-mid-secret")),
+                       eng=engagement(f"{OTHER}/32", f"{LATE}/32"))
+    result = winreg_ran(ctx)
+    assert result.state == "done", result
+    assert not argv_mentions(guard, LATE) and argv_mentions(guard, OTHER)
+    assert row_in(result, LATE)
+    assert result.counts["attempted"] == 1
+    assert result.reason == "1 of 1 hosts not read (auth-failed: 1)"
+
+
 def test_winreg_gate_refusal_is_a_quiet_row_and_the_next_host_is_called(tmp_path):
     """§4.5/§5: quiet_set reads empty before every call, but the gate refuses one host with QuietRefused.
     That host is a not_checked quiet row, never "timeout" or a failed host, and the next host is called."""

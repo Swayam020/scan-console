@@ -11,6 +11,7 @@ hosts, exactly as cli.py builds the real guard's (review F10). Synthetic host ad
 an invented account and a planted password.
 """
 import json
+import os
 import subprocess
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -450,3 +451,24 @@ def test_the_reason_lists_each_failure_by_kind(run, secret):
     assert got.counts["failed_auth_failed"] == 1
     assert got.counts["failed_access_denied"] == 1
     assert all(type(value) is int for value in got.counts.values())
+
+
+def test_the_live_feed_tails_the_winreg_stages_per_host_logs(tmp_path):
+    """M1 (623b merge): the console's live feed reads `STAGE_LOGS["winreg"]`, one log per host, and
+    tails them oldest file first, so it shows the host the reader is working now. The merge dropped
+    the only test pinning this (plan m6b-win Task 8); the `versions` one-line entry pin alone would
+    not prove feedview reads it, so this drives feedview.stage_logs as the console does (:598)."""
+    from app import feedview
+    from app.manager import STAGE_LOGS
+
+    logs = tmp_path / "winreg"
+    logs.mkdir()
+    older, newer = logs / "192.0.2.20.log", logs / "192.0.2.21.log"
+    older.write_text("192.0.2.20: no remote registry\n", encoding="utf-8")
+    newer.write_text("192.0.2.21: remote registry started\n", encoding="utf-8")
+    os.utime(older, (1_760_000_000, 1_760_000_000))
+    os.utime(newer, (1_760_000_300, 1_760_000_300))
+
+    assert "winreg/*.log" in STAGE_LOGS["winreg"]
+    assert feedview.stage_logs(tmp_path)["winreg"] == [
+        "192.0.2.20: no remote registry", "192.0.2.21: remote registry started"]

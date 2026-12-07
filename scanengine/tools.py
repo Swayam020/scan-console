@@ -24,8 +24,10 @@ RAW_TOOLS = {"nmap", "naabu", "arp-scan"}
 # [interpreter, script, *args]; grammar.forced_before carries the script). The value names the
 # interpreter family `find_impacket_python` looks for; the reader needs NetExec's impacket.
 SCRIPT_TOOLS = {"winreg-inv": "impacket-python"}
-# A site with no `cred:` block must never see these in the dashboard's missing-tools line: the
-# reader is the one tool a run only needs when the site and its approval ask for it.
+# Informational: the reader(s) a run only needs when the site and its approval ask for it (the one
+# tool a site with no `cred:` block never needs). Nothing in production reads it since the
+# dashboard's missing-tools line was removed; it is kept as the marker a doctor or console check may
+# use, and its value is pinned by tests/test_tools.py.
 CREDENTIALED_TOOLS = ("winreg-inv",)
 # The tools a stage calls: since M5, every tool in BINARIES, plus the script tools. Only these are
 # a gap worth a console warning (a test keeps this in step with the guard.call sites in stages/).
