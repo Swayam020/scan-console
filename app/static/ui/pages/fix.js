@@ -121,7 +121,7 @@ export const view = {
       !d.ranRan && !d.s.phase.live ? 'No fixes could be ranked.' : 'No fixes in the plan.';   // review d4d5693c SHOULD-2
     const kev = d.ranRan && d.kevOff ? ` ${k.model.KEV_MISSING_WORDS}.` : d.ranRan && d.kevN ? ` ${numWord(d.kevN)} ${d.kevN === 1 ? 'is for a flaw' : 'are for flaws'} attackers already use: start at the top.` : '';
     const held = d.ranRan ? heldWords(n, d.kevN, d.kevHeld, numWord) : '';   // NEXT 325b r1 SHOULD-2
-    const possible = d.ranRan && d.kevPos ? ` ${numWord(d.kevPos)} may be for ${d.kevPos === 1 ? 'a flaw' : 'flaws'} attackers already use (version banner only, not confirmed).` : '';   // NEXT 641a r4/r5: One/Two/N may be, as the is-for clause numbers
+    const possible = d.ranRan && d.kevPos ? ` ${numWord(d.kevPos)} may be for ${d.kevPos === 1 ? 'a flaw' : 'flaws'} attackers already use (not confirmed).` : '';   // NEXT 641a r4/r5: One/Two/N may be, as the is-for clause numbers
     return `<p class="fx-kicker">Fix first · ${esc(k.where)}${end ? ` · <b class="fx-end">${esc(end)}</b>` : ''}</p>
       <h1 class="fx-h">${n ? `<span class="hl">${esc(first)}</span>` : esc(first)}</h1>
       <p class="fx-sub">One ranked plan: known-exploited first, then by level, confirmed before not confirmed, with what to do and how many devices each fix reaches.${esc(kev)}${esc(held)}${esc(possible)}</p>`;

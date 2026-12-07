@@ -58,6 +58,9 @@ SIEM_MEANS = "A device the SIEM does not see cannot raise an alert when it is at
 MEANS_BY_RULE = dict.fromkeys(("tier0-no-agent", "agent-not-reporting", "agent-status-unknown", "windows-no-agent"),
                               SIEM_MEANS)
 KEV_MEANS = "Attackers are already using this flaw (it is on CISA's list of known exploited vulnerabilities)."
+# NEXT 641a r6 (pen ruling): a possible-KEV fix (report_plan.possibleKev, not confirmedKev) says it may be on the list;
+# an item in no KEV bucket says neither sentence
+POSSIBLE_KEV_MEANS = "It may be a flaw attackers already use (not confirmed)."
 # NEXT 317 (pen 1 Dec, DECIDE-NIGHT-30N 22): what Confirmed means, one string (catalog.js CONFIRMED_WORDS is the twin, pinned
 # py == js). Every confirmed row today is `distro`: the package build the service's banner reports, which the vendor's security
 # data lists as affected; nothing reads what is installed, so no Confirmed sentence says "installed" (only an inside-read source
@@ -138,7 +141,7 @@ def _headline(run_state: str, ran: bool, findings: list, n: int, k: int, h: int 
               else f" {num_word(k)} {_pl(k, 'is for a flaw', 'are for flaws')} attackers already use.")
     # NEXT 641a r4: plural "One/Two/N may be" for possible KEV
     possible_clause = ("" if not kp else f" {num_word(kp)} {_pl(kp, 'may be for a flaw', 'may be for flaws')}"
-                       f" attackers already use (version banner only, not confirmed).")
+                       f" attackers already use (not confirmed).")
     return {"lead": "", "hl": first, "rest": second + held_words(n, k, h) + possible_clause}
 
 
@@ -154,9 +157,12 @@ def _means(it) -> str:
     is: a CVE match says confirmed or likely; a rule finding that rests on a banner (plan.js `sure` false) says possible."""
     out = [MEANS_BY_RULE.get(it.key[2:]) if it.kind == "finding" else None]
     out = [out[0] or LEVEL_MEANS.get(it.level, LEVEL_MEANS["unknown"])]
-    # NEXT 641a r4: only confirmed KEV says "Attackers are already using this flaw"
+    # NEXT 641a r4: only confirmed KEV says "Attackers are already using this flaw"; r6 (pen): a possible-KEV item says it
+    # may be one instead; an item in no KEV bucket says neither (review 3166e8a4 minor 2)
     if it.confirmedKev:
         out.append(KEV_MEANS)
+    elif it.possibleKev:
+        out.append(POSSIBLE_KEV_MEANS)
     if it.kind == "vuln" or not it.sure:
         out.append(SURE_MEANS if it.sure else LIKELY_MEANS if it.kind == "vuln" else BANNER_MEANS)
     return " ".join(out)

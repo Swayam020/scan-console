@@ -234,7 +234,7 @@ export function mount(host, feed, ctx) {
     const second = !k ? '' : k === n ? (n === 1 ? ' It is for a flaw attackers already use.' : ` ${n === 2 ? 'Both' : 'All'} are for flaws attackers already use.`)
       : ` ${numWord(k)} ${k === 1 ? 'is for a flaw' : 'are for flaws'} attackers already use.`;
     // NEXT 641a r4: possible clause when there are KEV items that are not confirmed-tier
-    const possible = !kp ? '' : ` ${numWord(kp)} may be for ${kp === 1 ? 'a flaw' : 'flaws'} attackers already use (version banner only, not confirmed).`;   // NEXT 641a r4/r5: One/Two/N may be, as the is-for clause numbers
+    const possible = !kp ? '' : ` ${numWord(kp)} may be for ${kp === 1 ? 'a flaw' : 'flaws'} attackers already use (not confirmed).`;   // NEXT 641a r4/r5: One/Two/N may be, as the is-for clause numbers
     return `<h1 class="hm-h">${hl(first)}${esc(second + planMod.heldWords(n, k, h, numWord) + possible)}</h1>`;
   }
   // what is listed apart is the possible tier, each row with its reason (VULN-ACCURACY-29N: banner only, distro-patched, SSH

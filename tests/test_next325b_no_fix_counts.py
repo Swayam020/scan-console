@@ -237,7 +237,7 @@ def test_a_confirmed_non_kev_row_never_holds_a_likely_kev_row():
     """Review finding 2: [confirmed non-KEV high, likely KEV high] -> possible, not held."""
     rest, (k, h, kp) = _buckets([], [_distro("CVE-2026-0001", cvss=8.0, kev=False), _likely("CVE-2026-0002", cvss=8.0)])
     assert (k, h, kp) == (0, 0, 1) and "no fix is released yet" not in rest, rest
-    assert "One may be for a flaw attackers already use (version banner only, not confirmed)." in rest, rest
+    assert "One may be for a flaw attackers already use (not confirmed)." in rest, rest
 
 
 def test_a_banner_kev_with_no_fix_is_in_no_bucket():
@@ -291,9 +291,9 @@ def _js_buckets(findings, rows):
 def test_the_console_counts_and_says_the_possible_clause():
     """JS twins of the review's inputs plus the One/Two wording, over the same real plan.js/feed as the console."""
     one = _js_buckets([_banner_finding()], [_banner("CVE-2099-0001")])
-    assert (one["kevPossible"], one["kevPos"]) == (1, 1) and "One may be for a flaw attackers already use (version banner only, not confirmed)." in one["head"], one
+    assert (one["kevPossible"], one["kevPos"]) == (1, 1) and "One may be for a flaw attackers already use (not confirmed)." in one["head"], one
     both = _js_buckets([_banner_finding()], [_banner("CVE-2099-0001"), _likely("CVE-2026-0003", device="192.0.2.21", port=443)])
-    assert (both["kevPossible"], both["kevPos"]) == (2, 2) and "Two may be for flaws attackers already use (version banner only, not confirmed)." in both["head"], both
+    assert (both["kevPossible"], both["kevPos"]) == (2, 2) and "Two may be for flaws attackers already use (not confirmed)." in both["head"], both
     isfor = _js_buckets([], [_distro("CVE-2026-0001", cvss=5.5), _likely("CVE-2026-0002", cvss=9.6)])
     assert (isfor["kevPossible"], isfor["kevPos"]) == (0, 0) and "may be" not in isfor["head"], isfor
     nofix = _js_buckets([_banner_finding()], [_banner("CVE-2099-0001", status=NOFIX)])
