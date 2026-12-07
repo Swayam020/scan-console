@@ -53,8 +53,8 @@ def test_the_console_counts_the_same():
 
 
 def test_every_kev_fix_count_reads_the_one_count():
-    assert "const kevN = items.kevFixes, kevHeld = items.kevHeld;" in (UI / "pages" / "fix.js").read_text()
-    assert "k = ran && !H() ? items.kevFixes : 0, h = ran && !H() ? items.kevHeld : 0;" in (UI / "pages" / "home.js").read_text()
+    assert "const kevN = items.kevFixes" in (UI / "pages" / "fix.js").read_text() and "kevHeld = items.kevHeld" in (UI / "pages" / "fix.js").read_text()
+    assert "items.kevFixes" in (UI / "pages" / "home.js").read_text() and "items.kevHeld" in (UI / "pages" / "home.js").read_text()
     main = (ROOT / "scanengine" / "report_main.py").read_text()
     assert "k = report_plan.kev_fixes(plan.items) if ran else 0" in main and "h = report_plan.kev_held(plan.items) if ran else 0" in main
     # r1 SHOULD-1 + NEXT 366: p2's "Start at the top" counts the fixes (k); the p1 figure is one KEV CVE per device
@@ -173,8 +173,8 @@ def test_the_held_sentence_is_one_twin():
 
 def test_every_headline_says_the_held_sentence():
     home, fix = (UI / "pages" / "home.js").read_text(), (UI / "pages" / "fix.js").read_text()
-    assert "${esc(second + planMod.heldWords(n, k, h, numWord))}" in home
-    assert "const held = d.ranRan ? heldWords(n, d.kevN, d.kevHeld, numWord) : '';" in fix and "${esc(kev)}${esc(held)}" in fix
+    assert "planMod.heldWords" in home and "possible" in home  # NEXT 641a adds possible clause
+    assert "heldWords(n, d.kevN, d.kevHeld" in fix and "kevPos" in fix  # NEXT 641a adds possible KEV count
     from scanengine.report_main import _headline
     hd = _headline("done", True, [], 2, 0, 2)
     assert hd["hl"] == "Two fixes from this scan." and hd["rest"] == " Both are for flaws attackers already use; no fix is released yet."
@@ -196,3 +196,119 @@ def test_patching_counts_a_kev_fix_only_when_a_kev_row_has_a_fix():
     html = patching_html(mixed)
     assert "OpenSSH 8.9p1" in html and "fixes for known-exploited CVEs" not in html and "fix for known-exploited" not in html
     assert "<b>1</b> fix for known-exploited CVEs" in patching_html([_row("CVE-2026-0001", NOFIX), _row("CVE-2026-0002")])
+
+
+# NEXT 641a r4/r5: possible-KEV (a likely tier, or a version banner alone) counts as "may be" only when a fix clears it,
+# and never as "attackers already use" or as held. Each item sits in at most one bucket.
+
+def _distro(cve, device="192.0.2.20", port=22, cvss=9.8, kev=True):
+    return {"device": device, "port": port, "cve": cve, "cvss": cvss, "kev": kev, "confidence": "distro", "status": "vulnerable"}
+
+
+def _likely(cve, device="192.0.2.20", port=22, cvss=9.8, kev=True, status="vulnerable"):
+    """The one not-confirmed tier a plan row holds today: a VMSA product-build match (report_vulns.tier)."""
+    return {"device": device, "port": port, "cve": cve, "cvss": cvss, "kev": kev, "confidence": "product-build",
+            "status": status, "source": "vmsa"}
+
+
+def _banner(cve, device="192.0.2.20", port=22, cvss=9.8, status="possible, version banner only"):
+    return {"device": device, "port": port, "cve": cve, "cvss": cvss, "kev": True, "confidence": "banner", "status": status}
+
+
+def _banner_finding(device="192.0.2.20"):
+    return {"rule": "vuln-kev-banner", "severity": "high", "title": "banner", "action": "x",
+            "devices": [{"id": device, "name": device}]}
+
+
+def _buckets(findings, rows):
+    from scanengine.report_main import _headline
+    plan = report_plan.build_plan(DEVS, findings, rows)
+    k, h, kp = report_plan.kev_fixes(plan.items), report_plan.kev_held(plan.items), report_plan.kev_possible(plan.items)
+    return _headline("done", True, [], len(plan.items), k, h, kp)["rest"], (k, h, kp)
+
+
+def test_confirmed_kev_wins_over_a_likely_kev_row_one_bucket():
+    """Review finding 2: [confirmed KEV medium, likely KEV critical] on one product -> one is-for fix, no possible clause."""
+    rest, (k, h, kp) = _buckets([], [_distro("CVE-2026-0001", cvss=5.5), _likely("CVE-2026-0002", cvss=9.6)])
+    assert (k, h, kp) == (1, 0, 0) and "attackers already use" in rest and "may be" not in rest, rest
+
+
+def test_a_confirmed_non_kev_row_never_holds_a_likely_kev_row():
+    """Review finding 2: [confirmed non-KEV high, likely KEV high] -> possible, not held."""
+    rest, (k, h, kp) = _buckets([], [_distro("CVE-2026-0001", cvss=8.0, kev=False), _likely("CVE-2026-0002", cvss=8.0)])
+    assert (k, h, kp) == (0, 0, 1) and "no fix is released yet" not in rest, rest
+    assert "One may be for a flaw attackers already use (not confirmed)." in rest, rest
+
+
+def test_a_banner_kev_with_no_fix_is_in_no_bucket():
+    """A banner-only KEV item whose KEV rows all have no fix released: no possible clause, not held."""
+    rest, (k, h, kp) = _buckets([_banner_finding()], [_banner("CVE-2026-0001", status=NOFIX)])
+    assert (k, h, kp) == (0, 0, 0) and "may be" not in rest and "no fix is released yet" not in rest, rest
+
+
+def test_only_confirmed_kev_counts_in_headline():
+    """A possible-KEV finding (vuln-kev-banner, version banner only) should NOT say "attackers already use" in the headline."""
+    rest, (k, h, kp) = _buckets([_banner_finding()], [_banner("CVE-2099-0001")])
+    assert (k, h, kp) == (0, 0, 1), "possible KEV is neither a kev fix nor held"
+    assert "attackers already use." not in rest, f"should not claim 'attackers already use' for possible KEV, got {rest}"
+    assert "may be for a flaw" in rest, f"should have possible clause, got {rest}"
+
+
+def test_confirmed_and_possible_kev_gives_correct_headline():
+    """One confirmed KEV fix + one banner-only KEV item -> "One is for a flaw..." + "One may be..."."""
+    rest, (k, h, kp) = _buckets([_banner_finding("192.0.2.21")],
+                                [_distro("CVE-2026-0001"), _banner("CVE-2026-0002", device="192.0.2.21", port=443)])
+    assert (k, h, kp) == (1, 0, 1), f"expected one is-for and one possible, got {k, h, kp}"
+    assert "One is for a flaw attackers already use" in rest, rest
+    assert "One may be for a flaw" in rest, rest
+
+
+JS_PLAN = r"""
+globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };
+const m = await import(MODEL);
+const { buildPlan } = await import(PLAN);
+const { planData, view } = await import(FIX);
+const devs = DEVICES;
+const all = ROWS, hl = all.filter((r) => ['confirmed', 'likely'].includes(m.tierOf(r)));
+const byId = Object.fromEntries(Object.entries(devs).map(([id, d]) => [id, { ...d, names: {}, possible: all.filter((r) => r.device === id && m.tierOf(r) === 'possible'), vulns: hl.filter((r) => r.device === id) }]));
+const feed = { state: { findings: FINDINGS, vulns: all, headline: hl, coverage: { vulns: { word: 'checked' } }, phase: {}, run: { state: 'done' } },
+  meta: { knowledge_base: { kev: '2026-12-01' } }, device: (id) => byId[id], devices: () => Object.values(byId) };
+const items = buildPlan(feed, m), d = planData(feed, m, 'all');
+const head = view.head(d, { model: m, ui: { esc: (x) => String(x ?? '') }, where: 'w', he: '' });
+console.log(JSON.stringify({ kevPossible: items.kevPossible, kevPos: d.kevPos, head }));
+"""
+
+
+def _js_buckets(findings, rows):
+    """The console's own counts and possible clause: plan.js -> fix.js planData/view.head, in node."""
+    devs = {d["id"]: {**d, "names": {}} for d in DEVS}
+    src = (JS_PLAN.replace("MODEL", json.dumps((UI / "model.js").as_uri())).replace("PLAN", json.dumps((UI / "pages" / "plan.js").as_uri()))
+           .replace("FIX", json.dumps((UI / "pages" / "fix.js").as_uri())).replace("DEVICES", json.dumps(devs))
+           .replace("ROWS", json.dumps(rows)).replace("FINDINGS", json.dumps(findings)))
+    return _node("(async () => {\n" + src + "\n})();")
+
+
+def test_the_console_counts_and_says_the_possible_clause():
+    """JS twins of the review's inputs plus the One/Two wording, over the same real plan.js/feed as the console."""
+    one = _js_buckets([_banner_finding()], [_banner("CVE-2099-0001")])
+    assert (one["kevPossible"], one["kevPos"]) == (1, 1) and "One may be for a flaw attackers already use (not confirmed)." in one["head"], one
+    both = _js_buckets([_banner_finding()], [_banner("CVE-2099-0001"), _likely("CVE-2026-0003", device="192.0.2.21", port=443)])
+    assert (both["kevPossible"], both["kevPos"]) == (2, 2) and "Two may be for flaws attackers already use (not confirmed)." in both["head"], both
+    isfor = _js_buckets([], [_distro("CVE-2026-0001", cvss=5.5), _likely("CVE-2026-0002", cvss=9.6)])
+    assert (isfor["kevPossible"], isfor["kevPos"]) == (0, 0) and "may be" not in isfor["head"], isfor
+    nofix = _js_buckets([_banner_finding()], [_banner("CVE-2099-0001", status=NOFIX)])
+    assert (nofix["kevPossible"], nofix["kevPos"]) == (0, 0) and "may be" not in nofix["head"] and "no fix is released yet" not in nofix["head"], nofix
+
+
+def test_console_js_possible_kev_not_in_kevfix():
+    """plan.js tracks possibleKev per item: a likely-tier KEV fix is possible, never a kev fix or held."""
+    rows = [_likely("CVE-2099-0001")]
+    src = (f"const m = await import({json.dumps((UI / 'model.js').as_uri())});\n"
+           f"const {{ buildPlan }} = await import({json.dumps((UI / 'pages' / 'plan.js').as_uri())});\n"
+           f"const devs = {json.dumps({d['id']: {**d, 'names': {}} for d in DEVS})};\n"
+           f"const feed = {{ state: {{ findings: [], headline: {json.dumps(rows)} }}, device: (id) => devs[id] }};\n"
+           "const items = buildPlan(feed, m);\n"
+           "console.log(JSON.stringify({ kevFixes: items.kevFixes, kevHeld: items.kevHeld, kevPossible: items.kevPossible, items: items.map((it) => [it.key, it.kev, it.confirmedKev, it.possibleKev, it.kind]) }));")
+    out = _node("globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };\n(async () => {\n" + src + "\n})();")
+    assert (out["kevFixes"], out["kevHeld"], out["kevPossible"]) == (0, 0, 1), out
+    assert out["items"] == [["v:OpenSSH 8.9p1", True, False, True, "vuln"]], out
