@@ -481,6 +481,7 @@ def cmd_run(args) -> int:
     mine = local_ips()
     links = attached_links()        # NEXT 434: no link's broadcast or network address is ever a target
     target_range = args.range
+    eng = None          # a free run has no engagement, and so no `credentialed:` clause either
     if free:
         # the acknowledgement gate (D-24a): the site holds one, the allow file's one network is
         # attached to this machine now [R:M8], and `check_ack` finds nothing widened since (gateway,
@@ -700,7 +701,12 @@ def cmd_run(args) -> int:
             print(f"scan: warning: {fragile.error}", file=sys.stderr)
         # the guard sees the run's name→address map, the one `scope` already carries: a call naming a
         # host is allowed only pinned to one of the addresses this run resolved that name to
-        guard = Guard(Ctx(scope, run_dir, site.nuclei_templates, scope.name_addresses),
+        # what the approval's credentialed clause allows, narrowed at run time (deny and fragile
+        # can change after the approval was signed): the winreg grammar refuses any other host
+        approved_cred_hosts = (frozenset(engagement.cred_hosts(eng, scope, "smb-registry") or ())
+                               if eng is not None else frozenset())
+        guard = Guard(Ctx(scope, run_dir, site.nuclei_templates, scope.name_addresses,
+                          cred_hosts=approved_cred_hosts),
                       site_runs / "audit.jsonl",
                       tools.paths(infos),
                       audit_extra=audit_extra,
@@ -733,6 +739,9 @@ def cmd_run(args) -> int:
                            siem=siem.for_site(site, guard=guard) if "wazuh" in selected else None,
                            site_rules=site.rules_file(), tools=infos,
                            site=site, analyst=not args.no_analyst, intensity=resolved,
+                           # M6b-win: the site's credential block and this run's approval; the
+                           # winreg stage skips itself when either is absent or the clause is not
+                           creds=site.creds, engagement=eng,
                            tls_parallel_source=tls_parallel_source(site.intensity, auth.intensity),
                            templates_dir=site.nuclei_templates,
                            profile_name=args.profile, full_web=args.full_web,

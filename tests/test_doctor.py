@@ -334,6 +334,17 @@ def test_a_missing_tool_a_selected_stage_needs_blocks(site, tmp_path):
     assert blocking(checks) == got
 
 
+def test_a_missing_reader_is_a_non_blocking_gap_even_when_winreg_is_selected(site, tmp_path):
+    """Task 6 (review F1): `winreg` asks for no tool of its own — the stage skips with a reason when
+    the reader is unusable, so a standard run is never refused for it (the `wazuh` shape)."""
+    checks = check_site(site, now=NOW, selected=["winreg"],
+                        tools_infos=inventory(missing=("winreg-inv",)), **provisioned(tmp_path))
+    got = one(checks, "tool:winreg-inv")
+    assert got.ok is False and got.blocking is False
+    assert (got.detail, got.fix) == (NOT_FOUND, INSTALL)
+    assert blocking(checks) == []
+
+
 def test_the_same_missing_tool_only_annotates_when_no_selected_stage_needs_it(site, tmp_path):
     """A run of the web stages never starts nmap, so a missing nmap cannot stop it (E1)."""
     checks = check_site(site, now=NOW, oui_path=plant_oui(tmp_path / "oui.csv"), selected=WEB, tools_infos=inventory(missing=("nmap",)))

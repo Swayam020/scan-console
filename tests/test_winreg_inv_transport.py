@@ -217,6 +217,9 @@ def test_a_signal_during_the_restore_still_puts_the_start_type_back(stub, monkey
     stub.SERVICE.update(state=1, start=4)              # stopped, disabled
     record = _read(stub)
     assert record["ok"] is True
+    # r3 nit 1: the mark the handler set while restoring must not turn a stop that RETURNED into a
+    # failed step: every restore call was sent and answered, so the record is restored true.
+    assert record["remote_registry"]["restored"] is True
     assert stub.now() == {"state": 1, "start": 4}      # stopped AND disabled again
     assert ("change", "svc:RemoteRegistry", 0xFFFFFFFF, 4, 0xFFFFFFFF, None) in stub.LOG
 

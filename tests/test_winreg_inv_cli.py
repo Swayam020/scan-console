@@ -60,6 +60,17 @@ ALLOWED = {"rrp": frozenset({"hOpenLocalMachine", "hBaseRegOpenKey", "hBaseRegEn
 IMPORT_RULES = {"impacket.smbconnection": frozenset({"SMBConnection"}),
                 "impacket.dcerpc.v5": frozenset({"rrp", "scmr", "transport"}),
                 "impacket.version": frozenset({"VERSION"})}
+# The exact import statements the reader may contain, as (module, name, asname) — `module` is None
+# for `import x`. The r3 nit 3 ratchet (P15): `from operator import attrgetter`, a `getattr` alias,
+# `importlib.import_module` and `methodcaller` all arrive by an import the attribute and
+# dynamic-name pins never look at, so the import list itself is frozen; a new one is a reviewed edit.
+FROZEN_IMPORTS = frozenset({
+    (None, "argparse", None), (None, "json", None), (None, "os", None), (None, "signal", None),
+    (None, "sys", None), ("contextlib", "contextmanager", None), ("datetime", "datetime", None),
+    ("pathlib", "Path", None), ("typing", "Protocol", None),
+    ("impacket.smbconnection", "SMBConnection", None), ("impacket.dcerpc.v5", "rrp", None),
+    ("impacket.dcerpc.v5", "scmr", None), ("impacket.dcerpc.v5", "transport", None),
+    (None, "impacket", None), ("impacket.version", "VERSION", None)})
 DYNAMIC = frozenset({"getattr", "__getattribute__", "__dict__", "__import__", "importlib",
                      "vars", "eval", "exec", "compile", "globals", "locals"})
 RAW_CALLS = frozenset({"request", "call"})
@@ -187,6 +198,17 @@ def _rpc_calls() -> dict[str, set[str]]:
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
             if node.value.id in found:
                 found[node.value.id].add(node.attr)
+    return found
+
+
+def _import_statements(tree: ast.AST) -> set[tuple]:
+    """Every import statement as (module, name, asname); `module` is None for `import x`."""
+    found: set[tuple] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found.update((None, alias.name, alias.asname) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            found.update((node.module, alias.name, alias.asname) for alias in node.names)
     return found
 
 
@@ -512,6 +534,10 @@ def _pin_violations(source: str) -> list[str]:
             or not _is_name(control[0].args[2], "SERVICE_CONTROL_STOP"):
         bad.append("hRControlService may send only SERVICE_CONTROL_STOP")
     bad += _pinned_value_violations(tree)
+    for module, name, asname in sorted(_import_statements(tree), key=repr):
+        if (module, name, asname) not in FROZEN_IMPORTS:
+            bad.append(f"import {module + '.' if module else ''}{name}"
+                       + (f" as {asname}" if asname else ""))
     return bad
 
 
@@ -527,6 +553,14 @@ def test_the_reader_calls_only_the_rpc_entry_points_the_plan_lists():
     assert "hRChangeServiceConfigW" in calls["scmr"], calls["scmr"]   # the one write, pinned below
     assert "hRControlService" in calls["scmr"], calls["scmr"]
     assert not calls["rrp"] & FORBIDDEN and not calls["scmr"] & FORBIDDEN
+
+
+def test_every_import_statement_the_reader_has_is_on_the_frozen_list():
+    """r3 nit 3 ratchet: the full import list is pinned as (module, name, asname), so any new import
+    is a reviewed edit here. The attribute list never saw `from operator import attrgetter`, a
+    `getattr` alias, `importlib.import_module` or `methodcaller`: none of them reaches an attribute
+    name, and each is a way around the rrp/scmr allow-list."""
+    assert _import_statements(ast.parse(_text_of(SOURCE))) == FROZEN_IMPORTS
 
 
 def test_every_attribute_the_reader_uses_is_on_the_frozen_list():
@@ -634,6 +668,25 @@ def test_the_pin_refuses_each_r2_spelling(name, _source):
     """Minor 2: each P13 spelling passed the r2 pin. With the frozen attribute list, the * / **
     refusal and the pinned constant values, each is refused now."""
     mutant = P13_MUTANTS[name](_source)
+    assert mutant != _source, f"{name}: the mutation did not apply"
+    assert _pin_violations(mutant) != [], f"{name}: the pin passed it"
+
+
+# --- P15: the four by-name import spellings of the r3 review; each must now be refused
+
+P15_MUTANTS = {
+    "attrgetter": "from operator import attrgetter\n",
+    "getattr_alias": "from builtins import getattr as g\n",
+    "import_module": "from importlib import import_module\n",
+    "methodcaller": "from operator import methodcaller\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(P15_MUTANTS))
+def test_the_pin_refuses_each_p15_import_spelling(name, _source):
+    """r3 nit 3: each of these passed the r2 pin, because none adds an attribute name or a dynamic
+    name; the frozen import list refuses the import that brings it."""
+    mutant = _source + "\ndef _probe():\n    " + P15_MUTANTS[name] + "    return None\n"
     assert mutant != _source, f"{name}: the mutation did not apply"
     assert _pin_violations(mutant) != [], f"{name}: the pin passed it"
 

@@ -41,7 +41,7 @@ What it models, as the engine does:
   site's name and engagements/), so its format is never seen outside the fake;
 - the confirm screen's lines in the engine's shapes ("  site:      <name>", last "  token: <t>");
   a token that is the current one: the acknowledgement (`.ack`), `SCAN_RUNS_DIR/<site>/<run_id>/`
-  (run.json running, the real twelve stages, engine.pid = this pid, one `sleep` tool as tests/fake_engine.py
+  (run.json running, the real stages, engine.pid = this pid, one `sleep` tool as tests/fake_engine.py
   starts), then it waits for SIGINT (stopped, rc 1) unless FAKE_FINISH=1 (done, rc 0): `ran`.
 
 Env switches (set by the test's launcher):
@@ -77,7 +77,7 @@ Env switches (set by the test's launcher):
                         the fake kills its tools and exits 97)
   FAKE_FINISH=1         a confirmed scan is done at once
   FAKE_STAGE_FILES=DIR  with FAKE_GATE=FILE: a confirmed scan runs and stops as tests/fake_engine.py's
-                        staged mode does (NEXT 254), over the real twelve stages; done also writes
+                        staged mode does (NEXT 254), over the real stages; done also writes
                         the fake report.html (as FAKE_FINISH)
   FAKE_RUN_S=SEC        (item 6) a confirmed scan not stopped is done by itself after SEC (off by default)
   FAKE_SIGINT_LOG=FILE  append one `sigint` line to FILE per SIGINT, before acting on it (diagnostic
@@ -135,8 +135,8 @@ MANAGED_SITE = "client-managed"
 COVER_RUN_ID = "20261101_090000"            # the one run folder a planted site's last_scan gets
 PROFILE = "standard"                        # cli.QUICKSTART_PROFILE
 # Swayam 29 Nov 16:03: a real run plans every stage from its first save (scanengine/cli.py: the scan stages of the profile,
-# then vulns, analyse and the post stages, each queued); the fake plans the real twelve, in the engine's order
-STAGES = ("discover", "ports", "versions", "smb", "web", "login", "tls", "ssh", "wazuh", "vulns", "analyse", "analyst", "report")
+# then vulns, analyse and the post stages, each queued); the fake plans the real stages, in the engine's order
+STAGES = ("discover", "ports", "versions", "smb", "winreg", "web", "login", "tls", "ssh", "wazuh", "vulns", "analyse", "analyst", "report")
 MAX_N = 9                                   # sitekey.MAX_N
 TEMPLATE_SITE = "example"
 ACK_FILE = ".ack"                           # the fake's acknowledgement (the engine's is authorisation.yml)

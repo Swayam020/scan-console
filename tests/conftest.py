@@ -36,6 +36,13 @@ def host_backstop(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_impacket_python_override(monkeypatch):
+    """Task 6 (review F10): SCAN_IMPACKET_PYTHON is a deployment's override for the reader's
+    interpreter; the machine's own value must never decide what the suite sees."""
+    monkeypatch.delenv("SCAN_IMPACKET_PYTHON", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _stub_outside_fetch(monkeypatch, tmp_path_factory):
     """NEXT 110: the guard asks for the whole-tree exclusion list on every nuclei call; walking 14 000 templates in each test
     would be slow and would read the host. Tests get the pinned floor; tests/test_outside_fetch.py uses the real function."""

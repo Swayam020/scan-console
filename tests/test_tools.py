@@ -164,11 +164,11 @@ def test_version_is_none_when_the_tool_cannot_be_run():
 
 
 def test_every_version_argv_names_a_binary_the_engine_knows():
-    assert set(tools.VERSION_ARGS) <= set(tools.BINARIES)
+    assert set(tools.VERSION_ARGS) <= set(tools.BINARIES) | set(tools.SCRIPT_TOOLS)
 
 
 def test_every_known_tool_has_a_version_argv():
-    assert set(tools.VERSION_ARGS) == set(tools.BINARIES)
+    assert set(tools.VERSION_ARGS) == set(tools.BINARIES) | set(tools.SCRIPT_TOOLS)
 
 
 @pytest.mark.parametrize("name", ["nuclei", "naabu", "httpx"])
@@ -202,6 +202,85 @@ def test_stage_tools_is_exactly_what_the_stages_call():
         called |= set(re.findall(r'guard\.call\(\s*"([^"]+)"', f.read_text(encoding="utf-8")))
     called = {tools.TOOL_ALIASES.get(name, name) for name in called}   # testssl-mass is testssl
     assert called and set(tools.STAGE_TOOLS) == called
+
+
+# --- the reader's interpreter (Task 6): no binary of its own, only the python that has impacket
+
+def test_find_impacket_python_uses_the_deployments_override(monkeypatch, tmp_path):
+    python = make_exe(tmp_path, "python")
+    monkeypatch.setenv("SCAN_IMPACKET_PYTHON", str(python))
+    assert tools.find_impacket_python(search=str(tmp_path / "nothing-here")) == str(python)
+
+
+def test_find_impacket_python_refuses_a_shell_override(monkeypatch, tmp_path):
+    """nit 3 holds for the deployment's override too: an executable named `bash` is never the
+    reader's interpreter, whatever the environment says."""
+    shell = make_exe(tmp_path, "bash")
+    monkeypatch.setenv("SCAN_IMPACKET_PYTHON", str(shell))
+    assert tools.find_impacket_python(search=str(tmp_path / "nothing-here")) is None
+
+
+def test_find_impacket_python_reads_the_nxc_shebang(tmp_path):
+    """NetExec's tool environment is the one that carries impacket: the reader runs under the exact
+    interpreter its `nxc` names, with no argv after it."""
+    python = make_exe(tmp_path, "python")
+    nxc = make_exe(tmp_path, "nxc")
+    nxc.write_text(f"#!{python}\n", encoding="utf-8")
+    assert tools.find_impacket_python(search=str(tmp_path)) == str(python)
+
+
+def test_find_impacket_python_refuses_a_shebang_with_arguments(tmp_path):
+    """`#!/usr/bin/env python3` names a launcher and an argument, not one interpreter: refused."""
+    nxc = make_exe(tmp_path, "nxc")
+    nxc.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+    assert tools.find_impacket_python(search=str(tmp_path)) is None
+
+
+def test_find_impacket_python_is_none_without_nxc(tmp_path):
+    assert tools.find_impacket_python(search=str(tmp_path)) is None
+
+
+def test_find_impacket_python_accepts_only_a_python_interpreter(tmp_path):
+    """nit 3 (P6): a launcher whose `#!` names a shell or perl must never be taken for the reader's
+    interpreter — running the reader's source under /bin/sh would execute its first lines as shell
+    (its docstring's backticks are command substitutions) before bash -n ever reports line 41."""
+    for name, body in (("bash-wrapper", "#!/bin/bash\nexec /opt/x/bin/python -m nxc \"$@\"\n"),
+                       ("perl", "#!/usr/bin/perl\n")):
+        d = tmp_path / name
+        d.mkdir()
+        nxc = make_exe(d, "nxc")
+        nxc.write_text(body, encoding="utf-8")
+        assert tools.find_impacket_python(search=str(d)) is None
+
+
+def test_find_impacket_python_accepts_a_versioned_python_basename(tmp_path):
+    python = make_exe(tmp_path, "python3.13")
+    nxc = make_exe(tmp_path, "nxc")
+    nxc.write_text(f"#!{python}\n", encoding="utf-8")
+    assert tools.find_impacket_python(search=str(tmp_path)) == str(python)
+
+
+def test_find_impacket_python_reads_the_distlib_trampolines_python(tmp_path):
+    """nit 3: pip/distlib's long-path launcher is `#!/bin/sh` plus `'''exec' <python> "$0" "$@"`
+    (the python is double-quoted when its path holds a space). The second line names the real
+    interpreter; a trampoline naming a shell is still refused."""
+    d = tmp_path / "long path"
+    d.mkdir()
+    python = make_exe(d, "python3")
+    nxc = make_exe(d, "nxc")
+    nxc.write_text(f"#!/bin/sh\n'''exec' \"{python}\" \"$0\" \"$@\"\n' '''\n", encoding="utf-8")
+    assert tools.find_impacket_python(search=str(d)) == str(python)
+    nxc.write_text("#!/bin/sh\n'''exec' /bin/bash \"$0\" \"$@\"\n' '''\n", encoding="utf-8")
+    assert tools.find_impacket_python(search=str(d)) is None
+
+
+def test_the_inventory_carries_the_reader_under_its_interpreter(monkeypatch, tmp_path):
+    python = make_exe(tmp_path, "python")
+    monkeypatch.setenv("SCAN_IMPACKET_PYTHON", str(python))
+    infos = tools.inventory(search=str(tmp_path))
+    assert infos["winreg-inv"].path == str(python)
+    assert "winreg-inv" not in tools.BINARIES          # a script, never a binary of its own
+    assert tools.CREDENTIALED_TOOLS == ("winreg-inv",)
 
 
 # --- binary identity (M5 Task 1: the wrong-binary risk parked in M1 Task 4) ---------------
@@ -271,7 +350,7 @@ def test_identify_is_false_on_any_error(exc):
 
 
 def test_every_known_tool_has_an_identity():
-    assert set(tools.IDENTITY) == set(tools.BINARIES)
+    assert set(tools.IDENTITY) == set(tools.BINARIES) | set(tools.SCRIPT_TOOLS)
 
 
 def test_a_found_impostor_is_rejected_and_left_out_of_paths(tmp_path, monkeypatch):
@@ -305,7 +384,7 @@ def test_inventory_checks_no_identity_unless_asked_to_probe(tmp_path, monkeypatc
 
 def test_every_known_tool_is_now_called_by_some_stage():
     # M5 staged all eight: a tool in BINARIES that no stage calls would be dead weight on the PATH
-    assert set(tools.STAGE_TOOLS) == set(tools.BINARIES)
+    assert set(tools.STAGE_TOOLS) == set(tools.BINARIES) | set(tools.SCRIPT_TOOLS)
 
 
 def test_testssl_mass_runs_the_testssl_binary_only_when_testssl_is_usable(tmp_path):

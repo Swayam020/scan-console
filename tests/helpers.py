@@ -162,6 +162,10 @@ class FakeGuard:
         self.vet_scope: Scope | None = None
         self.vet_names: NameMap = NameMap()
         self.vet_templates: Path | None = None
+        # the hosts the engagement's credentialed clause approved (winreg-inv's grammar reads
+        # them): a stage test's make_ctx(cred_hosts=…) puts them here, so its calls are vetted
+        # as the run's real guard vets them (M6b-win Task 7)
+        self.vet_cred_hosts: frozenset[str] = frozenset()
         self.grammar_refusals: list[str] = []      # "tool argv: reason", one per refused call
         if vet:
             _VETTING_GUARDS.append(self)
@@ -173,7 +177,7 @@ class FakeGuard:
         if self.vet_names.pairs and self.vet_scope is None:
             scope = scope.with_names(self.vet_names)
         ctx = Ctx(scope, self.run_dir, self.vet_templates or self.run_dir / "tpl",
-                  names=self.vet_names)
+                  names=self.vet_names, cred_hosts=self.vet_cred_hosts)
         try:
             grammar = GRAMMARS.get(tool)
             if grammar is None:
@@ -269,11 +273,14 @@ def tool_infos(*found: str, privileged=(), rejected=()) -> dict[str, ToolInfo]:
 def make_ctx(run_dir, guard=None, profile=None, neigh="", scope=None, siem=None, site_rules=None,
              tools=None, addrs="", intensity=None, report_counts=None, templates_dir=None,
              tls_parallel_source=None, names=(), target_range="192.0.2.0/29", targets=(),
-             ports_extra=()):
+             ports_extra=(), creds=None, engagement=None, cred_hosts=()):
     """`names=` puts the run's name targets on the context's scope (the way cli.py does), so a
     stage's guard would let a probe naming them through; `target_range=""` is a name-only run.
     `targets=` are that run's resolved scanengine.resolve.Target objects and `ports_extra=` the
-    ports its site asked for beyond the profile's, both as cli.py hands them to the stages."""
+    ports its site asked for beyond the profile's, both as cli.py hands them to the stages.
+    `creds=` and `engagement=` are the site's credential block and the approving engagement, as
+    cli.py hands them to the winreg stage; `cred_hosts=` is what the engagement's clause approved,
+    so the fake guard vets a `winreg-inv` call the way the run's real guard would."""
     kw = {}
     if tls_parallel_source is not None:
         kw["tls_parallel_source"] = tls_parallel_source
@@ -298,13 +305,15 @@ def make_ctx(run_dir, guard=None, profile=None, neigh="", scope=None, siem=None,
         # Ctx from the same scope (names on it), the same map and the site's templates root
         guard.vet_scope, guard.vet_names = scope, names
         guard.vet_templates = templates_dir
+        guard.vet_cred_hosts = frozenset(cred_hosts)
     return StageContext(run_dir=run_dir, target_range=target_range, scope=scope,
                         targets=targets, ports_extra=ports_extra,
                         guard=guard, profile=profile or {},
                         local_ips={"192.0.2.6"}, read_neigh=lambda: neigh,
                         started="2026-11-12T14:50:00+05:30", scanner_ip="192.0.2.6",
                         config_dir=run_dir, siem=siem, site_rules=site_rules,
-                        tools=tools or {}, read_addrs=lambda: addrs, **kw)
+                        tools=tools or {}, read_addrs=lambda: addrs,
+                        creds=creds, engagement=engagement, **kw)
 
 
 def vet_calls(guard: "FakeGuard", scope=None, run_dir: Path | None = None,

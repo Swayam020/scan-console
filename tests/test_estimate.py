@@ -59,6 +59,16 @@ def test_no_flag_without_estimate():
     assert estimate("ports", {}, SCALE) is None     # a missing upstream count is no estimate either
 
 
+def test_the_winreg_estimate_is_each_hosts_clause_timeout_plus_the_guard_grace():
+    """minor 5: one host is billed its clause timeout plus the guard's 15 s SIGTERM grace and the
+    reader's 5 s restore grace; no hosts is 0 s, and a missing input is no estimate (runs, not
+    judged)."""
+    assert estimate("winreg", {"hosts": 4, "timeout_s": 60}, SCALE) == 4 * 80
+    assert estimate("winreg", {"hosts": 0, "timeout_s": 300}, SCALE) == 0
+    assert estimate("winreg", {}, SCALE) is None
+    assert estimate("winreg", {"hosts": 4}, SCALE) is None
+
+
 def test_estimate_follows_intensity_rate():
     slow = replace(SCALE, port_rate=500)
     fast = estimate("ports", OFFICE["ports"], SCALE)

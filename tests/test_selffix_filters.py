@@ -23,13 +23,15 @@ import pytest
 from helpers import FakeGuard, make_ctx, make_scope, nmap_xml, tool_infos, xhost, xport
 from scanengine import loginread
 from scanengine.grammar import Ctx
-from scanengine.guard import Guard, Stopped
+from scanengine.guard import Guard, QuietRefused, Stopped
 from scanengine.intensity import SCALE, TODAY, Intensity
 from scanengine.pipeline import FILTERED_STAGES, NO_PROBE_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import RunState, StageState
-from scanengine.stages import (StageResult, login, ports, smb, ssh, tls, versions, web,
+from scanengine.stages import (StageResult, login, ports, smb, ssh, tls, versions, web, winreg,
                               without_quiet)
 from test_hvcheck_step3_handoff import ESXI, HvGuard, PLAN, hand_off, runs
+from test_stage_winreg import (creds as winreg_creds, engagement, make_stage as winreg_stage,
+                               plant_ports, ran as winreg_ran, reading, record)
 from test_stages import (CDN, CDN_IP, NAME, SEQUENTIAL, SSH_LOG, TESTSSL_JSON, name_tls_ctx,
                          name_web_ctx, naabu_then_nmap, nxc_plays, play_ssh_audit, play_testssl,
                          ports_json, versions_json)
@@ -39,6 +41,7 @@ QUIET, OTHER = "192.0.2.2", "192.0.2.3"
 THIRD = "192.0.2.7"                    # a second non-quiet target: the mass path needs two
 TIMED = "192.0.2.4"
 DEAD = "192.0.2.5"                     # the address a mid-stage mark lands on
+LATE = "192.0.2.9"                     # the address a mark lands on after winreg's first host call
 INTERRUPTED = json.dumps([
     {"id": "SSLv2", "severity": "OK", "finding": "not offered"},
     {"id": "scanTime", "severity": "WARN", "finding": "Scan interrupted"}])
@@ -269,6 +272,80 @@ def case_ssh(tmp_path):
     assert [args[-1] for _t, args in guard.calls] == [OTHER]
 
 
+def winreg_secret(tmp_path, name):
+    p = tmp_path / name
+    p.write_text("winreg-planted-pw\n", encoding="utf-8")     # pragma: allowlist secret
+    p.chmod(0o600)
+    return p
+
+
+def case_winreg(tmp_path):
+    # seeded quiet: left out of every reader call, recorded not checked, the other host still read
+    d = sub_run(tmp_path, "winreg-seeded")
+    plant_ports(d, QUIET, OTHER)
+    guard = guarded(FakeGuard(d, handler=reading(d, {OTHER: record(OTHER)})),
+                    quiet_guard(tmp_path, [QUIET]))
+    ctx = winreg_stage(d, guard, creds=winreg_creds(winreg_secret(tmp_path, "winreg-seed")),
+                       eng=engagement(f"{QUIET}/32", f"{OTHER}/32"))
+    result = winreg_ran(ctx)
+    assert_never_probed(result, guard, QUIET)
+    assert argv_mentions(guard, OTHER)
+
+
+def test_winreg_marks_a_host_quiet_after_the_first_host_call(tmp_path):
+    """§4.5: a mark that lands during the first host's call is caught by the per-host re-read: the second
+    host makes no call, is a not_checked quiet row, counts no failure, and the stage is done."""
+    d = sub_run(tmp_path, "winreg-late")
+    plant_ports(d, OTHER, LATE)
+    real = quiet_guard(tmp_path, [LATE], mark=False)
+    state = DeferredQuiet(real)
+
+    def handler(tool, args, log_name):
+        ip = args[args.index("--target") + 1]
+        if ip == OTHER:                       # the mark lands mid-stage, through the real Guard
+            real.quiet(LATE, "no_answer")
+            state.on = True
+        (d / args[args.index("--out") + 1]).write_text(json.dumps(record(ip)), encoding="utf-8")
+        return 0
+
+    guard = FakeGuard(d, handler=handler)
+    guard.quiet_set = state
+    ctx = winreg_stage(d, guard, creds=winreg_creds(winreg_secret(tmp_path, "winreg-late-secret")),
+                       eng=engagement(f"{OTHER}/32", f"{LATE}/32"))
+    result = winreg_ran(ctx)
+    assert result.state == "done", result
+    assert not argv_mentions(guard, LATE) and argv_mentions(guard, OTHER)
+    assert row_in(result, LATE)
+    assert not [k for k in result.counts if k.startswith("failed_")]
+
+
+def test_winreg_gate_refusal_is_a_quiet_row_and_the_next_host_is_called(tmp_path):
+    """§4.5/§5: quiet_set reads empty before every call, but the gate refuses one host with QuietRefused.
+    That host is a not_checked quiet row, never "timeout" or a failed host, and the next host is called."""
+    refused, after = "192.0.2.8", LATE
+
+    class GateGuard(FakeGuard):
+        def call(self, tool, args, log_name, timeout=None, *, exclusive=False, env_extra=None):
+            if args[args.index("--target") + 1] == refused:
+                raise QuietRefused(f"{refused}: the device is quiet: no further checks")
+            return super().call(tool, args, log_name, timeout,
+                                exclusive=exclusive, env_extra=env_extra)
+
+    d = sub_run(tmp_path, "winreg-gate")
+    plant_ports(d, OTHER, refused, after)
+    guard = GateGuard(d, handler=reading(d, {OTHER: record(OTHER), after: record(after)}))
+    assert guard.quiet_set() == frozenset()          # both reads see an empty, readable set
+    ctx = winreg_stage(d, guard, creds=winreg_creds(winreg_secret(tmp_path, "winreg-gate-secret")),
+                       eng=engagement(f"{OTHER}/32", f"{refused}/32", f"{after}/32"))
+    result = winreg_ran(ctx)
+    assert result.state == "done", result
+    assert not argv_mentions(guard, refused)
+    assert argv_mentions(guard, OTHER) and argv_mentions(guard, after)   # the stage went on
+    assert row_in(result, refused)
+    assert result.counts.get("failed_timeout") is None
+    assert not [k for k in result.counts if k.startswith("failed_")]
+
+
 def case_hv_reads(tmp_path):
     guard = HvGuard(runs(tmp_path), PLAN)
     guard.quiet_set = quiet_guard(tmp_path, [ESXI]).quiet_set
@@ -282,7 +359,8 @@ def case_hv_reads(tmp_path):
 
 
 CASES = {"ports": case_ports, "versions": case_versions, "smb": case_smb, "web": case_web,
-         "login": case_login, "tls": case_tls, "ssh": case_ssh, "hv-reads": case_hv_reads}
+         "login": case_login, "tls": case_tls, "ssh": case_ssh, "winreg": case_winreg,
+         "hv-reads": case_hv_reads}
 
 
 def test_5a_dispatch_covers_every_filtered_stage_and_the_hv_reads():
