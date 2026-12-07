@@ -137,18 +137,27 @@ def test_analyse_writes_seen_and_findings_are_identical(tmp_path):
 
 
 def test_only_the_listener_and_the_analyse_loader_read_listen_json():
+    """MINOR-3: walk scanengine/ and app/; flag any Constant 'listen.json' and LISTEN_FILE outside the allow-list."""
     allowed = {"scanengine/listen.py", "scanengine/seenview.py"}
     hits = []
-    for path in (ROOT / "scanengine").rglob("*.py"):
-        rel = path.relative_to(ROOT).as_posix()
-        if rel in allowed:
-            continue
-        source = path.read_text(encoding="utf-8")
-        for node in ast.walk(ast.parse(source)):
-            if isinstance(node, ast.Call) and "listen.json" in (ast.get_source_segment(source, node) or ""):
-                hits.append(f"{rel}:{node.lineno}")
+    for folder in ("scanengine", "app"):
+        for path in (ROOT / folder).rglob("*.py"):
+            rel = path.relative_to(ROOT).as_posix()
+            if rel in allowed:
+                continue
+            source = path.read_text(encoding="utf-8")
+            tree = ast.parse(source)
+            for node in ast.walk(tree):
+                # Flag any string constant "listen.json"
+                if isinstance(node, ast.Constant) and node.value == "listen.json":
+                    hits.append(f"{rel}:{node.lineno}:Constant 'listen.json'")
+                # Flag any use of LISTEN_FILE
+                if isinstance(node, ast.Name) and node.id == "LISTEN_FILE":
+                    hits.append(f"{rel}:{node.lineno}:LISTEN_FILE")
     assert not hits, f"only listen.py and seenview.py may read listen.json (§9.2): {hits}"
-    assert "listen.json" in (ROOT / "scanengine" / "seenview.py").read_text(encoding="utf-8")   # not vacuous
+    # not vacuous: check that allowed files do use it
+    assert "listen.json" in (ROOT / "scanengine" / "seenview.py").read_text(encoding="utf-8")
+    assert "listen.json" in (ROOT / "scanengine" / "listen.py").read_text(encoding="utf-8")
 
 
 # --- §9.3: seen-only devices, the client line and the annex ------------------------------------------------------------
