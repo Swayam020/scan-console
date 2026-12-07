@@ -64,6 +64,13 @@ PROTECTED: dict[str, frozenset[str]] = {
         "scanengine.auditlog", "scanengine.cli", "scanengine.estimate", "scanengine.intensity",
         "scanengine.onboarding", "scanengine.scope", "scanengine.scopeprop", "scanengine.site",
     }),
+    # NEXT 624c2 MINOR-8: the self-fix classifier decides which hosts a probe touches, so its import
+    # surface is pinned like the authority's: the guard, its intensity, the grammar, the give-up
+    # parser and the one read parser it classifies with. No stage module, no process starter, no app/.
+    "scanengine/selffix.py": frozenset({
+        "scanengine.giveups", "scanengine.grammar", "scanengine.guard", "scanengine.intensity",
+        "scanengine.parsers",
+    }),
 }
 
 # (file, top-level package) -> one-line reason the protected file may import it.
@@ -238,6 +245,48 @@ def test_the_engine_never_imports_the_console():
 
 def test_protected_modules_keep_their_pinned_import_surface():
     assert protected_imports(real_imports()) == []
+
+
+# NEXT 624c2 MINOR-8: besides the import pin, the classifier must not name the scope/authority
+# machinery or any self-fix door. Doors are guard methods, so the attribute form (`guard.quiet`)
+# is where they are reachable; `.scope` is checked the same way. A bare name is checked for
+# everything but `quiet`: selffix.py's own record calls the word `quiet` a local (site.py's why
+# word), and a door can never be a bare name the pinned imports allow.
+SELF_FIX_DOORS = frozenset({"slow_family", "slow_host", "quiet", "quiet_set", "audit_self_fix"})
+SELF_FIX_NAMES = frozenset({"widen_scope", "auto_fragile", "slow_family", "slow_host",
+                            "quiet_set", "audit_self_fix"})
+
+
+def self_fix_machinery(path: Path) -> list[str]:
+    """Every place a file names the scope machinery (attribute `.scope`) or a self-fix door."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            if node.attr in SELF_FIX_DOORS or node.attr in SELF_FIX_NAMES or node.attr == "scope":
+                found.append(f"{path.name}:{node.lineno}: attribute .{node.attr}")
+        elif isinstance(node, ast.Name) and node.id in SELF_FIX_NAMES:
+            found.append(f"{path.name}:{node.lineno}: name {node.id}")
+    return found
+
+
+def test_the_classifier_touches_no_scope_or_door_machinery():
+    assert self_fix_machinery(REPO / "scanengine/selffix.py") == []
+
+
+def test_the_classifier_machinery_check_fires_on_a_violating_file(tmp_path):
+    """A negative control: the walk really sees a door, a scope attribute and an auto_fragile name."""
+    bad = tmp_path / "selffix.py"
+    bad.write_text(
+        "def f(guard):\n"
+        "    guard.widen_scope(1)\n"
+        "    guard.scope = auto_fragile\n"
+        "    guard.quiet('192.0.2.1', 'x')\n"
+        "    guard.slow_family('web', 'y')\n", encoding="utf-8")
+    found = self_fix_machinery(bad)
+    assert len(found) == 5, found
+    assert any("widen_scope" in f for f in found)
+    assert any("auto_fragile" in f for f in found)
 
 
 def test_the_console_imports_subprocess_only_in_its_two_seams():

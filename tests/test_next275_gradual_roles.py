@@ -695,13 +695,14 @@ def test_red9_pin_a_run_that_is_not_live_has_no_hint_events(tmp_path, kind):
 # target-name panel's data; [] for every ui_fixture kind, which plants no name targets); the LAN snapshot never builds them.
 # Recompute here only with a change that deliberately moves the snapshot, and say which.
 # NEXT 641b: recomputed with the two hidden estimate keys (estimate_first_s, estimate_revised); nothing else moved.
+# NEXT 624c2: recomputed 7 Dec with the self_fix record; nothing else moved.
 BASE_SHA_9 = {
-    "full": "a0a1ac871a122492992b3d186117ca70b8b7b3421e37ec5c874886ba52c054df",
-    "stopped": "2132eca5ca5c13f75940e88a9371581de45f4c3a67644531955658dfe42b88ff",
-    "partial": "93f73e0090d7ead974fed4c2da5cae033746536c31ee2f7f7c0b60dc908ff5b1",
-    "imported": "4fe6c0871db288b31a5f470607bd02612676acbaae6aaffccfc7979036fbbbeb",
-    "interrupted": "6937fd2233c96ea1554ed8833dfaa90537bbe0974f6ece7b1135eefd9ef97071",
-    "failed": "ada474ed2359e1cbd13586c4a7cd60ffe417693bdb7a1a86bb0de32b2517c9f5",
+    "full": "973342be9cf214a3e71591203dafaec02e6414ed89c11134d28b6b0c2f91f863",
+    "stopped": "02b7b2e65471d21933eb95db2d8b1620f5ff1776048f5a4e8edac5bb9cc8505d",
+    "partial": "f40fa46102fc3e4c5ab47668046195f6c8c2e7997030e3137e2e1f0f1099364f",
+    "imported": "374fc5f0562cbae1b933b09ddbdf2f62280825f1ec1a6389e57bcf2b0923483b",
+    "interrupted": "c4d2af1e504de7983f78b181ad79da58f99ddc4798f01a2181d614667ad6d8f2",
+    "failed": "91e40ea63e894b648fcd9cd20c433bf138250c93a7722c4928c8a731dc6c881c",
 }
 
 

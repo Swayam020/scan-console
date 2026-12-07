@@ -306,7 +306,7 @@ annotated is unknown:</p>
 <h3>{{ a.range }} <span>{{ a.count | plural("device") }}: {% for w in a.by_worst %}{{ w.n }} {{ w.word | lower }}{% if not loop.last %} · {% endif %}{% endfor %}</span></h3>
 {% if a.fragile_note %}<p class="note fragile-count-note">{{ a.fragile_note }}</p>{% endif %}
 <table class="net"><colgroup><col style="width:16%"><col style="width:19%"><col style="width:33%"><col style="width:32%"></colgroup><thead><tr><th>Device</th><th>Address</th><th>Type</th><th>Worst problem</th></tr></thead><tbody>
-{% for d in a.devices %}<tr><td><b>{{ d.name }}</b></td><td class="mono">{{ d.ips | join(", ") }}</td><td>{% if d.gateway %}{{ d.gateway }}{% elif show_guess and d.guess %}<span class="guess-h">{{ guess_heading }}</span><br>{{ d.guess.name }}<br><span class="mut">{{ d.guess.why }}</span>{% else %}{{ d.role | role_word }}{% endif %}</td><td>{% if d.worst == "fragile" %}{{ parts.sev("fragile") }}{% elif d.worst in ("nothing", "nothing_partly", "unchecked") %}<span class="{{ 'mut' if d.worst == 'unchecked' else 'n' }}">{{ d.worst_word }}</span>{% else %}{{ parts.sev(d.worst, d.worst_word) }}{% endif %}{% if d.fragile %}<br>{% if d.worst != "fragile" %}{{ parts.pill("frag") }} {% endif %}<span class="mut">{{ d.why }}</span>{% endif %}{% if d.left %}<br><span class="mut">only its fragile {{ "address" if d.left | length == 1 else "addresses" }} {{ d.left | join(", ") }} {{ "was" if d.left | length == 1 else "were" }} left alone (port-listed only)</span>{% endif %}{% if d.role_why %}<br><span class="mut">No role — {{ d.role_why }}</span>{% endif %}</td></tr>
+{% for d in a.devices %}<tr><td><b>{{ d.name }}</b></td><td class="mono">{{ d.ips | join(", ") }}</td><td>{% if d.gateway %}{{ d.gateway }}{% elif show_guess and d.guess %}<span class="guess-h">{{ guess_heading }}</span><br>{{ d.guess.name }}<br><span class="mut">{{ d.guess.why }}</span>{% else %}{{ d.role | role_word }}{% endif %}</td><td>{% if d.worst == "fragile" %}{{ parts.sev("fragile") }}{% elif d.worst in ("nothing", "nothing_partly", "not_fully", "unchecked") %}<span class="{{ 'mut' if d.worst in ('unchecked', 'not_fully') else 'n' }}">{{ d.worst_word }}</span>{% else %}{{ parts.sev(d.worst, d.worst_word) }}{% endif %}{% if d.fragile %}<br>{% if d.worst != "fragile" %}{{ parts.pill("frag") }} {% endif %}<span class="mut">{{ d.why }}</span>{% endif %}{% if d.left %}<br><span class="mut">only its fragile {{ "address" if d.left | length == 1 else "addresses" }} {{ d.left | join(", ") }} {{ "was" if d.left | length == 1 else "were" }} left alone (port-listed only)</span>{% endif %}{% if d.role_why %}<br><span class="mut">No role — {{ d.role_why }}</span>{% endif %}</td></tr>
 {% endfor %}</tbody></table>
 {% endfor %}
 {# NEXT 495c (§9.3): one line for the devices heard only by listening, a count and classes only; they are not in the
@@ -510,6 +510,8 @@ time it took; a stage that took more than twice its estimate is flagged.</p>
 {% if scan_gaps.unmapped_tech %}<p>Web technologies the web check does not know; it tried each name as a check name, and the counts below show what that name holds (name: web services): {% for n, c in scan_gaps.unmapped_tech %}{{ n }}: {{ c }}{% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
 {% if scan_gaps.unmapped_templates %}<p>Checks per unrecognised name (name: checks; a name over {{ scan_gaps.tag_max }} is too broad for the web check to pick): {% for n, c in scan_gaps.unmapped_templates %}{{ n }}: {{ c }}{% if c == 0 %} (nothing to run){% elif c > scan_gaps.tag_max %}{% if n in scan_gaps.as_fallback_names %} (too broad for a check: automatic scan ran){% else %} (too broad, not run){% endif %}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
 {% if scan_gaps.as_fallback %}<p>Unrecognised technologies with too many checks to pick: the automatic scan ran on those devices instead ({% for n, c in scan_gaps.as_fallback %}{{ n }}: {{ c }}{% if not loop.last %}; {% endif %}{% endfor %}).</p>{% endif %}
+{# NEXT 624c2 (§8): what the self-fix rule left out, from an acted record only #}
+{% for line in scan_gaps.self_fix %}<p>{{ line }}</p>{% endfor %}
 {% endif %}
 {# NEXT 336: a step the site's settings leave out is "not part of this scan", apart from one that did not run to the end #}
 {% set off = method.stages | selectattr("configured") | list %}
@@ -524,6 +526,9 @@ time it took; a stage that took more than twice its estimate is flagged.</p>
 {% endif %}
 {% if method.speed %}<p>Scan speed: {{ method.speed }}.</p>
 {% endif %}
+{# NEXT 624c2 (§8): the self-fix sentences, after the speed line; only an acted record ("on") has any #}
+{% for line in method.self_fix %}<p class="note self-fix">{{ line }}</p>
+{% endfor %}
 {# NEXT 514: the scanning computer's own load at a stage start, only when one or more of its averages were above its core count #}
 {% if method.scanner_load %}<p class="note" id="scanner-load">{{ method.scanner_load.sentence }}</p>
 {% endif %}

@@ -59,13 +59,13 @@ def test_the_new_fields_are_the_last_fields_of_the_dataclass():
     # each new field is APPENDED, so a run.json written by an older version still loads:
     # `pre_run_gaps` (the doctor's gate), then the two `targets*` fields scanengine.resolve records
     # and `ports_extra` (the site's optional `ports:` block), then D-23, the resolved intensity and
-    # Z0.2's auto-fragile set (schema 1.2), then D-24a's free-run `authorisation` (1.3), then GIVEUP-1's `scan_link` (1.4), then NEXT 236's `free_run_hours` (1.5), then HYPERVISOR-CHECK-30N's `hypervisor` and NEXT 168 R4's `hypervisor_signatures` (1.6), then NEXT 343 T7a-1's `fragile_tiers` (the guard's tier plan record), then NEXT 495's `listen` (1.8, the passive listener's short summary), then NEXT 343 T8's `fragile`, `fragile_settings` (1.9),
+    # Z0.2's auto-fragile set (schema 1.2), then D-24a's free-run `authorisation` (1.3), then GIVEUP-1's `scan_link` (1.4), then NEXT 236's `free_run_hours` (1.5), then HYPERVISOR-CHECK-30N's `hypervisor` and NEXT 168 R4's `hypervisor_signatures` (1.6), then NEXT 343 T7a-1's `fragile_tiers` (the guard's tier plan record), then NEXT 495's `listen` (1.8, the passive listener's short summary), then NEXT 343 T8's `fragile`, `fragile_settings` (1.9), then NEXT 624c2's `self_fix` (1.10, the classifier's record),
     # the most recent
-    assert [f.name for f in dataclasses.fields(RunState)][-25:] == [
+    assert [f.name for f in dataclasses.fields(RunState)][-26:] == [
         "site", "engagement", "scope_sha256", "tools", "full_web", "ranges",
         "engagement_checksum", "pre_run_gaps", "targets", "targets_refused", "ports_extra", "engine_commit",
         "profile_definition", "profile_sha256", "intensity", "auto_fragile", "authorisation", "scan_link", "free_run_hours",
-        "hypervisor", "hypervisor_signatures", "fragile_tiers", "listen", "fragile", "fragile_settings"]
+        "hypervisor", "hypervisor_signatures", "fragile_tiers", "listen", "fragile", "fragile_settings", "self_fix"]
 
 
 def test_the_profile_record_round_trips_and_an_older_run_json_reads_none(tmp_path):
@@ -299,7 +299,7 @@ def test_save_writes_the_schema_version_this_engine_reads(tmp_path):
     from scanengine.run import RUN_SCHEMA
     _state().save(tmp_path)
     raw = json.loads((tmp_path / "run.json").read_text())
-    assert raw["schema_version"] == RUN_SCHEMA == "1.9"
+    assert raw["schema_version"] == RUN_SCHEMA == "1.10"
     assert list(raw)[0] == "schema_version"               # first, so a reader sees it before anything
     assert RunState.load(tmp_path) == _state()
 
