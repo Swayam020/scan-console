@@ -1333,6 +1333,36 @@ def test_plants_close_scan_rechecks_the_marker_before_each_kill(tmp_path, monkey
             stranger.kill()
 
 
+def test_plants_close_sweeps_every_runs_root_a_plant_recorded(tmp_path):
+    """NEXT 631 r3 N9: a plant may record runs under more than one root (SCAN_RUNS_DIR differs
+    between its two shapes). close's marker set, sweep and closing proof cover every root, not only
+    the first: a tool that appears after its engine's last moment has no tool-pgids line, so only
+    the sweep under its own runs root can find it."""
+    rig = Plants(tmp_path)
+    roots = [tmp_path / "runs-a", tmp_path / "runs-b"]
+    tools = []
+    for i, root in enumerate(roots):
+        run_dir = root / OTHER_SITE / f"run-{i}"
+        run_dir.mkdir(parents=True)
+        tool = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                env={**os.environ, "FAKE_RUNS": str(root)},
+                                start_new_session=True)
+        def carries_this_root(pid=tool.pid, marker=str(root)):
+            return carries_env(pid, "FAKE_RUNS", marker)
+        assert wait_until(carries_this_root, 5), "a planted tool never set its marker"
+        if i == 0:                                # the second root's tool is unrecorded: sweep only
+            (run_dir / "tool-pgids").write_text(f"{tool.pid}\n", encoding="utf-8")
+        rig.run_dirs.append(run_dir)
+        tools.append(tool)
+    try:
+        rig.close()
+        assert not alive(tools[0].pid) and not alive(tools[1].pid), \
+            "a tool under a runs root the plant did not record first outlived the close"
+    finally:
+        _reap(*tools)
+
+
 def _close_rig(cls, tmp_path):
     """A close harness with a marker its sweep looks for: Plants needs a run_dir to derive its
     FAKE_RUNS marker, QsLauncher's tag is always set (NEXT 631 r3 N8)."""
@@ -1358,12 +1388,16 @@ def _ignore_sigint_child(ready: Path) -> subprocess.Popen:
 
 
 def _reap(*procs) -> None:
-    """SIGKILL each test-made process (and its group, when it leads one) and reap it."""
+    """SIGKILL each test-made process still unreaped (and its group, when it leads one) and reap it.
+    A process the rig's close already waited for has its returncode set: its pid is only a zombie
+    kept alive by this handle, and signalling it would hit a pgid the test no longer owns (NEXT 631
+    r4 M2). An unreaped process keeps both, so it is killed as before."""
     for proc in procs:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        if proc.returncode is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
@@ -1375,7 +1409,7 @@ def test_close_cleans_a_tool_that_appears_after_the_first_sweep(tmp_path, cls):
     """NEXT 631 r3 suite fix, over both close harnesses (r3 N8): under load a tool exec'd by an
     engine in its last moments can appear after the first env_carriers sweep. close now has a
     bounded loop (deadline 5 s) that sweeps, kills, waits, and repeats; this test pins that loop."""
-    harness, name, value = _close_rig(cls, tmp_path)
+    rig, name, value = _close_rig(cls, tmp_path)
     # A tool that appears after the first sweep would have run; the bounded loop must find it.
     late_tool = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -1397,7 +1431,7 @@ def test_close_cleans_a_tool_that_appears_after_the_first_sweep(tmp_path, cls):
     orig_env_carriers = sys.modules[__name__].env_carriers
     sys.modules[__name__].env_carriers = delayed_env_carriers
     try:
-        harness.close()
+        rig.close()
         assert not alive(late_tool.pid), \
             f"{cls.__name__}.close left late tool {late_tool.pid} alive (sweeps: {call_count[0]})"
     finally:
@@ -1410,10 +1444,10 @@ def test_close_returns_quickly_when_nothing_is_left(tmp_path, cls):
     """NEXT 631 r3 suite fix, over both close harnesses (r3 N8): the bounded loop must exit early
     once 3 consecutive sweeps find no carrier, not spin for the full deadline. A close with nothing
     to clean should return in well under 2 seconds."""
-    harness, _name, _value = _close_rig(cls, tmp_path)
+    rig, _name, _value = _close_rig(cls, tmp_path)
     # No processes started, no marker carriers
     start = time.monotonic()
-    harness.close()
+    rig.close()
     elapsed = time.monotonic() - start
     # 3 empty sweeps at 0.1 s each = ~0.3 s max, plus overhead
     assert elapsed < 2.0, \
@@ -1427,19 +1461,21 @@ def test_close_sweeps_after_a_child_spends_the_sigint_deadline(tmp_path, monkeyp
     reused that spent deadline, ran zero sweeps and left an unrecorded tool (no tool-pgids line)
     alive until the closing proof raised. The tool must be killed and close must return clean."""
     monkeypatch.setattr(sys.modules[__name__], "CLOSE_GRACE", 1.0)
-    harness, name, value = _close_rig(cls, tmp_path)
+    rig, name, value = _close_rig(cls, tmp_path)
     ready = tmp_path / "sigint-ignored"
     stubborn = _ignore_sigint_child(ready)
     tool = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, env={**os.environ, name: value},
                             start_new_session=True)
-    harness.procs.append(stubborn)                # an own child whose wait spends the deadline
-    assert wait_until(lambda: ready.is_file(), 10), "the own child never installed its SIGINT ignore"
-    assert wait_until(lambda: carries_env(tool.pid, name, value), 5), "tool never set its marker"
+    # The try opens right after the Popens (NEXT 631 r4 N10): a setup wait that fails must still
+    # reap both, and stubborn ignores SIGINT on its own for 60 s.
     try:
+        rig.procs.append(stubborn)                # an own child whose wait spends the deadline
+        assert wait_until(lambda: ready.is_file(), 10), "the own child never installed its SIGINT ignore"
+        assert wait_until(lambda: carries_env(tool.pid, name, value), 5), "tool never set its marker"
         start = time.monotonic()
-        harness.close()
+        rig.close()
         elapsed = time.monotonic() - start
         assert not alive(tool.pid), \
             f"{cls.__name__}.close left the unrecorded tool {tool.pid} alive"
