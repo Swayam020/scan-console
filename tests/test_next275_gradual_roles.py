@@ -662,13 +662,14 @@ def test_red9_pin_a_run_that_is_not_live_has_no_hint_events(tmp_path, kind):
 # NEXT 467 (refresh onto main): recomputed again with the loopback-only `targets` / `targets_refused` keys (the run's
 # target-name panel's data; [] for every ui_fixture kind, which plants no name targets); the LAN snapshot never builds them.
 # Recompute here only with a change that deliberately moves the snapshot, and say which.
+# NEXT 641b: recomputed with the two hidden estimate keys (estimate_first_s, estimate_revised); nothing else moved.
 BASE_SHA_9 = {
-    "full": "36557a9c74f41f1f04b7e2b88a5bdcc20ef44b5507d5eddd928fe309afade343",
-    "stopped": "96f63401cfdbb147fa47401c18570a180df2c6ec3b503a5130c3d0911c9744d3",
-    "partial": "ccfa7b0acd8f966d8c24466e2eb6fe8d805adb2358cf263b6afcd950aaee1369",
-    "imported": "b062d1ceba9efe22a49c54ba76833d16b7d4ed47b87c95cdff2efb2d91451500",
-    "interrupted": "c77878b27cdde546ba4f6dac7bb880c3f9940c9262585455f2f6759258ac4b46",
-    "failed": "58136c78082775caf4863bb7f52ab4944ef6fee68610eb16bf4bfbf67ae03e44",
+    "full": "a0a1ac871a122492992b3d186117ca70b8b7b3421e37ec5c874886ba52c054df",
+    "stopped": "2132eca5ca5c13f75940e88a9371581de45f4c3a67644531955658dfe42b88ff",
+    "partial": "93f73e0090d7ead974fed4c2da5cae033746536c31ee2f7f7c0b60dc908ff5b1",
+    "imported": "4fe6c0871db288b31a5f470607bd02612676acbaae6aaffccfc7979036fbbbeb",
+    "interrupted": "6937fd2233c96ea1554ed8833dfaa90537bbe0974f6ece7b1135eefd9ef97071",
+    "failed": "ada474ed2359e1cbd13586c4a7cd60ffe417693bdb7a1a86bb0de32b2517c9f5",
 }
 
 

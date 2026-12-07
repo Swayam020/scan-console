@@ -68,9 +68,10 @@ def _vulns_run(tmp_path: Path) -> Path:
 
 def test_vulns_has_an_estimate_model():
     assert "vulns" in __import__("scanengine.estimate", fromlist=["_MODELS"])._MODELS
-    assert estimate("vulns", {"with_open": 62}, SCALE) == 380          # one measured run's aggregate
-    assert estimate("vulns", {"with_open": 0}, SCALE) >= 1             # KB open + build still costs
-    assert estimate("vulns", {}, SCALE) is None                        # no upstream count: no estimate
+    # NEXT 641b: recalibrated from 7 Dec office runs (run A: 10s, run B: 11s) → 10s base + 0.2s/host
+    assert estimate("vulns", {"with_open": 62}, SCALE) == 23  # ceil(10 + 62*0.2) = ceil(22.4)
+    assert estimate("vulns", {"with_open": 0}, SCALE) >= 1   # KB open + build still costs
+    assert estimate("vulns", {}, SCALE) is None             # no upstream count: no estimate
     assert estimate("vulns", {"with_open": 54}, SCALE) == estimate("vulns", {"with_open": 54},
                                                                      __import__("scanengine.intensity",
                                                                                 fromlist=["TODAY"]).TODAY)
@@ -98,7 +99,7 @@ def test_the_vulns_estimate_skips_fragile_hosts_with_open_ports(tmp_path):
     scope = make_scope(["192.0.2.0/24"], fragile=["192.0.2.69/32"])
     got = pipeline._counts_in("vulns", state, make_ctx(run, scope=scope, intensity=SCALE))
     assert got == {"with_open": 1, "basis": "exact"}
-    assert estimate("vulns", got, SCALE) == 7
+    assert estimate("vulns", got, SCALE) == 11  # NEXT 641b: ceil(10 + 1*0.2) = 11
     # an unconfirmed-only fragile host is not counted either; a non-fragile one still is
     ports["192.0.2.69"] = [{"port": 443, "proto": "tcp", "unconfirmed": True}]
     (run / "ports.json").write_text(json.dumps(ports))
@@ -113,7 +114,7 @@ def test_the_vulns_estimate_share_fallback_subtracts_the_versions_fragile_count(
     state.stages["versions"] = StageState("done", counts={"probed": 7, "fragile_skipped": 3})
     got = pipeline._counts_in("vulns", state, make_ctx(tmp_path, intensity=SCALE))
     assert got == {"with_open": 7, "basis": "share"}
-    assert estimate("vulns", got, SCALE) == 43
+    assert estimate("vulns", got, SCALE) == 12  # NEXT 641b: ceil(10 + 7*0.2) = ceil(11.4)
     # no versions count: the recorded total stands (no cheap fragile split)
     state.stages["versions"] = StageState("skipped")
     assert pipeline._counts_in("vulns", state, make_ctx(tmp_path, intensity=SCALE)) == {
@@ -159,7 +160,7 @@ def test_the_vulns_stage_records_actual_estimate_and_split(tmp_path, monkeypatch
                         lambda *a, **k: vulns.VulnsResult("done", counts={"matches": 0}))
     pipeline._vulns_stage(state, make_ctx(run, scope=SCOPE, intensity=SCALE), {})
     counts = state.stages["vulns"].counts
-    assert counts["estimate_s"] == 13 and counts["estimate_basis"] == "exact"   # 2 open hosts
+    assert counts["estimate_s"] == 11 and counts["estimate_basis"] == "exact"   # NEXT 641b: ceil(10 + 2*0.2)
     assert counts["actual_s"] == 100
     assert counts["inventory_build_s"] == 30.0 and counts["lookup_s"] == 60.0
     assert counts["matches"] == 0

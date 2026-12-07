@@ -753,3 +753,177 @@ def test_quick_bills_the_name_urls_httpx_probes():                  # NEXT 72 re
     assert estimate("web", c | {"device_urls": [6]}, SCALE) == math.ceil(6 * 28 / 91)
     assert estimate("web", c | {"device_urls": [6]}, SCALE) > estimate("web", c, SCALE)
     assert estimate("web", c | {"device_urls": "6"}, SCALE) == estimate("web", c, SCALE)
+
+
+# NEXT 641b: revise_estimate hook (through the real pipeline) and the web stage's call
+
+
+def _pipeline_web_counts(tmp_path, monkeypatch, values, start=100, result_counts=None):
+    """Run the REAL run_pipeline with a web registry stage that calls ctx.revise_estimate for each
+    value in `values`; `estimate` is pinned so the stage starts with `start` (None = no estimate).
+    Returns the stage's final counts (in memory) and the ones saved in run.json."""
+    from test_pipeline import make_ctx as pipeline_ctx
+    from test_pipeline import new_state, setup
+    monkeypatch.setattr(pipeline, "estimate",
+                        lambda name, counts_in, intensity: start if name == "web" else None)
+    run = setup(tmp_path)
+
+    def stage_fn(ctx):
+        for value in values:
+            ctx.revise_estimate(value)
+        return StageResult("done", counts=dict(result_counts or {"services": 5}))
+
+    state = run_pipeline(new_state(["discover", "ports", "web"]), pipeline_ctx(run), {},
+                         {"discover": lambda ctx: StageResult("done"),
+                          "ports": lambda ctx: StageResult("done"),
+                          "web": stage_fn})
+    saved = json.loads((run / "run.json").read_text())["stages"]["web"]["counts"]
+    return state.stages["web"].counts, saved
+
+
+def test_revise_estimate_accepts_only_ints_and_keeps_the_start_value(tmp_path, monkeypatch):
+    """F1: two valid calls set the last estimate_s and the start estimate_first_s; True, False,
+    -1, 1.5, '9' and an over-cap 10**8+1 or 10**5000 leave estimate_s alone (they come last, so
+    an accepted one would show); the huge int would make json's save of run.json raise."""
+    values = [50, 70, True, False, -1, 1.5, "9", 10 ** 8 + 1, 10 ** 5000]
+    counts, saved = _pipeline_web_counts(tmp_path, monkeypatch, values)
+    assert counts["estimate_s"] == 70 and saved["estimate_s"] == 70
+    assert counts["estimate_first_s"] == 100 and saved["estimate_first_s"] == 100
+    assert counts["estimate_revised"] == "carry"
+
+
+def test_revise_estimate_survives_the_stage_result(tmp_path, monkeypatch):
+    """F1: a StageResult carrying its own estimate_s does not undo the revision."""
+    counts, saved = _pipeline_web_counts(tmp_path, monkeypatch, [50],
+                                         result_counts={"services": 5, "estimate_s": 999})
+    assert counts["estimate_s"] == 50 and saved["estimate_s"] == 50
+    assert counts["estimate_first_s"] == 100
+    assert counts["estimate_revised"] == "carry"
+
+
+def test_revise_estimate_without_a_start_estimate_sets_no_first_value(tmp_path, monkeypatch):
+    """F4: a None stage-start estimate is not written as estimate_first_s."""
+    counts, saved = _pipeline_web_counts(tmp_path, monkeypatch, [50], start=None)
+    assert counts["estimate_s"] == 50 and counts["estimate_revised"] == "carry"
+    assert "estimate_first_s" not in counts and "estimate_first_s" not in saved
+
+
+import time                                                    # noqa: E402
+
+import test_web_incremental as web_inc                         # noqa: E402
+
+from scanengine import webcarry                                # noqa: E402
+from scanengine.stages import web                              # noqa: E402
+
+
+def _web_revise(tmp_path, monkeypatch, scan, carried=(), url_ips=None, elapsed=7,
+                carry_findings=None):
+    """Run the REAL web.run with the incremental harness (FakeGuard, fake httpx output) and a fake
+    carry plan; a recording ctx.revise_estimate; the stage's clock is pinned to `elapsed`.
+    Returns (result, ctx, revise calls)."""
+    run_dir = web_inc.setup(tmp_path, base=False)
+    guard = web_inc.player(run_dir, [web_inc.hx()])
+    ctx = web_inc.ctx_for(run_dir, guard)
+    calls: list[int] = []
+    ctx.revise_estimate = calls.append
+    if url_ips is not None:
+        monkeypatch.setattr(web, "_name_url_ips", lambda confirmed: dict(url_ips))
+
+    def fake_plan_carry(ctx_arg, urls, templates, url_ips_arg=None, *args, **kwargs):
+        baseline = None
+        if carried:
+            services = {u: {"fingerprint": "fp", "checked_in": "20261101_100000",
+                            "checked_at": "2026-11-01T10:00:00+05:30", "gave_up": False}
+                        for u in carried}
+            baseline = webcarry.Baseline(run_id="20261101_100000", run_dir=run_dir,
+                                         services=services, lines=[], hosts={}, macs={})
+        return webcarry.Plan(list(scan), list(carried)), baseline, None, {}
+
+    monkeypatch.setattr(web, "_plan_carry", fake_plan_carry)
+    if carry_findings is not None:
+        monkeypatch.setattr(webcarry, "carry_findings", lambda *a: list(carry_findings))
+    times = [1000.0, 1000.0 + elapsed]
+    monkeypatch.setattr(time, "monotonic",
+                        lambda: times.pop(0) if len(times) > 1 else times[0])
+    return web.run(ctx), ctx, calls
+
+
+def _web_expected(ctx, services, device_urls, elapsed=7):
+    return elapsed + estimate("web", {"services": services, "device_urls": device_urls,
+                                      "nuclei": True, "web_split": False}, ctx.intensity)
+
+
+def test_web_revises_only_when_some_services_are_carried(tmp_path, monkeypatch):
+    """F2b: nothing carried -> revise_estimate not called; 11 of 16 carried -> called once."""
+    scan = [f"https://192.0.2.{i}:443/" for i in range(11, 16)]           # 5 to scan
+    _, _, calls = _web_revise(tmp_path / "none", monkeypatch, scan)
+    assert calls == [], f"nothing carried must not revise, got {calls}"
+    carried = [f"https://192.0.2.{i}:443/" for i in range(20, 31)]       # 11 carried, 16 urls
+    _, ctx, calls = _web_revise(tmp_path / "some", monkeypatch, scan, carried=carried)
+    assert calls == [_web_expected(ctx, 5, [1, 1, 1, 1, 1])]
+
+
+def test_web_revision_counts_plain_urls_per_device(tmp_path, monkeypatch):
+    """F2c: 3 plain urls on 2 devices plus 1 name url -> its device counts too."""
+    scan = ["https://192.0.2.10:443/", "https://192.0.2.10:8443/",
+            "https://192.0.2.20:443/", "https://name.example.com:443/"]
+    url_ips = {"https://name.example.com:443/": "192.0.2.30"}
+    _, ctx, calls = _web_revise(tmp_path, monkeypatch, scan,
+                                carried=["https://192.0.2.99:443/"], url_ips=url_ips)
+    assert calls == [_web_expected(ctx, 4, [2, 1, 1])]
+
+
+def test_web_revision_handles_ipv6_plain_url(tmp_path, monkeypatch):
+    """F2d: a plain IPv6 url is one device, like its IPv4 neighbour."""
+    scan = ["https://[2001:db8::1]:443/", "https://192.0.2.10:443/"]
+    _, ctx, calls = _web_revise(tmp_path, monkeypatch, scan,
+                                carried=["https://192.0.2.99:443/"], url_ips={})
+    assert calls == [_web_expected(ctx, 2, [1, 1])]
+
+
+def test_web_revision_falls_back_for_a_name_url_without_one_address(tmp_path, monkeypatch):
+    """F2e: a name url not in url_ips (multi-address name) -> services formula."""
+    _, ctx, calls = _web_revise(tmp_path, monkeypatch, ["https://example.com:443/"],
+                                carried=["https://192.0.2.99:443/"], url_ips={})
+    assert calls == [_web_expected(ctx, 1, None)]
+
+
+def test_web_revision_falls_back_for_a_malformed_url(tmp_path, monkeypatch):
+    """F2f: url 'http://[::1' in plan.scan -> no raise, services formula, stage completes."""
+    # the fake plan feeds a url the real plan_carry never emits; carry_findings runs before the
+    # revision loop and would urlsplit it, so it is faked too to reach the loop under test
+    result, ctx, calls = _web_revise(tmp_path, monkeypatch, ["http://[::1"],
+                                    carried=["https://192.0.2.99:443/"], url_ips={},
+                                    carry_findings=[])
+    assert result.state == "done"
+    assert calls == [_web_expected(ctx, 1, None)]
+
+
+# NEXT 641b: vulns model (the model, not a measurement: the office runs recorded 56 and 70
+# services and no host count; the tests below pin the formula, not provenance)
+
+
+def test_vulns_estimate_is_near_fixed_cost():
+    """NEXT 641b: vulns estimate = 10s base + 0.2s per open host (model, not measurement)."""
+    # 18 hosts -> 10 + 18*0.2 = 13.6s estimate
+    est_18 = estimate("vulns", {"with_open": 18}, SCALE)
+    assert 13 <= est_18 <= 14  # 10 + 18*0.2 = 13.6
+
+    # 23 hosts -> 10 + 23*0.2 = 14.6s estimate
+    est_23 = estimate("vulns", {"with_open": 23}, SCALE)
+    assert 14 <= est_23 <= 15  # 10 + 23*0.2 = 14.6
+
+
+def test_vulns_over_twice_is_finite():
+    """The model at office-like host counts: the recorded 10-11 s is never over twice it."""
+    est_18 = estimate("vulns", {"with_open": 18}, SCALE)
+    assert over_twice(est_18, 10) is False
+
+    est_23 = estimate("vulns", {"with_open": 23}, SCALE)
+    assert over_twice(est_23, 11) is False
+
+
+def test_vulns_large_host_count():
+    """Old point: 62 hosts -> estimate is finite and > 10s (the old model gave 6s)."""
+    est_62 = estimate("vulns", {"with_open": 62}, SCALE)
+    assert est_62 is not None and est_62 > 10  # 10 + 62*0.2 = 22.4s

@@ -50,8 +50,10 @@ from (giveups.REGEX_VERSIONS); any other version makes the calls exactly as befo
 give_up_budget, give_up_stopped (one row per socket, with the call it stopped in), give_up_skipped_calls/_urls.
 """
 import contextlib
+import ipaddress
 import subprocess
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
@@ -62,6 +64,7 @@ from urllib.parse import urlsplit
 import json
 
 from scanengine import giveups, webcarry, webgroup
+from scanengine.estimate import estimate as stage_estimate
 from scanengine.grammar import NUCLEI_RAW_KEYS
 from scanengine.intensity import slots_of
 
@@ -625,6 +628,7 @@ def run(ctx: StageContext) -> StageResult:
     if not httpx and not nuclei:
         return StageResult("skipped", reason=f"{unusable_reason(ctx, 'httpx')}; "
                                              "this profile does not run nuclei")
+    stage_t0 = time.monotonic()  # NEXT 641b: track elapsed for web estimate revision
     # fragile hosts get discovery and port listing only, never a web probe
     keep = lambda table: {ip: v for ip, v in (table or {}).items()  # noqa: E731
                           if not ctx.scope.is_fragile(ip)}
@@ -763,6 +767,45 @@ def run(ctx: StageContext) -> StageResult:
                                                if webcarry.line_service_url(o) in plan.carried),
                    "carried_other_findings": sum(1 for o in lines
                                                  if webcarry.line_service_url(o) not in plan.carried)}
+        # NEXT 641b: revise web estimate once carry planning shows how many services to really scan
+        if plan.carried:  # only revise when some were carried (plan.scan is fewer than original)
+            try:
+                elapsed = int(time.monotonic() - stage_t0)
+                # Compute the same device_urls shape as the stage-start estimate (pipeline._exact_inputs).
+                # url_ips maps only NAME urls; plain urls (scheme://<ip>:<port>) need hostname extraction.
+                scan_device_urls: dict[str, int] = {}
+                device_urls_valid = True
+                for url in plan.scan:
+                    ip = (url_ips or {}).get(url)  # name url -> ip
+                    if ip is None:
+                        # plain url: extract hostname (must be a valid IP address, IPv6 included)
+                        try:
+                            parts = urlsplit(url)
+                            host = parts.hostname
+                            # F4a: accept valid IP address only (ipaddress.ip_address validates)
+                            # multi-address NAME urls are not IPs -> falls back to services formula
+                            if host:
+                                ipaddress.ip_address(host)  # raises ValueError if not an IP
+                                ip = host
+                        except (ValueError, TypeError):
+                            # F4b: malformed URL, non-IP hostname, or urlsplit raised -> fallback
+                            ip = None
+                    if ip:
+                        scan_device_urls[ip] = scan_device_urls.get(ip, 0) + 1
+                    else:
+                        # Cannot map this url to a device -> fall back to services formula
+                        device_urls_valid = False
+                        break
+                revised = stage_estimate("web",
+                                         {"services": len(plan.scan),
+                                          "device_urls": list(scan_device_urls.values()) if device_urls_valid else None,
+                                          "nuclei": nuclei,
+                                          "web_split": per_device},
+                                         ctx.intensity)
+                if revised is not None:
+                    ctx.revise_estimate(elapsed + revised)
+            except Exception:  # broad: an estimate never stops a stage (pipeline.py rule)
+                pass
         if ctx.full_web:
             counts["full_web"] = True
         elif not plan.carried and why:

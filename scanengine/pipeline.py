@@ -425,7 +425,21 @@ def _stages(state, ctx, oui_table: dict, registry: dict, blocked: str | None,
             _stage.counts = dict(counts) | _extra
             _state.save(_dir)
 
+        def revise_estimate(seconds, _stage=stage, _state=state, _dir=ctx.run_dir, _extra=extra):
+            """NEXT 641b: let a stage revise its own estimate (e.g., once web carry plan is known)."""
+            if type(seconds) is not int or seconds < 0 or seconds > 10 ** 8:
+                # int >= 0 only (bool is a subclass of int, so `type is int` rejects True/False);
+                # the cap keeps a huge value out of run.json (json refuses ints over 4300 digits)
+                return
+            if "estimate_first_s" not in _extra and _extra.get("estimate_s") is not None:
+                _extra["estimate_first_s"] = _extra["estimate_s"]
+            _extra["estimate_s"] = seconds
+            _extra["estimate_revised"] = "carry"
+            _stage.counts = dict(_stage.counts or {}) | _extra
+            _state.save(_dir)
+
         ctx.report_counts = report_counts
+        ctx.revise_estimate = revise_estimate
         t0 = _monotonic()
         _attempt(stage, lambda: registry[name](ctx))
         if name in BUDGET_COUNTED:

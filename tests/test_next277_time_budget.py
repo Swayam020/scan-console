@@ -201,6 +201,51 @@ def test_5c_the_winreg_estimate_counts_only_the_clauses_hosts_with_445(tmp_path)
     assert pipeline.estimate("winreg", counts, ctx.intensity) == 1 * (90 + 20)
 
 
+def test_6c_a_revised_estimate_moves_no_budget_and_skips_no_stage(tmp_path, monkeypatch):
+    """NEXT 641b M3: a stage revising its own estimate to a huge valid value moves no later budget decision and no
+    accounting: tls still runs and the run reads exactly as the same run without the revision."""
+    est = {"discover": 60, "ports": 600, "versions": 3000, "smb": 60, "web": 60, "tls": 60, "ssh": 60}
+    takes = {"discover": 60, "ports": 600}
+    names = ["discover", "ports", "versions", "smb", "web", "tls", "ssh", "wazuh"]
+
+    def one(root, revised_to):
+        clock, ran = Clock(), []
+
+        def stage(name):
+            def go(ctx):
+                ran.append(name)
+                clock.now += takes.get(name, 0)
+                if name == "web" and revised_to is not None:
+                    ctx.revise_estimate(revised_to)
+                return StageResult("done")
+            return go
+
+        monkeypatch.setattr(pipeline, "_monotonic", clock, raising=False)
+        monkeypatch.setattr(pipeline, "estimate", lambda name, cin, i: est.get(name))
+        root.mkdir(parents=True, exist_ok=True)
+        run = setup(root)
+        ctx = make_ctx(run)
+        ctx.time_budget_s = 1800
+        state = run_pipeline(new_state(names), ctx, {}, {n: stage(n) for n in names})
+        saved = json.loads((run / "run.json").read_text())["stages"]["web"]["counts"]
+        return state, ran, saved
+
+    plain_state, plain_ran, plain_web = one(tmp_path / "plain", None)
+    state, ran, saved = one(tmp_path / "revised", 10 ** 8)
+
+    assert "tls" in ran and state.stages["tls"].state == "done"     # not skipped for time
+    assert ran == plain_ran and state.state == plain_state.state
+    assert pipeline.budget_skipped(state) == pipeline.budget_skipped(plain_state) == ["versions"]
+    for name in names:
+        assert state.stages[name].state == plain_state.stages[name].state
+        assert state.stages[name].reason == plain_state.stages[name].reason
+    assert state.stages["web"].counts["estimate_s"] == 10 ** 8          # the revision landed, display only
+    assert state.stages["web"].counts["estimate_first_s"] == 60
+    assert state.stages["web"].counts["estimate_revised"] == "carry"
+    assert saved["estimate_s"] == 10 ** 8 and saved["estimate_revised"] == "carry"   # run.json still saves
+    assert "estimate_revised" not in plain_web
+
+
 def test_7_a_running_stage_is_never_killed_and_the_next_is_judged_by_what_is_left(tmp_path, monkeypatch):
     est = {"versions": 100, "smb": 10, "web": 10}
     # versions is judged to fit (0 used + 100 < 300), then takes 400: it finishes; smb then has nothing left and is skipped
