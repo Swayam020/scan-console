@@ -28,10 +28,12 @@ import signal
 import subprocess
 import sys
 import time
+import warnings
 
 PROBE = [sys.executable, "-c", "pass"]               # what the probe child runs once it is in its own namespace
 PROBE_TIMEOUT = 30
 VETH_TIMEOUT = 180
+REAP_WAIT_S = 2.0                                    # how long _reap gives a finished child to exit on its own
 LISTENER_END = "ve0"                                 # the interface the listener's tcpdump captures on: no address
 PEER_END = "ve1"                                     # the other end: the test sends every frame from here
 LISTENER_MAC = "00:00:5e:00:53:a0"                   # RFC 7042 (the spec's fixture range)
@@ -100,19 +102,38 @@ def _write_all(fd: int, data: bytes) -> None:
         view = view[os.write(fd, view):]
 
 
-def _reap(pid: int) -> None:
-    """End a forked child however it ended, and never leave it behind: SIGKILL a live one, then reap it."""
-    try:
-        os.kill(pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    while True:
+def _reap(pid: int, *, natural_wait: float = REAP_WAIT_S) -> int | None:
+    """Give the child natural_wait s to exit on its own (WNOHANG polls: r3 nit 5, so fn's own return path ends it),
+    SIGKILL a live one, and reap it either way. Return its status as os.waitstatus_to_exitcode sees it (negative
+    when a signal ended it), or None when it can no longer be waited on."""
+    status = None
+    end = time.monotonic() + natural_wait
+    while status is None:
         try:
-            done, _ = os.waitpid(pid, 0)
+            done, seen = os.waitpid(pid, os.WNOHANG)
         except ChildProcessError:
-            return
+            return None
         if done == pid:
-            return
+            status = seen
+            break
+        if time.monotonic() >= end:
+            break
+        time.sleep(0.02)
+    if status is None:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:          # already gone: the blocking wait below still reaps the zombie
+            pass
+        try:
+            done, status = os.waitpid(pid, 0)
+        except ChildProcessError:
+            return None
+        if done != pid:
+            return None
+    try:
+        return os.waitstatus_to_exitcode(status)
+    except ValueError:                      # not a wait status: nothing trustworthy to report
+        return None
 
 
 def _describe(exc: BaseException) -> str:
@@ -150,7 +171,9 @@ def run_in_veth(fn, *, timeout: float = VETH_TIMEOUT):
     never skips. Callers ask veth_skip_reason() first. (r2: os.fork rather than multiprocessing, tests/test_tests_lint.py.
     r3 nit 4: the whole child body ends in os._exit inside finally, so no exception or return can reach pytest.)"""
     read_end, write_end = os.pipe()
-    pid = os.fork()
+    with warnings.catch_warnings():              # r3 nit 7: only Python's own multi-threaded-fork warning, nothing else
+        warnings.filterwarnings("ignore", category=DeprecationWarning, message=r".*\bfork\(\)\b.*")
+        pid = os.fork()
     if pid == 0:                                 # the child: report once, then os._exit (never pytest's teardown)
         try:
             os.close(read_end)
@@ -186,4 +209,16 @@ def run_in_veth(fn, *, timeout: float = VETH_TIMEOUT):
         return payload
     finally:
         os.close(read_end)
-        _reap(pid)
+        code = _reap(pid)
+        if code != 0:
+            # r3 nit 5: the child ends with os._exit(0) on every ordinary path; anything else is this test's failure.
+            if code is None:
+                bad = "the veth child's exit status could not be read"
+            elif code < 0:
+                bad = f"the veth child was killed by signal {-code}"
+            else:
+                bad = f"the veth child did not exit 0: exit {code}"
+            in_flight = sys.exc_info()[1]
+            if in_flight is None:
+                raise AssertionError(bad)
+            in_flight.add_note(bad)              # keep the first failure; note the bad exit in its traceback

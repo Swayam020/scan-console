@@ -29,6 +29,13 @@ def _refuse(*_args) -> None:
     raise OSError(1, "unshare refused (test)")
 
 
+def _raise(error):
+    """An os.unshare stand-in that raises the given error: the forked child's first step then fails with it."""
+    def raiser(_flags) -> None:
+        raise error
+    return raiser
+
+
 def test_not_root_gives_none(monkeypatch):
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
     assert netns.can_unshare() is False
@@ -134,18 +141,16 @@ class _NoStr(Exception):
     (_NoStr("ignored"), "_NoStr"),
 ])
 def test_a_raising_veth_child_body_exits_and_fails_the_parent_cleanly(monkeypatch, error, text):
-    """NEXT 495a r3 nit 4: a body that raises in the forked child (even with a __str__ that raises) reports through
-    the pipe and fails the parent with an AssertionError; nothing from the child reaches pytest's own run."""
-    monkeypatch.setattr(os, "unshare", lambda flags: None)         # no namespace needed: only the child's shape is tested
-    monkeypatch.setattr(netns, "make_veth_pair", lambda: None)
-    monkeypatch.setattr(netns.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
-
-    def body():
-        raise error
+    """NEXT 495a r3 minor 1 + nit 4: the forked child's FIRST step (its mount unshare, patched before the fork)
+    raises — before any veth or mount work, no subprocess is stubbed — even with a __str__ that raises. It reports
+    through the pipe, fails the parent with an AssertionError and exits 0, so nothing reaches pytest's own run."""
+    monkeypatch.setattr(os, "unshare", _raise(error))
 
     with pytest.raises(AssertionError) as caught:
-        netns.run_in_veth(body, timeout=30)
+        netns.run_in_veth(lambda: None, timeout=30)
     assert f"the veth child failed: {text}" in str(caught.value)
+    # NIT 4: the child exited 0 and its own pytest notes reach nobody; a note here means it ran on inside the parent
+    assert not getattr(caught.value, "__notes__", None)
 
 
 def netdev_names(pid: int) -> list[str]:

@@ -10,7 +10,8 @@ import subprocess
 
 from scanengine.parsers import parse_ssh_audit
 from scanengine.scope import ip_key
-from scanengine.stages import StageContext, StageResult, confirmed_only, unusable_reason, usable
+from scanengine.stages import (QUIET, StageContext, StageResult, confirmed_only, note_not_checked,
+                              quiet_snapshot, unusable_reason, usable, without_quiet)
 
 TARGET_TIMEOUT = 120        # seconds per target; ssh-audit's own connect timeout is far shorter
 
@@ -28,14 +29,27 @@ def targets(ctx: StageContext) -> list[tuple[str, int]]:
                   key=lambda t: (ip_key(t[0]), t[1]))
 
 
+def _quiet_now(ctx: StageContext, ip: str) -> bool:
+    """§4.5, read again before each call: an unreadable set counts as quiet (fail closed, never probe)."""
+    quiet = quiet_snapshot(ctx.guard)
+    return quiet is None or ip in quiet
+
+
 def run(ctx: StageContext) -> StageResult:
     if usable(ctx, "ssh-audit") is None:
         return StageResult("skipped", reason=unusable_reason(ctx, "ssh-audit"))
     todo = targets(ctx)
+    # NEXT 624b (§4.5): the stage-level filter (ssh.py:27's targets), and again before each call below: a mark that
+    # lands between two targets of one address is filtered in the loop, never left to the (624c1) gate.
+    todo, quiet_rows = without_quiet(ctx.guard, todo, ip_of=lambda t: t[0])
     (ctx.run_dir / "ssh").mkdir(exist_ok=True)
     audits: dict[str, list[dict]] = {}
-    failed = 0
+    failed = quiet_skipped = 0
     for ip, port in todo:
+        if _quiet_now(ctx, ip):
+            quiet_rows.append({"item": ip, "why": QUIET})
+            quiet_skipped += 1
+            continue
         log = ctx.run_dir / "ssh" / f"{ip}_{port}.log"
         try:
             ctx.guard.call("ssh-audit", ["-j", "-p", str(port), ip], f"ssh/{ip}_{port}.log",
@@ -50,6 +64,8 @@ def run(ctx: StageContext) -> StageResult:
     if todo and failed == len(todo):
         return StageResult("failed", reason=f"all {len(todo)} SSH targets failed")
     (ctx.run_dir / "ssh.json").write_text(json.dumps(audits, indent=1))
-    return StageResult("done", counts={
-        "targets": len(todo), "checked": len(todo) - failed, "failed": failed,
-        "with_failures": sum(1 for v in audits.values() for a in v if a["fail"])})
+    counts = {"targets": len(todo), "checked": len(todo) - failed - quiet_skipped,
+              "failed": failed,
+              "with_failures": sum(1 for v in audits.values() for a in v if a["fail"])}
+    note_not_checked(counts, quiet_rows)
+    return StageResult("done", counts=counts)
