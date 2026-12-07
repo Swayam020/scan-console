@@ -12,7 +12,7 @@ The count is the one the discover sweep touches (discover._sweep_list → scope.
 machine (address_count already leaves it out), minus every scope.deny address. The extra ports come from
 autofragile.extra_ports_or_why, the helper the stage calls (Z4), so a broken ruleset bills the stage's fallback list and
 says so in `ports_estimate_basis`. naabu is the caller's PATH lookup, and nothing here runs a tool. A naabu that is
-found but fails the run's identity check makes the bound low; the run page then shows the stage's own figure.
+found but fails the run's identity check makes the bound low; the console then shows the stage's own figure.
 """
 from __future__ import annotations
 

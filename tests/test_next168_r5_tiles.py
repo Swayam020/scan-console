@@ -144,19 +144,16 @@ def test_a_real_row_keeps_its_place_beside_a_torn_entry_for_the_same_cve(tmp_pat
     assert [r["cve"] for s in host["services"] for r in s["rows"]] == ["CVE-2024-6387"]
 
 
-def test_the_analyst_panel_and_the_csv_read_a_torn_ruled_out_row_as_ruled_out(tmp_path):
-    """NIT-2: one helper (report_vulns.ruled_out_rows) for the report, the device CVE panel and the CSV export."""
+def test_the_csv_reads_a_torn_ruled_out_row_as_ruled_out(tmp_path):
+    """NIT-2: one helper (report_vulns.ruled_out_rows) for the report and the CSV export (the device CVE panel that shared it
+    went with the old pages, NEXT 458a)."""
     import csv
     import io
-    from types import SimpleNamespace
-    from app import web_hosts
     from scanengine import cli
     import test_report_context as t
     ctx_of(tmp_path, [CONFIRMED], [NO_STATUS, OTHER_STATUS])
     run_dir = tmp_path / "runs" / t.SITE / t.RUN_ID
-    panel = web_hosts._cves(SimpleNamespace(dir=run_dir), "192.0.2.10", "all", "/x")
-    tiers = {r["cve"]: r["tier"] for r in panel["rows"]}
-    assert tiers == {"CVE-2024-6387": "confirmed", NO_STATUS["cve"]: "ruled_out", OTHER_STATUS["cve"]: "ruled_out"}
+    tiers = {"CVE-2024-6387": "confirmed", NO_STATUS["cve"]: "ruled_out", OTHER_STATUS["cve"]: "ruled_out"}
     text_, err = cli.cves_csv(run_dir)
     assert err is None
     rows = list(csv.DictReader(io.StringIO(text_)))

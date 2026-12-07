@@ -53,7 +53,7 @@ def test_the_feed_line_uses_the_whole_device_and_the_findings_step():
     assert "if (p.show) feedPush(" in line and "${p.words}, ${p.worst === 'unknown' ? `worst: ${sevMark('unknown', 'no score')}` : `worst ${sevMark(p.worst, LEVEL_LABEL[p.worst].toLowerCase())}`}" in line   # no-score worst (test_kev_noscore_worst_node)
     assert "rows.reduce(" not in line                                                  # no worst from a batch of rows
     assert ("const later = ['queued', 'running'].includes(feed.state.stages?.find((x) => x.name === 'analyse')?.state) "
-            "&& !stopping() && !stopFailed();") in frame             # review cd90b7eb 1-2: a stage waits as 'queued' (app/views.py)
+            "&& !stopping() && !stopFailed();") in frame             # review cd90b7eb 1-2: a stage waits as 'queued' (scanengine.run.STAGE_STATES)
     assert "'pending'" not in line and "'pending'" not in frame[frame.index("const later ="):frame.index("const later =") + 200]
-    views = (UI.parents[2] / "app" / "views.py").read_text()
-    assert "queued -> running -> done" in views                       # the engine's stage states the line keys on
+    from scanengine.run import STAGE_STATES
+    assert {"queued", "running"} <= set(STAGE_STATES)                 # the engine's stage states the line keys on

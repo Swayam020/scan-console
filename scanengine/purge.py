@@ -33,9 +33,10 @@ covers the tree, the policy and the filters and nothing else — no timestamp, n
 tree hashes the same at two times and a promise survives the gap between the dry run and the apply.
 `write_plan` leaves it as `run.json` is left: a `.tmp`, then `os.replace`.
 
-The walk behind a plan is `_sweep`, and `retention_gap` is that same walk with no filters and only
-raw kept, so the dashboard's "raw is past its keep" line and a dry run's `totals:` cannot disagree
-about what is overdue in a site (Task 14, D9).
+The walk behind a plan is `_sweep`: every file `site_files` hands over, classified, aged and weighed
+against the policy and filters, so a dry run's `totals:` and the apply agree about what is overdue
+(NEXT 458a, 3 Dec: the old dashboard's "raw is past its keep" line went with the old pages, so
+`build_plan` is `_sweep`'s one caller).
 """
 import fnmatch
 import hashlib
@@ -367,7 +368,7 @@ def _an_id(value) -> str | None:
 
 def _references(site_dir: Path, run: RunDir) -> set[str]:
     """The other runs whose files this run still reads, the only four places the engine writes one:
-    `diff.json`'s `previous` (scanengine/analyse.py:60-64), the baseline a compare page diffs
+    `diff.json`'s `previous` (scanengine/analyse.py:60-64), the baseline the report's changes section diffs
     against; the web stage's `counts["carried_from"]` in `run.json` (scanengine/stages/web.py:213),
     `web-services.json`'s `checked_in` / `carried_from` (scanengine/webcarry.py:404-415) and a
     `nuclei-carried.jsonl` `carried_from` tag (:400), the three records of where carried web
@@ -532,15 +533,13 @@ def _own_age(run_id: str, now: datetime) -> int:
 
 def _sweep(site_dir: Path, runs: list[RunDir], held: dict[str, str], *, policy: Retention,
            want: dict, at: datetime) -> tuple[list[Entry], list[Kept], list[str]]:
-    """The one walk `build_plan` and `retention_gap` share: every file `site_files` will hand over,
-    classified, aged and weighed against this policy and these filters, so a file is overdue for one
-    reader exactly when it is overdue for the other.
+    """The one walk `build_plan` uses: every file `site_files` will hand over,
+    classified, aged and weighed against this policy and these filters.
 
     `want` is the normalised filter triple (`FILTER_KEYS`, all three keys present); `held` is the
     `protected` answer for the same `runs` at the same `at`, and a held run contributes nothing here
     at all — its own `kept` line is the caller's to write, because a whole folder is one line. The
-    size of an entry is one `stat`, never a read and never a hash: the point of the walk being shared
-    is that the dashboard can afford to do it on a page load."""
+    size of an entry is one `stat`, never a read and never a hash: a dry run can afford the walk."""
     entries, kept, unclassified = [], [], []
     ages = {r.id: r.age_days for r in runs}
     for rel, path in site_files(site_dir):
@@ -610,36 +609,6 @@ def build_plan(site: Site, site_dir: Path, *, policy: Retention, filters: dict,
                 unclassified=sorted(unclassified), plan_hash="")
     _assert_plan(plan)
     return replace(plan, plan_hash=plan_hash(plan))
-
-
-def retention_gap(site: Site, site_dir: Path, *, policy: Retention,
-                  now: datetime) -> dict | None:
-    """What the dashboard says about this site's raw: `{"runs": n, "files": n, "bytes": n,
-    "raw_days": d}` for the raw that is past this site's own keep, or None when there is none of it.
-
-    This is `build_plan`'s raw half and nothing more — the same `run_dirs`, the same `protected`, the
-    same `_sweep` with no operator filters — because the page's numbers and `scan purge`'s `totals:`
-    line have to be the same numbers (Task 14, D9). Only raw is counted: it is the class that grows
-    without anyone noticing, the one the notice nudges about, and the one that never has to be
-    regenerated to be missed. A site whose `raw_days` is None never purges raw at all, so nothing of
-    it can be overdue and no walk is taken for it.
-
-    Cost is one directory walk, one `stat` per candidate and a `run.json` read per run — no file body
-    opened, nothing hashed — which is what makes it honest to do on every page load (open issue 5).
-    A site with no run folders has no raw to report either, and answers None like any other site with
-    nothing overdue."""
-    if policy.raw_days is None:
-        return None                              # this site never purges raw, so raw is never overdue
-    at = _aware(now)
-    runs = run_dirs(site_dir, now=at)
-    held = protected(site_dir, runs, site=site, now=at)
-    entries, _, _ = _sweep(site_dir, runs, held, policy=policy,
-                           want={k: None for k in FILTER_KEYS}, at=at)
-    overdue = [e for e in entries if e.cls == "raw"]
-    if not overdue:
-        return None
-    return {"runs": len({e.run_id for e in overdue}), "files": len(overdue),
-            "bytes": sum(e.size_bytes for e in overdue), "raw_days": policy.raw_days}
 
 
 def _assert_plan(plan: Plan) -> None:

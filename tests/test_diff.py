@@ -157,14 +157,6 @@ def test_previous_run_is_none_when_only_an_imported_run_exists(tmp_path):
     assert previous_run(cur, "192.0.2.0/24", "standard") is None
 
 
-def test_profiles_comparable_is_the_compare_page_rule():
-    from scanengine.diff import profiles_comparable
-    assert profiles_comparable("standard", "standard")
-    assert profiles_comparable("imported", "standard")
-    assert profiles_comparable("standard", "imported")
-    assert not profiles_comparable("quick", "standard")
-
-
 def test_item6_previous_run_never_follows_a_symlinked_run_folder(tmp_path):
     """A dropped-in symlink (to outside runs/<site>/ or to a sibling) is never a baseline: since
     incremental web it supplies findings, not only a comparison."""

@@ -23,6 +23,7 @@ import dataclasses
 import ipaddress
 import itertools
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -611,11 +612,60 @@ def test_an_engagement_with_a_cap_and_a_lookalike_is_still_refused(eng_site):
         _eng(eng_site, fragile_mode=ALONE, **{"fragile-mode": SLOW})
 
 
-def test_a_key_nested_under_another_does_not_cap_and_says_nothing(eng_site):
-    # the residue the review named (p1 E7), stated rather than fixed: only top-level lookalikes are refused; a key
-    # nested under another top-level key is inert (no error, no cap) and the site's mode still runs
-    e = _eng(eng_site, **{"notes": {"fragile_mode": ALONE}})
-    assert e.fragile_mode is None
+@pytest.mark.parametrize("container, inner", [
+    ("notes", {"fragile_mode": ALONE}),
+    ("notes", [{"fragile_mode": ALONE}]),                     # NEXT 632 nit 4: through lists too (mutant N10)
+    ("window", {"fragile_mode": ALONE}),
+    ("approver", {"fragile_mode": ALONE}),
+], ids=["notes-mapping", "notes-list", "window-indent-slip", "approver-indent-slip"])
+def test_a_fragile_key_below_the_top_level_is_refused(eng_site, container, inner):
+    # review 81d104ec finding 2: a `fragile*` key at any depth below the top level must be refused, not silently
+    # inert. The realistic shape is an indentation slip under window/approver (which accept extra keys), p1 E5/E6.
+    doc = base_doc(eng_site)
+    doc[container] = inner if isinstance(inner, list) else dict(doc.get(container, {})) | inner
+    with pytest.raises(EngagementError, match="fragile"):
+        _engagement("x.yml", doc["id"], eng_site.name, doc)
+
+
+# NEXT 632 finding 2: the walk is iterative with a seen-set, so a crafted alias can neither recurse nor blow up
+def _write_with_tail(site, tail: str) -> str:
+    """A signed engagement file whose document is the plain valid one plus `tail` (an alias graph, which safe_dump
+    cannot write); the checksum is over what `_engagement` understands (the unknown `notes` key is ignored)."""
+    from test_engagement import EID, doc_checksum
+    doc = base_doc(site)
+    cs = doc_checksum(doc, EID, site.name)
+    d = site.dir / "engagements"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{EID}.yml").write_text(yaml.safe_dump(doc, sort_keys=False) + tail + f"checksum: {cs}\n", encoding="utf-8")
+    return EID
+
+
+@pytest.mark.parametrize("text", ["notes: &a [*a]\n", "notes: &a {k: *a}\n"], ids=["self-list", "self-mapping"])
+def test_a_self_referencing_alias_is_refused_or_loads_never_crashes(eng_site, text):
+    eid = _write_with_tail(eng_site, text)
+    try:
+        engagement.load_engagement(eng_site, eid)
+    except EngagementError:
+        pass                                                    # refused is fine; RecursionError (or any other) is not
+
+
+def _alias_graph(levels: int, fan: int = 10) -> str:
+    """A chain of shared aliases: `fan` references per level, so 10**levels leaf paths out of `levels` containers.
+    The review's 336-byte shape; walking each path separately (the old recursion) is about an hour at 10 levels."""
+    lines = ["a0: &a0 [" + ", ".join(["x"] * fan) + "]"]
+    lines += [f"a{i}: &a{i} [" + ", ".join([f"*a{i - 1}"] * fan) + "]" for i in range(1, levels)]
+    return "notes:\n" + "\n".join("  " + line for line in lines) + "\n"
+
+
+def test_a_chain_of_shared_aliases_finishes_in_well_under_a_second(eng_site):
+    eid = _write_with_tail(eng_site, _alias_graph(12))
+    started = time.perf_counter()
+    try:
+        engagement.load_engagement(eng_site, eid)
+    except EngagementError:
+        pass                                                    # refused or loaded: both finish, and fast
+    elapsed = time.perf_counter() - started
+    assert elapsed < 1.0, f"the fragile-key walk took {elapsed:.2f}s on a 12-level shared-alias graph"
 
 
 @pytest.mark.parametrize("key, value", [("fragile_mode", LIGHT), ("fragile_deep", "none"),
@@ -638,6 +688,58 @@ def test_a_written_engagement_with_a_quoted_fragile_key_is_refused(eng_site):
         engagement.load_engagement(eng_site, doc["id"])
 
 
+# finding 1 (r1 finding 2, not closed): the cap's one line plus its block, loaded alone, must equal the loaded
+# value, and an absent key must be named by no line. These are the p1 twins: a second spelling YAML reads over
+# the plain line, and decoys inside a multi-line scalar.
+ENG_TWINS = {
+    "quoted-twin": ('fragile_mode: leave-alone\n"fragile_mode": slow-deep\n', {"fragile_mode": SLOW}),
+    "single-quoted-twin": ("fragile_mode: leave-alone\n'fragile_mode': slow-deep\n", {"fragile_mode": SLOW}),
+    "explicit-key-twin": ("fragile_mode: leave-alone\n? fragile_mode\n: slow-deep\n", {"fragile_mode": SLOW}),
+    "tagged-key-twin": ("fragile_mode: leave-alone\n!!str fragile_mode: slow-deep\n", {"fragile_mode": SLOW}),
+    "decoy-plus-quoted-twin": ('notes_x: "a\nfragile_mode: leave-alone\nb"\n"fragile_mode": slow-deep\n',
+                               {"notes_x": "a fragile_mode: leave-alone b", "fragile_mode": SLOW}),
+    "decoy-only-mode": ('notes_x: "a\nfragile_mode: leave-alone\nb"\n',
+                        {"notes_x": "a fragile_mode: leave-alone b"}),
+    "decoy-only-ot": ('notes_x: "a\nfragile_ot_light: false\nb"\n',
+                      {"notes_x": "a fragile_ot_light: false b"}),
+    "deep-twin": ('fragile_deep: [192.0.2.0/28]\n"fragile_deep": [192.0.2.0/25]\n',
+                  {"fragile_deep": ["192.0.2.0/25"]}),
+    # NEXT 632 finding 1: YAML reads "\x5f" as "_", so this line names the cap to the loader but not to
+    # fragile_cap_lines; only the load-alone compare (mutant N1's target) refuses it.
+    "escaped-key-twin": ('fragile_mode: leave-alone\n"fragile\\x5fmode": slow-deep\n', {"fragile_mode": SLOW}),
+    "escaped-deep-twin": ('fragile_deep: [192.0.2.0/28]\n"fragile\\x5fdeep": [192.0.2.0/25]\n',
+                          {"fragile_deep": ["192.0.2.0/25"]}),
+}
+
+
+@pytest.mark.parametrize("cid", list(ENG_TWINS))
+def test_a_written_engagement_twin_or_decoy_is_refused(eng_site, cid):
+    from test_engagement import EID, doc_checksum
+    tail, loaded = ENG_TWINS[cid]
+    doc = base_doc(eng_site)
+    cs = doc_checksum(dict(doc) | loaded, EID, eng_site.name)   # signed for what YAML loads, so only the line check refuses
+    d = eng_site.dir / "engagements"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{EID}.yml").write_text(yaml.safe_dump(doc, sort_keys=False) + tail + f"checksum: {cs}\n", encoding="utf-8")
+    with pytest.raises(EngagementError, match="one plain top-level line"):
+        engagement.load_engagement(eng_site, EID)
+
+
+# finding 4 (nit): site.yml's fragile_deep list is compared with what its line and block load alone, so a quoted
+# second line cannot narrow or widen what the site approves
+@pytest.mark.parametrize("text", [
+    'fragile_deep: [192.0.2.0/28]\n"fragile_deep": [192.0.2.0/25]\n',
+    'notes_x: "a\nfragile_deep: [192.0.2.0/28]\nb"\n"fragile_deep": [192.0.2.0/25]\n',
+    # NEXT 632 finding 1: YAML reads "\x5f" as "_", so this line names fragile_deep to the loader but not to
+    # fragile_cap_lines; only the load-alone compare (_fragile_deep -> fragile_cap_line_ok) refuses it.
+    'fragile_deep: [192.0.2.0/28]\n"fragile\\x5fdeep": [192.0.2.0/25]\n',
+], ids=["quoted-twin", "decoy-plus-quoted-twin", "escaped-key-twin"])
+def test_a_site_fragile_deep_twin_is_refused(tmp_path, text):
+    fs = _site(tmp_path, text).fragile
+    assert fs.error and "fragile_deep" in fs.error, fs
+    assert _cautious(fs), fs
+
+
 # finding 3: dropping the line-word == loaded-value check survives every other test (p5); these two decoys kill it
 def test_a_decoy_plain_line_never_supplies_a_mode(tmp_path):
     fs = _site(tmp_path, 'notes_x: "a\nfragile_mode: leave-alone\nb"\n"fragile_mode": slow-deep\n').fragile
@@ -651,8 +753,84 @@ def test_a_decoy_plain_line_never_turns_ot_light_on(tmp_path):
     assert _cautious(fs), fs
 
 
-# finding 5: the rule "the tier sources are built at the one CLI build, never from a stage" as an AST pin over the
-# product code; a stage that built its own (T8 builds one in parallel) turns this red
+# finding 5 (nit): the pin must also see an aliased import, replace() on a `.tier_sources`, annotated/augmented or
+# tuple assignments and setattr(x, "tier_sources", ...), not only a direct call and a plain Assign
+def _ts_target(node) -> bool:
+    """A `.tier_sources` attribute target, or a tuple/list/starred assignment holding one."""
+    if isinstance(node, ast.Attribute):
+        return node.attr == "tier_sources"
+    if isinstance(node, (ast.Tuple, ast.List)):
+        return any(_ts_target(e) for e in node.elts)
+    if isinstance(node, ast.Starred):
+        return _ts_target(node.value)
+    return False
+
+
+def _ts_where(rel: str, parents: dict, node) -> tuple:
+    fn = parents.get(node)
+    while fn is not None and not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        fn = parents.get(fn)
+    cls = parents.get(fn)
+    return (rel, getattr(fn, "name", None), getattr(cls, "name", None))
+
+
+def _tier_sources_hits(tree: ast.AST, rel: str) -> tuple[list[str], list[tuple]]:
+    """Every place a module builds a TierSources or overwrites a Guard.tier_sources: a direct or aliased call,
+    replace() on a `.tier_sources`, a plain/annotated/augmented or tuple assignment, and
+    setattr(x, "tier_sources", ...)."""
+    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    aliases = {"TierSources"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "scanengine.guard":
+            aliases |= {a.asname for a in node.names if a.name == "TierSources" and a.asname}
+    calls: list[str] = []
+    assigns: list[tuple] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+            if name in aliases or (name == "replace" and any(
+                    isinstance(a, ast.Attribute) and a.attr == "tier_sources" for a in node.args)):
+                calls.append(rel)
+            elif (name == "setattr" and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
+                  and node.args[1].value == "tier_sources"):
+                assigns.append(_ts_where(rel, parents, node))
+        targets: list = []
+        if isinstance(node, ast.Assign):
+            targets = list(node.targets)
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            targets = [node.target]
+        if any(_ts_target(t) for t in targets):
+            assigns.append(_ts_where(rel, parents, node))
+    return calls, assigns
+
+
+_TS_SNIPPETS = {
+    "direct-call": "from scanengine.guard import TierSources\ndef f():\n    return TierSources()\n",
+    "alias-import": "from scanengine.guard import TierSources as TS\ndef f():\n    return TS()\n",
+    "attribute-call": "def f(g):\n    return g.TierSources()\n",
+    "replace-attr": "import dataclasses\ndef f(ctx):\n    return dataclasses.replace(ctx.guard.tier_sources, mode='x')\n",
+    "attribute-assign": "def f(ctx, ts):\n    ctx.guard.tier_sources = ts\n",
+    "annotated-assign": "def f(ctx, ts):\n    ctx.guard.tier_sources: object = ts\n",
+    "augmented-assign": "def f(ctx, ts):\n    ctx.guard.tier_sources |= ts\n",
+    "tuple-assign": "def f(ctx, ts):\n    ctx.guard.tier_sources, y = ts, 1\n",
+    "setattr-literal": "def f(ctx, ts):\n    setattr(ctx.guard, 'tier_sources', ts)\n",
+}
+
+
+@pytest.mark.parametrize("snip", list(_TS_SNIPPETS), ids=list(_TS_SNIPPETS))
+def test_the_tier_sources_pin_sees_every_build_or_overwrite_shape(snip):
+    calls, assigns = _tier_sources_hits(ast.parse(_TS_SNIPPETS[snip]), "synthetic.py")
+    assert calls or assigns
+
+
+def test_the_tier_sources_pin_ignores_unrelated_code():
+    calls, assigns = _tier_sources_hits(
+        ast.parse("from scanengine.guard import Guard\ndef f(s, g):\n"
+                  "    g.tier_plan = 1\n    return s.replace('a', 'b')\n"), "synthetic.py")
+    assert calls == [] and assigns == []
+
+
 def test_tier_sources_are_built_only_at_the_one_cli_build_and_assigned_only_in_guard_init():
     root = Path(__file__).resolve().parents[1]
     calls: list[str] = []
@@ -660,20 +838,82 @@ def test_tier_sources_are_built_only_at_the_one_cli_build_and_assigned_only_in_g
     for base in ("scanengine", "app"):
         for py in sorted((root / base).rglob("*.py")):
             rel = py.relative_to(root).as_posix()
-            tree = ast.parse(py.read_text(encoding="utf-8"))
-            parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Call):
-                    func = node.func
-                    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
-                    if name == "TierSources":
-                        calls.append(rel)
-                if isinstance(node, ast.Assign) and any(
-                        isinstance(t, ast.Attribute) and t.attr == "tier_sources" for t in node.targets):
-                    fn = parents.get(node)
-                    while fn is not None and not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        fn = parents.get(fn)
-                    cls = parents.get(fn)
-                    assigns.append((rel, getattr(fn, "name", None), getattr(cls, "name", None)))
+            found_calls, found_assigns = _tier_sources_hits(ast.parse(py.read_text(encoding="utf-8")), rel)
+            calls += found_calls
+            assigns += found_assigns
     assert calls == ["scanengine/cli.py"]
     assert assigns == [("scanengine/guard.py", "__init__", "Guard")]
+
+
+# finding 3 (record): every error object takes FRAGILE_MODE_FAILED, kept apart from the absent-key default; T11
+# can change the default without changing what an unreadable key falls back to
+def test_the_failure_mode_is_a_separate_constant_from_the_default():
+    assert sitemod.FRAGILE_MODE_FAILED == ALONE
+    assert sitemod.FRAGILE_MODE_DEFAULT == ALONE          # unchanged until T11 (needs Swayam, T9-Q1-4D)
+
+
+# NEXT 632 finding 3: one row per FRAGILE_MODE_FAILED path — engagement.py:497 (outer broad except), :504 (not a
+# FragileSettings), :507 (the site error carried), :512 (off()), site.py:639 (_FragileBad) and :642 (broad except).
+def _failed_outer_except(tmp_path, monkeypatch):
+    def boom(*a):
+        raise RuntimeError("unexpected")
+    monkeypatch.setattr(engagement, "_fragile_settings", boom)
+    return engagement.fragile_settings(_fs(), None, None)
+
+
+def _failed_not_a_settings(tmp_path, monkeypatch):
+    return engagement.fragile_settings({"mode": SLOW}, None, None)           # not a FragileSettings
+
+
+def _failed_site_error_carried(tmp_path, monkeypatch):
+    return engagement.fragile_settings(sitemod.FragileSettings(error="site.yml: fragile_mode must be ..."), None, None)
+
+
+def _failed_off_bad_cli(tmp_path, monkeypatch):
+    return engagement.fragile_settings(_fs(), None, "not-a-mode")            # off(): the cli mode does not read
+
+
+def _failed_site_bad_key(tmp_path, monkeypatch):
+    return _site(tmp_path, "fragile_budget_minutes: 99\n").fragile           # a key that does not read
+
+
+def _failed_site_broad_except(tmp_path, monkeypatch):
+    def boom(*a):
+        raise RuntimeError("unexpected")
+    monkeypatch.setattr(sitemod, "_fragile_budget", boom)
+    return _site(tmp_path).fragile
+
+
+_FAILED_PATHS = {
+    "engagement-outer-except": _failed_outer_except,
+    "engagement-not-a-settings": _failed_not_a_settings,
+    "engagement-site-error": _failed_site_error_carried,
+    "engagement-off": _failed_off_bad_cli,
+    "site-bad-key": _failed_site_bad_key,
+    "site-broad-except": _failed_site_broad_except,
+}
+
+
+@pytest.mark.parametrize("path", list(_FAILED_PATHS))
+def test_every_failure_mode_path_takes_the_failed_constant(path, tmp_path, monkeypatch):
+    monkeypatch.setattr(engagement, "FRAGILE_MODE_FAILED", LIGHT)
+    monkeypatch.setattr(sitemod, "FRAGILE_MODE_FAILED", LIGHT)
+    got = _FAILED_PATHS[path](tmp_path, monkeypatch)
+    assert got.error and got.mode == LIGHT, got
+
+
+def test_a_resolver_error_takes_the_failure_mode(eng_site, monkeypatch):
+    monkeypatch.setattr(engagement, "FRAGILE_MODE_FAILED", LIGHT)
+    got = engagement.fragile_settings(_fs(), None, "not-a-mode")             # off(): the cli mode does not read
+    assert got.error and "cli" in got.error and got.mode == LIGHT
+
+
+# finding 6 (nit): an engagement error never echoes an unbounded value or key list
+def test_an_engagement_error_is_bounded_to_400_characters(eng_site):
+    with pytest.raises(EngagementError) as bad_mode:
+        _eng(eng_site, fragile_mode="x" * 5000)
+    assert len(str(bad_mode.value)) <= 400
+    many = base_doc(eng_site) | {f"fragile_k{i}": 1 for i in range(500)}
+    with pytest.raises(EngagementError) as bad_keys:
+        _engagement("x.yml", many["id"], eng_site.name, many)
+    assert len(str(bad_keys.value)) <= 400

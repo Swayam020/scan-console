@@ -208,8 +208,8 @@ class Retention:
     keep_last: int = 3                   # newest runs kept of every class
     trash: bool = True                   # move purged files to a trash folder, do not delete them
     trash_days: int | None = 7           # how long the trash keeps them; None: never expires
-    # 8 MiB, not 64: the scope page reads an audit log over every request, newest lines first
-    # (app/web_scope.py::_audit_tail), and a rotation is one more file it then has to reach into
+    # 8 MiB, not 64: keeps a site's audit log small enough to read whole; a rotation is one more
+    # file a reader then has to reach into
     audit_max_bytes: int = 8 * 1024 * 1024
 
 
@@ -268,7 +268,8 @@ def parse_retention(block, where: str) -> Retention:
 # Ruling 2's 5 minutes. The engagement drops or narrows (engagement.fragile_settings); the CLI builds the guard's
 # TierSources from the result (cli.tier_sources_for), never from a stage.
 FRAGILE_MODES = ("slow-deep", "light-only", "leave-alone")
-FRAGILE_MODE_DEFAULT = "leave-alone"
+FRAGILE_MODE_DEFAULT = "leave-alone"          # an absent key; T9-Q1-4D's slow-deep proposal waits on Swayam (T11)
+FRAGILE_MODE_FAILED = "leave-alone"           # a key that did not read: the cautious value, kept apart from the default
 FRAGILE_BUDGET_DEFAULT = 5                            # minutes (spec v6 §5.3)
 FRAGILE_BUDGET_MIN, FRAGILE_BUDGET_MAX = 1, 15
 FRAGILE_DEEP_MAX = 64                                 # networks in one fragile_deep list
@@ -586,13 +587,49 @@ def _key_lines(text: str, key: str) -> list[str]:
     return re.findall(rf"^{key}\b.*$", text, re.MULTILINE)
 
 
+def fragile_cap_lines(text: str, key: str) -> list[int]:
+    """The indexes of the lines that name `key` as a YAML key in any spelling: indented (a nested key), quoted, an
+    explicit `? key`, or tagged `!!str key`. Only a plain column-0 `key:` line is a spelling the loader may trust."""
+    pat = re.compile(rf"^[ \t]*(\?[ \t]*)?(!!\w+[ \t]+)?[\"']?{re.escape(key)}\b")
+    return [i for i, line in enumerate(text.splitlines()) if pat.match(line)]
+
+
+def _starts_top_level(line: str) -> bool:
+    """A column-0 line that starts a new top-level key: not blank, not a comment, not a block-list item."""
+    return bool(line.strip()) and line[0] not in " \t-#"
+
+
+def fragile_cap_line_ok(text: str, key: str, value) -> bool:
+    """NEXT 343 T9 review 81d104ec findings 1 and 4: `key` is named on exactly one plain top-level line, and that
+    line plus the lines under it, loaded alone, equal `{key: value}`. Refuses a quoted/`?`/tagged/aliased second
+    spelling, a decoy inside a multi-line scalar, and a plain line whose own load differs from what the file loaded.
+    safe_dump writes a top-level list's items at column 0, so a block-style list stays one block."""
+    lines = text.splitlines()
+    named = fragile_cap_lines(text, key)
+    if len(named) != 1:
+        return False
+    i = named[0]
+    if not lines[i].startswith(key + ":"):
+        return False
+    end = i + 1
+    while end < len(lines) and not _starts_top_level(lines[end]):
+        end += 1
+    try:
+        got = yaml.safe_load("\n".join(lines[i:end]) + "\n")
+    except yaml.YAMLError:
+        return False
+    return got == {key: value}
+
+
 def _fragile(cfg: dict, text: str, f, allow: tuple) -> FragileSettings:
     """site.yml's fragile-tier keys (NEXT 343 T9), each optional; absent or null is its cautious default. Strict like
-    hypervisor_read: each key is named on exactly one plain top-level line (no second line, no yes/on), and for the three
-    scalar keys that line's own word is compared with the value loaded. `fragile_deep`'s list may still come from an alias
-    on that one line (review 9e9ee288 finding 6), and nothing is trusted from it either: each network is checked canonical
-    and inside scope.allow. Any key that does not read, and any other top-level key whose name starts with "fragile",
-    fails closed: the cautious defaults with `error` naming the file and the key. Never raises."""
+    hypervisor_read: for the three scalar keys the plain top-level line's own word is compared with the value loaded, so
+    a second or quoted spelling that reads differently is refused. `fragile_deep` is held to the stronger rule
+    (fragile_cap_line_ok): its one plain top-level line plus the lines under it, loaded alone, must equal the list
+    loaded, which also refuses a quoted second line and an alias on that line. Nothing is trusted from the list either:
+    each network is checked canonical and inside scope.allow. Any key that does not read, and any other top-level key
+    whose name starts with "fragile", fails closed: the cautious defaults with `error` naming the file and the key, and
+    the error's mode is FRAGILE_MODE_FAILED, kept apart from FRAGILE_MODE_DEFAULT. Never raises."""
     try:
         unknown = sorted(str(k) for k in cfg if isinstance(k, str) and k.lower().startswith("fragile")
                          and k not in FRAGILE_KEYS)
@@ -603,16 +640,17 @@ def _fragile(cfg: dict, text: str, f, allow: tuple) -> FragileSettings:
                                ot_light=_fragile_ot_light(cfg.get("fragile_ot_light"), text),
                                budget_minutes=_fragile_budget(cfg.get("fragile_budget_minutes"), text))
     except _FragileBad as exc:
-        return FragileSettings(error=f"{f}: {str(exc)[:400]}; fragile checks are off for this site")
+        return FragileSettings(mode=FRAGILE_MODE_FAILED,
+                               error=f"{f}: {str(exc)[:400]}; fragile checks are off for this site")
     except Exception as exc:                       # broad: anything it cannot parse: off, never a guess
-        return FragileSettings(error=f"{f}: the fragile settings could not be read ({type(exc).__name__}); "
+        return FragileSettings(mode=FRAGILE_MODE_FAILED,
+                               error=f"{f}: the fragile settings could not be read ({type(exc).__name__}); "
                                      f"fragile checks are off for this site")
 
 
 _MODE_LINE = re.compile(r"\Afragile_mode:[ \t]*(slow-deep|light-only|leave-alone)[ \t]*(#.*)?\r?\Z")
 _OT_LINE = re.compile(r"\Afragile_ot_light:[ \t]*(true|false)[ \t]*(#.*)?\r?\Z")
 _FBUDGET_LINE = re.compile(r"\Afragile_budget_minutes:[ \t]*([1-9][0-9]*)[ \t]*(#.*)?\r?\Z")
-_DEEP_LINE = re.compile(r"\Afragile_deep:([ \t].*)?\r?\Z")
 
 
 def _absent(value, lines: list[str]) -> bool:
@@ -670,7 +708,7 @@ def _fragile_deep(value, text: str, allow: tuple) -> tuple:
         return ()
     bad = (f"fragile_deep must be a list of 1 to {FRAGILE_DEEP_MAX} IPv4 networks written as a.b.c.d/n, each inside "
            f"scope.allow, on one fragile_deep line, got {value!r}")
-    if (len(lines) != 1 or not _DEEP_LINE.match(lines[0]) or type(value) is not list
+    if (not fragile_cap_line_ok(text, "fragile_deep", value) or type(value) is not list
             or not 1 <= len(value) <= FRAGILE_DEEP_MAX):
         raise _FragileBad(bad)
     nets = set()

@@ -84,7 +84,7 @@ def test_scan_report_runs_again_once_the_other_print_is_over(site, tmp_path, mon
     assert cli.main(["report", str(run_dir)]) == 0 and (run_dir / "report.html").is_file()
 
 
-def test_the_console_answers_409_being_made_while_another_process_prints_then_303(tmp_path, monkeypatch):
+def test_the_console_answers_409_being_made_while_another_process_prints_then_204(tmp_path, monkeypatch):
     app, _l, client = build(tmp_path, monkeypatch)
     run_dir = plant_run(tmp_path / "runs", DONE_ID, files=ANALYSED)
     fake_print(monkeypatch)
@@ -98,7 +98,7 @@ def test_the_console_answers_409_being_made_while_another_process_prints_then_30
     finally:
         let_go(p)
     assert busy.status_code == 409 and busy.json()["detail"].startswith("a report is being made")
-    assert post(client, app).status_code == 303 and calls == [1]
+    assert post(client, app).status_code == 204 and calls == [1]
 
 
 def test_scan_report_gives_the_print_lock_back_so_a_second_in_process_call_is_not_refused(

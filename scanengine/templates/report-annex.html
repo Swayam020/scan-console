@@ -180,14 +180,14 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 {% endfor %}</tbody>
 </table>
 {% endif %}
-{% if appendix_certs.past_end %}<p class="note">Certificates past their end date when the scan started are findings, listed on the findings page; the services are:</p>
+{% if appendix_certs.past_end %}<p class="note">Certificates past their end date when the scan started are findings, listed in the report's findings section; the services are:</p>
 <table class="grid cert-notes">
 <thead><tr><th>Device</th><th>Service</th></tr></thead>
 <tbody>
 {% for c in appendix_certs.past_end %}<tr><td class="mono">{{ c.device }}</td><td class="mono">{{ c.where }}</td></tr>
 {% endfor %}</tbody>
 </table>
-{% if appendix_certs.past_end_more %}<p class="note">and {{ appendix_certs.past_end_more }} more; the findings page lists them all.</p>
+{% if appendix_certs.past_end_more %}<p class="note">and {{ appendix_certs.past_end_more }} more; the report's findings section lists them all.</p>
 {% endif %}{% endif %}
 {% for line in appendix_certs.not_checked %}<p class="empty">{{ line }}</p>
 {% endfor %}
@@ -410,6 +410,9 @@ td.mono{white-space:normal}           /* lists of addresses and products wrap at
 <section id="annex-j" class="page">
 {{ parts.head("J", "Appendix J", sec["J"].title) }}
 <p class="quiet">What each step of the scan recorded about itself, as the engine wrote it: tool names, exit codes and error text included. The main report says the same in plain words.</p>
+{# NEXT 467 r1 (safety r0 MF-1): the refused target names' reasons as the resolver wrote them (engine text: paths and tool
+   errors included); the LAN-served main report prints fixed client words only. This annex is loopback only (app/web_runs.py). #}
+{% if method.targets_refused %}<p class="quiet">Target names that got no scan, the resolver's own words: {% for r in method.targets_refused %}<span class="mono">{{ r.name }}</span> ({{ r.reason or "no reason recorded" }}){% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
 {% if method.stages %}<table class="grid">
 <thead><tr><th>Step</th><th>State</th><th>What it recorded</th><th>Its own reason</th></tr></thead>
 <tbody>

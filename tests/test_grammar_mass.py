@@ -1,13 +1,15 @@
 """testssl-mass: --file only at the run's own tls/targets.txt, every line re-validated (plan E).
 Pure grammar checks on files in tmp_path; no process is started, no network."""
+import ast
 import os
 import random
+from pathlib import Path
 
 import pytest
 
 from helpers import make_scope
-from scanengine.grammar import (GRAMMARS, TESTSSL_LINE, Ctx, Refused, mass_line_outputs,
-                                mass_targets_path)
+from scanengine.grammar import (GRAMMARS, TESTSSL_LINE, TESTSSL_MASS_MAX_LINES, Ctx, Refused,
+                                mass_line_outputs, mass_targets_path)
 
 MASS = GRAMMARS["testssl-mass"]
 
@@ -279,3 +281,53 @@ def test_fuzz_mutated_files_are_refused_unless_still_safe(ctx):
             assert toks[toks.index("--jsonfile") + 1] == js
             assert toks[toks.index("--logfile") + 1] == log
     assert refused > 3000 and allowed >= 0
+
+
+# --- NEXT 624a: InputRefused at exactly the two targets-file caps (spec §4.3, test 9.3a) -------------------------
+def _targets_file_raises():
+    """(raised name, message) for every `raise` inside read_testssl_targets, from the product source."""
+    tree = ast.parse((Path(__file__).resolve().parent.parent / "scanengine" / "grammar.py")
+                     .read_text(encoding="utf-8"))
+    fn = next(node for node in ast.walk(tree)
+              if isinstance(node, ast.FunctionDef) and node.name == "read_testssl_targets")
+    found = []
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Raise):
+            exc = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+            name = exc.id if isinstance(exc, ast.Name) else None
+            arg = node.exc.args[0] if isinstance(node.exc, ast.Call) and node.exc.args else None
+            message = arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None
+            found.append((name, message))
+    return found
+
+
+def test_624a_input_refused_is_raised_at_exactly_the_two_caps():
+    """§4.3: `InputRefused` only at "too large" and "too many lines"; the duplicate refusal stays plain `Refused`,
+    so a stage bug is distinguished from data the stage reads and cleans itself."""
+    from scanengine.grammar import InputRefused
+    assert issubclass(InputRefused, Refused)
+    found = _targets_file_raises()
+    tagged = [message for name, message in found if name == "InputRefused"]
+    assert tagged == ["targets file: too large", "targets file: too many lines"]
+    assert [(name, message) for name, message in found
+            if name == "Refused" and message is not None and "appears twice" in message] == [
+        ("Refused", "targets file: a target appears twice")]
+
+
+@pytest.mark.parametrize("count,size,match", [
+    (TESTSSL_MASS_MAX_LINES, 513, "too large"),        # the byte cap: 4096 x 514 > 4096 x 513
+    (TESTSSL_MASS_MAX_LINES + 1, 1, "too many lines"),  # the line cap, well under the byte cap
+])
+def test_624a_both_caps_raise_input_refused(ctx, count, size, match):
+    from scanengine.grammar import InputRefused
+    path = write(ctx, (b"x" * size + b"\n") * count)
+    with pytest.raises(InputRefused, match=match):
+        MASS.vet(args(path), ctx)
+
+
+def test_624a_the_duplicate_refusal_is_not_input_refused(ctx):
+    from scanengine.grammar import InputRefused
+    path = write(ctx, line(ctx) + "\n" + line(ctx) + "\n")
+    with pytest.raises(Refused, match="appears twice") as caught:
+        MASS.vet(args(path), ctx)
+    assert not isinstance(caught.value, InputRefused)

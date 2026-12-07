@@ -624,7 +624,9 @@ def test_only_the_guard_may_import_tiers():
     """§1.1: tiers.py is called by the guard only (no stage, the pipeline, the app or the CLI). T4: lightjudge.py too, for
     tiers.Reads alone; tests/test_next343_t4_parsers.py pins that only the guard imports lightjudge. T6 r1 (pen ruling
     2 Dec): tierselect.py too, for the template tables and entry_allowed alone (tests/test_next343_t6_static.py pins that
-    tierselect imports nothing else and that only the guard or the fragile stage imports tierselect)."""
+    tierselect imports nothing else and that only the guard or the fragile stage imports tierselect). T12 (3 Dec):
+    tierfilter.py, for the two vendor tables alone. T10 r2 (pen ruling T10-PIN-4D): tierfind.py, for TIERS and
+    INFRASTRUCTURE alone (test_tierfind_reads_only_tiers_and_infrastructure_from_tiers)."""
     importers = []
     for root in ("scanengine", "app"):
         for path in sorted((REPO / root).rglob("*.py")):
@@ -633,7 +635,7 @@ def test_only_the_guard_may_import_tiers():
             if "scanengine.tiers" in _imports(path):
                 importers.append(path.relative_to(REPO).as_posix())
     assert set(importers) <= {"scanengine/guard.py", "scanengine/lightjudge.py", "scanengine/tierfilter.py",
-                                "scanengine/tierselect.py"}, importers
+                                "scanengine/tierselect.py", "scanengine/tierfind.py"}, importers
 
 
 # T12 (pen ruling 3 Dec): tierfilter.py may import tiers ONLY to read its two vendor tables (v6.1 D.4 scope); the pin
@@ -653,62 +655,92 @@ TIERFILTER_IMPORTS = frozenset({"hashlib", "os", "re", "stat", "dataclasses", "d
 TIERFILTER_IMPORTERS = frozenset({"scanengine/guard.py", "scanengine/tierselect.py"})
 
 
-def _tierfilter_tiers_problems(source: str) -> list[str]:
-    """Every way `source` reaches scanengine.tiers other than `from scanengine import tiers` (no alias) whose name is
-    used only as `tiers.<table>` or `getattr(tiers, "<table>"[, default])` with <table> in TIERFILTER_TIERS_READS."""
+def _bound_name(node) -> str | None:
+    """The name a definition, argument, import alias, except clause or match pattern binds (T10 r2: except and match too)."""
+    if isinstance(node, ast.arg):
+        return node.arg
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return node.name
+    if isinstance(node, ast.alias):
+        return node.asname
+    if isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+        return node.name
+    if isinstance(node, ast.MatchMapping):
+        return node.rest
+    return None
+
+
+def _reads_only_problems(source: str, module: str, reads: frozenset, *, getattr_ok: bool, calls_only: bool,
+                         prose_ok: bool) -> list[str]:
+    """Every way `source` reaches scanengine.<module> other than `from scanengine import <module>` (no alias, once) whose
+    name is used only as `<module>.<name>` with <name> in `reads` (T12's tierfilter pin, parameterised for T10's tierfind
+    by pen ruling T10-PIN-4D; T12 keeps its exact switches). The switches only tighten: `getattr_ok` False refuses the
+    name getattr anywhere (else `getattr(<module>, "<name>"[, default])` with a constant name in `reads` is a read);
+    `calls_only` requires each read to be called; `prose_ok` False refuses every string naming the module that is not a
+    bare string statement (a docstring), as the importer pin does, where True refuses only a string that is the bare
+    name or a dotted/slashed scanengine path to it. Anything this cannot parse fails (ast.parse raises)."""
     tree = ast.parse(source)
     parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    dotted = f"scanengine.{module}"
+    banned_names = TIERFILTER_BANNED_NAMES | (frozenset() if getattr_ok else frozenset({"getattr"}))
     problems, binds = [], 0
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
-            module = node.module or ""
+            name = node.module or ""
             if node.level:
-                problems.append(f"relative import (level {node.level}) {module!r}")
-            elif module == "scanengine.tiers" or module.startswith("scanengine.tiers."):
-                problems.append(f"from {module} import {[a.name for a in node.names]}")
-            elif module != "scanengine" and any(a.name in ("tiers", "*") for a in node.names):
-                problems.append(f"from {module} import tiers (another module's tiers)")   # r0 SHOULD-1: guard.tiers
-            elif module == "scanengine":
+                problems.append(f"relative import (level {node.level}) {name!r}")
+            elif name == dotted or name.startswith(dotted + "."):
+                problems.append(f"from {name} import {[a.name for a in node.names]}")
+            elif name != "scanengine" and any(a.name in (module, "*") for a in node.names):
+                problems.append(f"from {name} import {module} (another module's {module})")   # r0 SHOULD-1: guard.tiers
+            elif name == "scanengine":
                 for alias in node.names:
                     if alias.name == "*":
                         problems.append("from scanengine import *")
-                    elif alias.name == "tiers":
+                    elif alias.name == module:
                         if alias.asname is not None:
-                            problems.append(f"tiers imported as {alias.asname}")
+                            problems.append(f"{module} imported as {alias.asname}")
                         binds += 1
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name == "scanengine.tiers" or alias.name.startswith("scanengine.tiers.") or (
-                        alias.name == "scanengine" and alias.asname):
+                if alias.name == dotted or alias.name.startswith(dotted + ".") or (
+                        alias.name == "scanengine" and alias.asname) or (     # T10 r2: `import tiers` binds the name too
+                        alias.asname is None and alias.name.split(".")[0] == module):
                     problems.append(f"import {alias.name}" + (f" as {alias.asname}" if alias.asname else ""))
-        elif isinstance(node, ast.Attribute) and node.attr == "tiers":
-            problems.append("an attribute named tiers")
+        elif isinstance(node, ast.Attribute) and node.attr == module:
+            problems.append(f"an attribute named {module}")
         elif isinstance(node, ast.Attribute) and (node.attr in TIERFILTER_DUNDERS or node.attr in TIERFILTER_BANNED_ATTRS):
             problems.append(f"{node.attr}: a way round the pin")                        # r0 SHOULD-1
-        elif isinstance(node, ast.Name) and node.id in TIERFILTER_BANNED_NAMES:
+        elif isinstance(node, ast.Name) and node.id in banned_names:
             problems.append(f"{node.id}: a way round the pin")
         elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr"
               and not (len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str))):
             problems.append(f"getattr with a name built at run time, line {node.lineno}")
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and (
-                node.value.strip() == "tiers" or re.search(r"scanengine[./]tiers\b", node.value)):
-            problems.append(f"a string naming the module: {node.value[:40]!r}")   # prose naming tiers.py is fine
-        elif isinstance(node, ast.Name) and node.id == "tiers":
+                node.value.strip() == module or re.search(rf"scanengine[./]{module}\b", node.value)
+                or not prose_ok and module in node.value and not isinstance(parent.get(node), ast.Expr)):
+            problems.append(f"a string naming the module: {node.value[:40]!r}")   # T12: prose naming tiers.py is fine
+        elif isinstance(node, ast.Name) and node.id == module:
             up = parent.get(node)
-            table = (isinstance(up, ast.Attribute) and up.value is node and isinstance(up.ctx, ast.Load)
-                     and up.attr in TIERFILTER_TIERS_READS)
-            got = (isinstance(up, ast.Call) and isinstance(up.func, ast.Name) and up.func.id == "getattr"
+            read = (isinstance(up, ast.Attribute) and up.value is node and isinstance(up.ctx, ast.Load) and up.attr in reads
+                    and (not calls_only or isinstance(parent.get(up), ast.Call) and parent[up].func is up))
+            got = (getattr_ok and isinstance(up, ast.Call) and isinstance(up.func, ast.Name) and up.func.id == "getattr"
                    and up.args and up.args[0] is node and 2 <= len(up.args) <= 3 and not up.keywords
-                   and isinstance(up.args[1], ast.Constant) and up.args[1].value in TIERFILTER_TIERS_READS)
-            if not (table or got):
-                problems.append(f"tiers used at line {node.lineno} other than to read {sorted(TIERFILTER_TIERS_READS)}")
-        elif isinstance(node, (ast.arg, ast.FunctionDef, ast.ClassDef, ast.alias)) and (
-                getattr(node, "arg", None) == "tiers" or getattr(node, "name", None) == "tiers"
-                and not isinstance(node, ast.alias) or isinstance(node, ast.alias) and node.asname == "tiers"):
-            problems.append("a binding named tiers")
+                   and isinstance(up.args[1], ast.Constant) and up.args[1].value in reads)
+            if not (read or got):
+                problems.append(f"{module} used at line {node.lineno} other than to "
+                                f"{'call' if calls_only else 'read'} {sorted(reads)}")
+        elif _bound_name(node) == module or isinstance(node, (ast.Global, ast.Nonlocal)) and module in node.names:
+            problems.append(f"a binding named {module}")
     if binds > 1:
-        problems.append(f"{binds} imports of tiers (one only)")
+        problems.append(f"{binds} imports of {module} (one only)")
     return problems
+
+
+def _tierfilter_tiers_problems(source: str) -> list[str]:
+    """T12: `from scanengine import tiers` read only as `tiers.<table>` or `getattr(tiers, "<table>"[, default])`, <table>
+    in TIERFILTER_TIERS_READS."""
+    return _reads_only_problems(source, "tiers", TIERFILTER_TIERS_READS, getattr_ok=True, calls_only=False, prose_ok=True)
 
 
 def test_tierfilter_reads_only_the_vendor_tables_from_tiers():
@@ -783,6 +815,180 @@ def test_tierfilter_imports_only_its_set_and_only_the_guard_and_tierselect_impor
                  if p != path and any(m == "scanengine.tierfilter" or m.startswith("scanengine.tierfilter.")
                                       for m in _imports(p))}
     assert importers <= TIERFILTER_IMPORTERS, importers
+
+
+# T10 r2 (pen ruling T10-PIN-4D, 4 Dec): tierfind.py (report side: finding rules from run.json, sends nothing) may import tiers
+# ONLY to read TIERS and INFRASTRUCTURE, and lightjudge ONLY to call server_products, ssh_product and is_old (that half is in
+# tests/test_next343_t4_parsers.py). Stricter than T12: no getattr at all and no string naming the module outside a docstring.
+# [J] It also imports exactly TIERFIND_IMPORTS (allow-only, as T12's TIERFILTER_IMPORTS): no operator, functools, importlib
+# or other module that could reach a name an AST pin cannot see.
+TIERFIND = REPO / "scanengine" / "tierfind.py"
+TIERFIND_TIERS_READS = frozenset({"TIERS", "INFRASTRUCTURE"})
+TIERFIND_IMPORTS = frozenset({"__future__", "__future__.annotations", "copy", "datetime", "datetime.datetime", "scanengine",
+                              "scanengine.certs", "scanengine.coverage", "scanengine.coverage.run_epoch",
+                              "scanengine.lightjudge", "scanengine.textscrub", "scanengine.textscrub.scrub",
+                              "scanengine.tiers"})
+
+
+def _tierfind_tiers_problems(source: str) -> list[str]:
+    return _reads_only_problems(source, "tiers", TIERFIND_TIERS_READS, getattr_ok=False, calls_only=False, prose_ok=False)
+
+
+def test_tierfind_reads_only_tiers_and_infrastructure_from_tiers():
+    assert _tierfind_tiers_problems(TIERFIND.read_text()) == []
+    assert "scanengine.tiers" in _imports(TIERFIND)                  # the read the allowance is for
+
+
+def test_tierfind_imports_only_its_set():
+    assert _imports(TIERFIND) <= TIERFIND_IMPORTS, _imports(TIERFIND) - TIERFIND_IMPORTS
+
+
+_TIERFIND_GOOD = ("from scanengine import certs, lightjudge, tiers\n"
+                  "def f(d):\n    \"\"\"Docstring prose may name the tiers table.\"\"\"\n"
+                  "    return d in tiers.TIERS and d == tiers.INFRASTRUCTURE\n")
+
+
+def test_the_tierfind_tiers_pin_allows_the_two_reads():
+    assert _tierfind_tiers_problems(_TIERFIND_GOOD) == []
+
+
+# One planted source per refusal path of _reads_only_problems, with the words that path gives (module = tiers).
+READS_ONLY_REFUSALS = [
+    ("from . import tiers\ntiers.TIERS\n", "relative import"),
+    ("from scanengine.tiers import TIERS\n", "from scanengine.tiers import"),
+    ("from scanengine.tiers.x import y\n", "from scanengine.tiers.x import"),
+    ("from scanengine.guard import tiers\ntiers.TIERS\n", "another module's tiers"),
+    ("from scanengine.guard import *\n", "another module's tiers"),
+    ("from scanengine import *\n", "from scanengine import *"),
+    ("from scanengine import tiers as t\nt.TIERS\n", "tiers imported as t"),
+    ("import scanengine.tiers\n", "import scanengine.tiers"),
+    ("import scanengine as se\n", "import scanengine as se"),
+    ("import tiers\ntiers.TIERS\n", "import tiers"),
+    ("import scanengine\nscanengine.tiers.TIERS\n", "an attribute named tiers"),
+    ("from scanengine import certs\ncerts.tiers\n", "an attribute named tiers"),
+    ("def f(x):\n    return x.__globals__\n", "__globals__: a way round the pin"),
+    ("import sys\nsys.modules\n", "modules: a way round the pin"),
+    ("globals()\n", "globals: a way round the pin"),
+    ("from scanengine import tiers\ngetattr(tiers, 'TI' + 'ERS')\n", "getattr with a name built at run time"),
+    ("x = {'tiers': 1}\n", "a string naming the module"),
+    ("x = 'scanengine/tiers.py'\n", "a string naming the module"),
+    ("from scanengine import tiers\ntiers.decide(1)\n", "tiers used at line 2"),
+    ("from scanengine import tiers\nf(tiers)\n", "tiers used at line 2"),
+    ("from scanengine import tiers\nx = tiers\n", "tiers used at line 2"),
+    ("from scanengine import tiers\ntiers.TIERS = ()\n", "tiers used at line 2"),
+    ("def tiers():\n    pass\n", "a binding named tiers"),
+    ("def f(tiers):\n    pass\n", "a binding named tiers"),
+    ("lambda tiers: 0\n", "a binding named tiers"),
+    ("import os as tiers\n", "a binding named tiers"),
+    ("try:\n    pass\nexcept Exception as tiers:\n    pass\n", "a binding named tiers"),
+    ("match x:\n    case [*tiers]:\n        pass\n", "a binding named tiers"),
+    ("match x:\n    case {**tiers}:\n        pass\n", "a binding named tiers"),
+    ("match x:\n    case y as tiers:\n        pass\n", "a binding named tiers"),
+    ("def f():\n    global tiers\n", "a binding named tiers"),
+    ("from scanengine import tiers\ndef f():\n    from scanengine import tiers\n", "2 imports of tiers"),
+]
+
+
+@pytest.mark.parametrize("source,words", READS_ONLY_REFUSALS)
+def test_the_tierfind_tiers_pin_refuses_each_way_round_it(source, words):
+    assert any(words in p for p in _tierfind_tiers_problems(source)), (source, _tierfind_tiers_problems(source))
+
+
+@pytest.mark.parametrize("source,words", READS_ONLY_REFUSALS)
+def test_the_tierfilter_pin_keeps_refusing_each_way_round_it(source, words):
+    """T12's switches over the same routes: the parameterised helper refuses them for tierfilter too (only tightened)."""
+    assert any(words in p for p in _tierfilter_tiers_problems(source)), (source, _tierfilter_tiers_problems(source))
+
+
+@pytest.mark.parametrize("source,words", [            # the T10 switches: stricter than T12, which allows each of these
+    ("from scanengine import tiers\ngetattr(tiers, 'TIERS')\n", "getattr: a way round the pin"),
+    ("g = getattr\n", "getattr: a way round the pin"),
+    ("x = 'see the tiers table'\n", "a string naming the module"),
+    ("from scanengine import tiers\ntiers.EMBEDDED\n", "tiers used at line 2 other than to read ['INFRASTRUCTURE', 'TIERS']"),
+    ("from scanengine import tiers\ntiers.MAKER_VENDORS\n", "tiers used at line 2"),
+])
+def test_the_tierfind_tiers_pin_refuses_what_t12_allows(source, words):
+    assert any(words in p for p in _tierfind_tiers_problems(source)), (source, _tierfind_tiers_problems(source))
+
+
+@pytest.mark.parametrize("source", [
+    "from scanengine import tiers\ngetattr(tiers, 'MAKER_VENDORS')\n",
+    "x = 'see the tiers table'\n",
+])
+def test_t12_switches_are_unchanged(source):
+    assert _tierfilter_tiers_problems(source) == []
+
+
+@pytest.mark.parametrize("source", ["def f(:\n", "x = 'unterminated\n"])
+def test_the_reads_only_pin_fails_closed_on_source_it_cannot_parse(source):
+    with pytest.raises(SyntaxError):
+        _tierfind_tiers_problems(source)
+
+
+def _plain_data_problems(source: str, names) -> list[str]:
+    """T10-PIN-4D item 3 [J]: each name is bound exactly once, by a top-level `NAME = "text"` or `NAME = (A, B, ...)` whose
+    parts are themselves such top-level text constants; nothing else in the file binds it. Reading such a name runs no code
+    (no process, socket, file or clock); tiers.py's imports and names are pinned by test_tiers_is_pure."""
+    tree = ast.parse(source)
+    top = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            top.setdefault(node.targets[0].id, []).append(node.value)
+    texts = {k for k, v in top.items() if len(v) == 1 and _const_str(v[0])}
+    problems = []
+    for name in sorted(names):
+        values = top.get(name, [])
+        if len(values) != 1:
+            problems.append(f"{name}: {len(values)} top-level assignments (one only)")
+            continue
+        value = values[0]
+        if not (_const_str(value) or isinstance(value, ast.Tuple) and value.elts and all(
+                _const_str(e) or isinstance(e, ast.Name) and e.id in texts for e in value.elts)):
+            problems.append(f"{name}: not literal text or a tuple of text constants (line {value.lineno})")
+        stores = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load)]
+        others = [n for n in ast.walk(tree) if _bound_name(n) == name or isinstance(n, (ast.Global, ast.Nonlocal))
+                  and name in n.names or isinstance(n, ast.alias) and n.asname is None and n.name == name]
+        if len(stores) != 1 or others:
+            problems.append(f"{name}: bound {len(stores) + len(others)} times (once only)")
+    return problems
+
+
+def test_the_tiers_names_tierfind_reads_are_plain_data():
+    """T10-PIN-4D item 3: what tierfind reads from tiers is literal text, bound once; at run time exactly a str and a tuple
+    of str on a plain module (no property, no module class, no subclass that runs code)."""
+    import types
+    assert _plain_data_problems((REPO / "scanengine" / "tiers.py").read_text(), TIERFIND_TIERS_READS) == []
+    assert type(tiers) is types.ModuleType
+    assert type(tiers.INFRASTRUCTURE) is str and type(tiers.TIERS) is tuple and all(type(t) is str for t in tiers.TIERS)
+
+
+_TEXT = 'EMBEDDED = "embedded"\n'
+_TIERS = "TIERS = (INFRASTRUCTURE, EMBEDDED)\n"
+_INFRA = 'INFRASTRUCTURE = "infrastructure"\n'
+
+
+@pytest.mark.parametrize("source,words", [
+    (_TEXT + _TIERS + 'INFRASTRUCTURE = open("x").read()\n', "INFRASTRUCTURE: not literal text"),
+    (_TEXT + _TIERS + 'import os\nINFRASTRUCTURE = os.environ["T"]\n', "INFRASTRUCTURE: not literal text"),
+    (_TEXT + _TIERS + 'import subprocess\nINFRASTRUCTURE = subprocess.check_output(["x"])\n', "INFRASTRUCTURE: not literal"),
+    (_TEXT + _TIERS + _INFRA + 'INFRASTRUCTURE = "x"\n', "INFRASTRUCTURE: 2 top-level assignments"),
+    (_TEXT + _TIERS, "INFRASTRUCTURE: 0 top-level assignments"),
+    (_TEXT + _INFRA + 'TIERS = tuple(open("t").read().split())\n', "TIERS: not literal text"),
+    (_TEXT + _INFRA + "TIERS = (INFRASTRUCTURE, now())\n", "TIERS: not literal text"),
+    (_TEXT + _INFRA + "TIERS = (INFRASTRUCTURE, OTHER)\n", "TIERS: not literal text"),
+    (_TEXT + _INFRA + "TIERS = ()\n", "TIERS: not literal text"),
+    (_TEXT + _INFRA + _TIERS + "def f():\n    global TIERS\n", "TIERS: bound"),
+    (_TEXT + _INFRA + _TIERS + "def TIERS():\n    pass\n", "TIERS: bound"),
+    (_TEXT + _INFRA + _TIERS + "from x import TIERS\n", "TIERS: bound"),
+    (_TEXT + _INFRA + _TIERS + "for TIERS in ():\n    pass\n", "TIERS: bound"),
+])
+def test_the_plain_data_pin_refuses_each_planted_change(source, words):
+    got = _plain_data_problems(source, TIERFIND_TIERS_READS)
+    assert any(words in p for p in got), (source, got)
+
+
+def test_the_plain_data_pin_allows_the_literal_tables():
+    assert _plain_data_problems(_TEXT + _INFRA + _TIERS, TIERFIND_TIERS_READS) == []
 
 
 def test_tiers_is_pure():
