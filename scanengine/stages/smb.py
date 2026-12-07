@@ -10,8 +10,8 @@ import subprocess
 
 from scanengine.parsers import parse_nxc_smb
 from scanengine.scope import ip_key
-from scanengine.stages import (StageContext, StageResult, confirmed_only, timeout_reason,
-                              unusable_reason, usable)
+from scanengine.stages import (StageContext, StageResult, confirmed_only, note_not_checked,
+                              timeout_reason, unusable_reason, usable, without_quiet)
 
 THREADS = "16"
 # audit 8's list of unbounded calls missed this one, but a hung nxc holds the run just the same:
@@ -30,15 +30,21 @@ def run(ctx: StageContext) -> StageResult:
     with_445 = [ip for ip, ps in ports.items() if _has_445(ps)]
     targets = sorted((ip for ip in with_445 if not ctx.scope.is_fragile(ip)), key=ip_key)
     skipped = len(with_445) - len(targets)
+    # NEXT 624b (§4.5): one nxc call over these targets, so a quiet address is left out here (it cannot change
+    # during smb in v1: only web/TLS mark).
+    targets, quiet_rows = without_quiet(ctx.guard, targets)
     if not targets:
         (ctx.run_dir / "smb.json").write_text("{}")
-        return StageResult("done", counts={"hosts": 0, "fingerprinted": 0,
-                                           "fragile_skipped": skipped})
+        counts = {"hosts": 0, "fingerprinted": 0, "fragile_skipped": skipped}
+        note_not_checked(counts, quiet_rows)
+        return StageResult("done", counts=counts)
     try:
         rc = ctx.guard.call("nxc", ["smb", *targets, "-t", THREADS], "smb.log",
                             timeout=NXC_TIMEOUT)
     except subprocess.TimeoutExpired:
-        return StageResult("failed", reason=timeout_reason(NXC_TIMEOUT))
+        counts: dict = {}
+        note_not_checked(counts, quiet_rows)
+        return StageResult("failed", counts=counts, reason=timeout_reason(NXC_TIMEOUT))
     log = ctx.run_dir / "smb.log"
     wanted = set(targets)
     found = {ip: h for ip, h in parse_nxc_smb(log.read_text(errors="replace") if log.exists() else "").items()
@@ -46,14 +52,17 @@ def run(ctx: StageContext) -> StageResult:
     # nxc exits non-zero for reasons that still leave good host lines (one host timing out);
     # only an exit code with nothing read is a failed stage
     if rc != 0 and not found:
-        return StageResult("failed", reason=f"nxc exited {rc}")
+        counts = {}
+        note_not_checked(counts, quiet_rows)
+        return StageResult("failed", counts=counts, reason=f"nxc exited {rc}")
     (ctx.run_dir / "smb.json").write_text(json.dumps(
         {ip: found[ip] for ip in sorted(found, key=ip_key)}, indent=1))
     # a target with no host line is not a target without SMB: the smbv1/signing/DC rules match
     # nothing on it, so the stage says which part of its own target list it has no answer for
     # (audit item 15)
     unanswer = len(targets) - len(found)
+    counts = {"hosts": len(targets), "fingerprinted": len(found), "fragile_skipped": skipped}
+    note_not_checked(counts, quiet_rows)
     return StageResult(
-        "done", counts={"hosts": len(targets), "fingerprinted": len(found),
-                        "fragile_skipped": skipped},
+        "done", counts=counts,
         reason=None if not unanswer else f"{unanswer} of {len(targets)} targets returned nothing")

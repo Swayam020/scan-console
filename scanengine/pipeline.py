@@ -48,7 +48,8 @@ from scanengine.run import (BLOCKED_MARK, BUDGET_REASON, PROBLEM_STATES, WINDOW_
                             now_iso, private_mkdir)
 from scanengine.site import Site, SiteError, scope_sha256
 from scanengine.sitelock import LockHeld, acquire_print
-from scanengine.stages import StageContext, confirmed_only, usable
+from scanengine.stages import (StageContext, confirmed_only, note_not_checked, quiet_snapshot,
+                               usable)
 
 STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "login", "tls", "ssh", "wazuh")
 # web needs ports only: it takes candidates from versions.json when that stage ran, else from
@@ -73,6 +74,9 @@ POST_STAGES = ("analyst", "report")     # after analyse, in this order; both nee
 # SIEM) and still run when a recorded set could not be applied; after a FAILED hand-off the guard's
 # flag stays held and refuses them too, so they are skipped with HANDOFF_FAILED_SIEM (HYPERVISOR-CHECK-30N).
 NO_PROBE_STAGES = ("wazuh",)
+# NEXT 624b (§4.5): every stage whose calls can reach a scanned host filters the grow-only quiet set before
+# each call; a stage added to STAGE_ORDER later is filtered by construction (fail closed), never by memory.
+FILTERED_STAGES = tuple(s for s in STAGE_ORDER if s not in NO_PROBE_STAGES)
 HANDOFF_FAILED_SIEM = ("refused: the auto-fragile hand-off failed, so the guard still holds its hand-off flag and "
                        "refuses every tool call for the rest of the run, the SIEM read's too")
 CLASSIFY_FAILED = "classification-failed"   # the `signature` of a host the classifier never judged
@@ -610,7 +614,9 @@ def _hand_off(state: RunState, ctx: StageContext, oui_table: dict, stage, read: 
         _partial(stage, f"{reason}; no probe stage after ports runs (versions, SMB, web, TLS, "
                         "SSH)")
         blocked = f"{reason}{BLOCKED_MARK} the scanner could not judge"
+    hv_rows = hv.pop("not_checked", [])          # NEXT 624b: merge the hv reads' "quiet" rows into ports' own
     stage.counts |= hv
+    note_not_checked(stage.counts, hv_rows if isinstance(hv_rows, list) else [])
     stage.counts["auto_fragile_s"] = round(max(0.0, time.monotonic() - started - hv_reads_s), 3)
     state.save(ctx.run_dir)
     return blocked
@@ -675,14 +681,22 @@ def _hv_reads(state: RunState, ctx: StageContext, readable: set, exclude: set, m
     left_out: dict = {}
     done: dict = {}                         # device ips -> [(ip, port, kind, answer, verdict)]: the results files
     try:
-        devices = [d for d in cast(Guard, ctx.guard).hv_plan(exclude=frozenset(exclude))
+        planned = [d for d in cast(Guard, ctx.guard).hv_plan(exclude=frozenset(exclude))
                    if d.ips and set(d.ips) <= readable]
+        # NEXT 624b (§4.5, hand-off hv reads): a quiet device gets no read and stays fragile. An unreadable quiet
+        # set counts every device as quiet (fail closed: nothing is read).
+        quiet = quiet_snapshot(ctx.guard)
+        devices = [d for d in planned if quiet is not None and not (set(d.ips) & quiet)]
+        quiet_devices = [d for d in planned if quiet is None or (set(d.ips) & quiet)]
         counts["hv_devices"] = len(devices)
         kinds = {d.ips: sorted({k for _, _, k in d.reads} or {hvread.HYPERVISOR_SIGNATURES[s] for s in d.signatures})
-                 for d in devices}
+                 for d in planned}
+        note_not_checked(counts, [{"item": ip, "why": "quiet"} for d in quiet_devices for ip in d.ips])
         # review a3934e5d N2: a readable candidate the guard's plan left out is recorded too (kept, never read)
-        unplanned = sorted(readable - {ip for d in devices for ip in d.ips})
+        unplanned = sorted(readable - {ip for d in planned for ip in d.ips})
         left_out = {ip: {"verdict": "kept", "kinds": [], "why": "not-planned", "device": [ip]} for ip in unplanned}
+        left_out |= {ip: {"verdict": "kept", "kinds": kinds[d.ips], "why": "quiet", "device": list(d.ips)}
+                     for d in quiet_devices for ip in d.ips}
         if not devices:
             state.hypervisor = left_out
             return counts
