@@ -72,7 +72,8 @@ from scanengine.grammar import (TESTSSL_LINE_TOKEN, TESTSSL_MASS_MAX_WAIT, TESTS
                                 mass_line, mass_targets_path)
 from scanengine.parsers import parse_httpx, parse_testssl
 from scanengine.scope import ip_key
-from scanengine.stages import StageContext, StageResult, confirmed_only, unusable_reason, usable
+from scanengine.stages import (QUIET, StageContext, StageResult, confirmed_only, note_not_checked,
+                              quiet_snapshot, unusable_reason, usable, without_quiet)
 
 CHECKS = ("--protocols", "--vulnerable")
 TARGET_TIMEOUT = 300        # seconds per target; the guard kills the group past it
@@ -502,6 +503,10 @@ def _run(ctx: StageContext) -> StageResult:
     todo = targets(ctx)
     if todo is None:
         return StageResult("skipped", reason="no versions or httpx output to find TLS ports in")
+    # NEXT 624b (§4.5): the table before `_plan`. Every call below is built from this list (the mass rounds, the
+    # sequential singles, the name singles and the timed-out targets `_retry` gets), so a quiet target is never in
+    # one. Each call site also re-reads the set, for a mark that lands mid-stage.
+    todo, quiet_rows = without_quiet(ctx.guard, todo, ip_of=lambda t: t[0])
     (ctx.run_dir / "tls").mkdir(exist_ok=True)
     parallel = ctx.guard.mass_parallel()    # what the guard injects as MAX_PARALLEL (one value)
     # only a target that is the address itself may join the batch: the mass file carries one --ip
@@ -513,11 +518,35 @@ def _run(ctx: StageContext) -> StageResult:
     if parallel > 1 and len(start) >= 2:
         why = _mass_unwritable(ctx, start)
         if why is None:
-            return _run_mass(ctx, plain, parallel, named)
-        result = _run_sequential(ctx, todo)       # slower, but the TLS stage still runs
-        result.counts["parallel_fallback"] = why
-        return _with_note(result, why)
-    return _run_sequential(ctx, todo)
+            result = _run_mass(ctx, plain, parallel, named, quiet_rows)
+        else:
+            result = _run_sequential(ctx, todo, quiet_rows)   # slower, but the TLS stage still runs
+            result.counts["parallel_fallback"] = why
+            result = _with_note(result, why)
+    else:
+        result = _run_sequential(ctx, todo, quiet_rows)
+    note_not_checked(result.counts, quiet_rows)
+    return result
+
+
+def _quiet_now(ctx: StageContext, ip: str) -> bool:
+    """§4.5, read again before a call: an unreadable set counts as quiet (fail closed, never probe)."""
+    quiet = quiet_snapshot(ctx.guard)
+    return quiet is None or ip in quiet
+
+
+def _quiet_round(ctx: StageContext, rnd, quiet_rows: list | None = None) -> list:
+    """§4.5, one mass round: take ONE snapshot for the round and use set membership (review r1 must-fix 5). A
+    per-target `_quiet_now` copies the whole set every time, and `t not in kept` scans the kept list, so a
+    /16-sized set made the round quadratic (probe C: 22 s at 4,096 targets and 65,536 quiet). An unreadable set
+    leaves every target out (fail closed); each left-out target is recorded."""
+    quiet = quiet_snapshot(ctx.guard)
+    kept, dropped = [], []
+    for t in rnd:
+        (dropped if quiet is None or t[0] in quiet else kept).append(t)
+    if quiet_rows is not None:
+        quiet_rows += [{"item": t[0], "why": QUIET} for t in dropped]
+    return kept
 
 
 MASS_UNWRITABLE = ("run path cannot be written as a testssl targets line (a space, '+', non-ASCII "
@@ -562,13 +591,17 @@ def _add_rows(issues: dict, ip: str, port: int, name: str | None, json_path: Pat
 
 
 def _sequential(ctx: StageContext, start, issues: dict, errors: dict,
-                skip_reasons: list[str]) -> tuple[int, int, int]:
+                skip_reasons: list[str], quiet_rows: list | None = None) -> tuple[int, int, int]:
     """One testssl at a time over `start`, rows, error names and skip reasons into the caller's: (checked,
     failed, skipped). A target that runs out of time here already had a call to itself, so it is not
     retried; nor is one that answered "not a TLS server" (NEXT 327 r2: read as the mass path reads it)."""
     checked = failed = skipped = 0
     seen = None
     for ip, port, proto, name in start:
+        if _quiet_now(ctx, ip):              # NEXT 624b: a mark that landed after the stage's read
+            if quiet_rows is not None:
+                quiet_rows.append({"item": ip, "why": QUIET})
+            continue
         stem = _stem(ip, port, name)
         try:
             rc = ctx.guard.call("testssl", _single_argv(stem, ip, port, proto, name),
@@ -599,10 +632,11 @@ def _sequential(ctx: StageContext, start, issues: dict, errors: dict,
     return checked, failed, skipped
 
 
-def _run_sequential(ctx: StageContext, todo) -> StageResult:
+def _run_sequential(ctx: StageContext, todo, quiet_rows: list | None = None) -> StageResult:
     issues: dict[str, list[dict]] = {}
     start, failed, skipped, errors, skip_reasons = _plan(ctx, todo, mass=False)
-    checked, failed_now, skipped_now = _sequential(ctx, start, issues, errors, skip_reasons)
+    checked, failed_now, skipped_now = _sequential(ctx, start, issues, errors, skip_reasons,
+                                                   quiet_rows)
     return _finish(ctx, todo, issues, checked, failed + failed_now, skipped + skipped_now, errors, skip_reasons)
 
 
@@ -642,7 +676,8 @@ def _sha256(path: Path) -> str | None:
         return None
 
 
-def _run_mass(ctx: StageContext, todo, parallel: int, named=()) -> StageResult:
+def _run_mass(ctx: StageContext, todo, parallel: int, named=(),
+              quiet_rows: list | None = None) -> StageResult:
     """The one testssl-mass call over `todo`, this run's own addresses. `named` are its name
     targets: never a line of that file (one --ip for the whole call, not one per line, and four
     children against one CDN host is what timed out on 14 Nov), so they run here one testssl at a
@@ -679,8 +714,10 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=()) -> StageResult:
     judged: list[tuple[tuple, bool]] = []     # (target, its batch ran out of the guard's budget)
     mass_rounds = 0
     for k, rnd in enumerate(rounds, 1):
+        rnd = _quiet_round(ctx, rnd, quiet_rows)
         if len(rnd) < 2:                      # a lone target: the sequential path, a testssl to itself
-            n_checked, n_failed, n_skipped = _sequential(ctx, rnd, issues, errors, skip_reasons)
+            n_checked, n_failed, n_skipped = _sequential(ctx, rnd, issues, errors, skip_reasons,
+                                                         quiet_rows)
             checked += n_checked
             failed += n_failed
             skipped += n_skipped
@@ -724,7 +761,8 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=()) -> StageResult:
     # The run's name targets, one testssl at a time: their results are the run's own, whatever the
     # batch did, so they are counted here and never retried below.
     n_start, n_failed, n_skipped, n_errors, n_skip_reasons = _plan(ctx, named, mass=False)
-    n_checked, n_failed_now, n_skipped_now = _sequential(ctx, n_start, issues, errors, skip_reasons)
+    n_checked, n_failed_now, n_skipped_now = _sequential(ctx, n_start, issues, errors, skip_reasons,
+                                                         quiet_rows)
     checked += n_checked
     failed += n_failed + n_failed_now
     skipped += n_skipped + n_skipped_now
@@ -763,6 +801,10 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=()) -> StageResult:
         _add_rows(issues, ip, port, name, json_path)
     retried = recovered = 0
     for target, err_name in timed_out:
+        if _quiet_now(ctx, target[0]):                # NEXT 624b: a mark that landed before the retry
+            if quiet_rows is not None:
+                quiet_rows.append({"item": target[0], "why": QUIET})
+            continue
         retried += 1                                  # ONCE, and one testssl at a time
         if _retry(ctx, target, issues):
             checked += 1

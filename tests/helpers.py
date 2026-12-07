@@ -202,6 +202,11 @@ class FakeGuard:
         """Guard.hv_plan for the fake: no hypervisor read is ever planned."""
         return []
 
+    def quiet_set(self) -> frozenset:
+        """Guard.quiet_set for the fake: empty unless a test seeds one (the real Guard is the one that marks an
+        address quiet, NEXT 624b)."""
+        return frozenset()
+
     def mass_parallel(self) -> int:
         """What the real Guard injects as testssl-mass MAX_PARALLEL for self.intensity."""
         from scanengine.intensity import DEFAULT_INTENSITY, tls_parallel_of

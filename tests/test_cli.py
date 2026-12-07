@@ -18,7 +18,7 @@ import pytest
 import yaml
 
 from helpers import nmap_xml, plant_run, tool_infos, xhost, xport, xscript
-from scanengine import analyse, cli, doctor, engagement, environment, oui, tools, webcarry
+from scanengine import analyse, cli, doctor, engagement, environment, guard as guard_mod, oui, tools, webcarry
 from scanengine.engagement import load_engagement, new_engagement
 from scanengine.environment import ENV_FILE, Probes
 from scanengine.nuclei_pass_a import PASS_A_RULE
@@ -825,6 +825,51 @@ def test_next361_the_run_end_sweeps_the_runs_own_nuclei_files(site, monkeypatch,
     else:
         assert cli.main(run_args()) == 0
     assert "SECRET" not in (seen["ctx"].run_dir / "nuclei-pass-a.jsonl").read_text()
+
+
+def test_next495_the_run_end_kills_a_live_capture_even_when_the_pipeline_raises(site, monkeypatch):
+    """C1: cli's finally calls kill_listen_left on the exception path too; the method's own test alone cannot see the
+    call being dropped."""
+    approve(site)
+    calls = []
+    monkeypatch.setattr(cli.Guard, "kill_listen_left", lambda self: calls.append(1))
+    monkeypatch.setattr(cli.Guard, "sweep_nuclei_raw", lambda self, **kw: None)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("pipeline crashed")
+
+    monkeypatch.setattr(cli, "run_pipeline", boom)
+    with pytest.raises(RuntimeError):
+        cli.main(run_args())
+    assert calls == [1]
+
+
+def test_next495_a_kill_listen_left_error_never_skips_the_raw_sweep(site, monkeypatch):
+    """NIT 8: its LISTEN-LEFT audit append can raise; the NEXT 361 raw sweep still runs."""
+    approve(site)
+
+    def kill(_self):
+        raise OSError("audit append")
+
+    monkeypatch.setattr(cli.Guard, "kill_listen_left", kill)
+    swept = []
+    monkeypatch.setattr(cli.Guard, "sweep_nuclei_raw", lambda self, **kw: swept.append(kw))
+    stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 2                   # the CLI's own (ValueError, OSError) refusal line
+    assert swept == [{"running_too": True}]
+
+
+def test_next495_the_listener_tool_rows_reach_run_json(site, monkeypatch):
+    """C2: the console's MF1 proof kills the capture's group only through the run.json `tools` rows, so cli adds the
+    two the guard reports."""
+    approve(site)
+    rows = {guard_mod.LISTEN_TOOL: {"path": "/usr/sbin/tcpdump", "version": "v", "privileged": True},
+            guard_mod.LISTEN_TIMER_TOOL: {"path": "/usr/bin/timeout", "version": "t", "privileged": True}}
+    monkeypatch.setattr(cli.Guard, "listen_tool_rows", lambda self: dict(rows))
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    saved = json.loads((seen["ctx"].run_dir / "run.json").read_text())
+    assert rows.items() <= saved["tools"].items()
 
 
 def test_run_records_the_engine_commit_in_run_json(site, monkeypatch):
