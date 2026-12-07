@@ -37,11 +37,12 @@ import yaml
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
-from scanengine import (acktext, certs, devname, hvwords, exceptions as site_exceptions, loadavg, report_vulns, roles as role_rules,
-                        textscrub, unclassified, vulns)
+from scanengine import (acktext, certs, devname, hvwords, exceptions as site_exceptions, loadavg, report_vulns, resolve,
+                        roles as role_rules, textscrub, unclassified, vulns)
 from scanengine.diff import gap_text_ok as diff_gap_text_ok
 from scanengine.estimate import duration_text, over_twice
 from scanengine.guard import _kill_group
+from scanengine.hostscope import parse_host_line
 from scanengine.intensity import (KEYS, NMAP_HOSTGROUP_MAX, PRESETS, Intensity, clamp_to_ceiling,
                                   nmap_lone_rate, run_speed_line)
 from scanengine.inventory import (agent_active, agent_not_reporting, agent_status, agent_status_text,
@@ -55,7 +56,7 @@ from scanengine.sitelock import print_lock_fd
 from scanengine.tools import scrubbed_environ
 from scanengine.text import plural
 from scanengine.webcarry import TEMPLATES_MAX_AGE_DAYS, TEMPLATES_VERSION_RE
-from scanengine import report_main, report_plan, webgroup
+from scanengine import report_main, report_plan, tierwords, webgroup
 from scanengine.client_words import client_text
 from scanengine.area_words import CONFIGURED_OFF, _not_checked_reason, configured_off
 
@@ -129,6 +130,16 @@ def _run_state(run_dir: Path) -> RunState:
     return state
 
 
+def _run_raw(run_dir: Path) -> dict:
+    """run.json as written (a dict), or {}: for the keys RunState does not carry yet (`fragile`, NEXT 343 T10). _run_state has
+    already read this file, so an unreadable one never reaches here."""
+    try:
+        raw = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
 def _stamp(value, site: Site | None) -> str:
     """A stamp as the report prints it: site runs in the site's own zone with its label, so a
     reader in that office reads their own clock; a run with no site keeps the raw ISO string."""
@@ -155,7 +166,7 @@ def _device_name(device: dict) -> str:
 
 
 def _kpis(devices: list[dict], findings: list[dict], wazuh: dict | None, is_fragile=None) -> dict:
-    # what the run itself claims, as app.rundata.kpis does: every device must say its agent state
+    # what the run itself claims: every device must say its agent state
     # was looked up, and a run that found no devices proves nothing either
     checked = bool(devices) and all(d.get("wazuh_checked") for d in devices)
     # monitored = an active agent; one installed but silent is its own count, never "covered"
@@ -240,8 +251,8 @@ def _expand_findings(findings: list[dict], devices: list[dict], items: list,
     """Worst first, each hit carrying the addresses its device answered on as well as the name, and
     every device the SITE has excepted carrying what that exception says of it under `accepted`
     (None for every other device, the finding naming no exception at all included). A finding is
-    accepted as a whole only when every device of it is — the rule the findings page applies too,
-    the one function `site_exceptions.accepted` — and then the annotation the card prints is the
+    accepted as a whole only when every device of it is — the one rule `site_exceptions.accepted`
+    applies — and then the annotation the report prints is the
     acceptance that lapses first, the date that answer is given by, so the line under the action and
     the dates beside the devices cannot disagree."""
     by_id = {d["id"]: d for d in devices}
@@ -895,7 +906,7 @@ def plain_fragile_reason(why) -> str:
 
 
 def fragile_reason(auto_fragile, nets: tuple, ips) -> str | None:
-    """Why a fragile device is fragile, in the words the console host page shows (DQ2,
+    """Why a fragile device is fragile, in the words the report shows (DQ2,
     PEN-RECS-24N-2). The site's own scope.fragile (`nets`) wins: a device with any site-listed
     address is the site's, as section 7 counts it (`_auto_method`). Otherwise the scanner's
     signature and its why, for the first of the device's addresses (in its own order) the run's
@@ -1030,6 +1041,102 @@ def _unversioned(devices: list[dict]) -> dict:
     return {"rows": rows[:UNVERSIONED_SHOWN], "total": len(rows), "more": max(0, len(rows) - UNVERSIONED_SHOWN)}
 
 
+# NEXT 467 r1 (safety r0 MF-1): the resolver's own refusal phrases (scanengine/resolve.py's module constants) and the
+# fixed client words the LAN-served main report prints for each, in the one form the resolver writes it (with the
+# address parse_ipv4 accepts, or bare). The raw reason is engine text (paths, tool errors) and never prints on main;
+# it stays in the loopback annex's Appendix J (method.targets_refused). tests/test_target_names.py reads
+# resolve.py's phrase list from its source, so a new resolver reason fails until its words are named here; anything
+# else prints TARGET_REFUSAL_UNKNOWN.
+TARGET_REFUSAL_WORDS: dict[str, tuple[str | None, str | None]] = {
+    # allow-only, in the one form resolve.resolve_targets writes each phrase: (words with its address, bare words);
+    # None = the resolver never writes that form, so it is not read
+    resolve.NO_A: (None, "no IPv4 address"),
+    resolve.V6: (None, "IPv6 is not scanned"),     # filtered out of a name's reason by resolve.py; named for the pin
+    resolve.DENIED: ("{addr} is on the site's deny list", None),
+    resolve.NOT_PROBED: ("{addr} is a loopback, link-local, multicast or reserved address", None),
+    resolve.PRIVATE_OUTSIDE: ("{addr} is a private address outside the approved range", None),
+    resolve.SCANNER: ("{addr} is the scanner itself", None),
+    resolve.LINK_EDGE: ("{addr} is a broadcast or network address of the scanner's link", None),
+}
+TARGET_REFUSAL_UNKNOWN = "see the technical annex"
+# NEXT 467 r1: a refused name prints on main only when it is a hostname as the engine stores it; anything else is this
+TARGET_NAME_UNREADABLE = "a name shown only in the technical annex"
+
+
+def target_name_words(name: str) -> str:
+    """NEXT 467 r1: one refused name as §7 may print it. The engine stores a target name normalised by
+    hostscope.parse_host_line (lowercase A-labels, at least two labels, no wildcard, port, path or address), so a
+    name is printed only when it parses there back to itself; anything else (a hand-edited run.json, a path, a
+    sentinel) prints TARGET_NAME_UNREADABLE: fail closed, the raw name stays in the annex's Appendix J."""
+    try:
+        pattern = parse_host_line(name)
+    except ValueError:                  # UnicodeError included: the IDNA codec's refusals
+        return TARGET_NAME_UNREADABLE
+    return name if not pattern.wildcard and pattern.text == name else TARGET_NAME_UNREADABLE
+
+
+def _utf8_string(value) -> str:
+    """A run.json string as this page may print it, or "": a value that is not a string, or that does not encode
+    as UTF-8 (a lone surrogate), would make the report's own strict UTF-8 write fail (NEXT 467 r1 m1; the feed's
+    rows drop the same strings in app/feedview.py)."""
+    if not isinstance(value, str):
+        return ""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return ""
+    return value
+
+
+def target_refusal_words(reason: str) -> str:
+    """NEXT 467 r1 (safety r0 MF-1): one refused name's reason as the fixed client words §7 may print. A reason is read
+    only when each "; "-separated part is one of resolve.py's fixed phrases in the form the resolver writes it: NO_A
+    bare, a per-address phrase followed by ": " and an address parse_ipv4 accepts (resolve_targets' shape). Anything
+    else (an empty reason, a tool error, a phrase this report does not name, a bad address) prints
+    TARGET_REFUSAL_UNKNOWN: fail closed, never the raw reason, which stays in the annex's Appendix J."""
+    words = []
+    for part in reason.split("; "):
+        phrase, sep, address = part.partition(": ")
+        forms = TARGET_REFUSAL_WORDS.get(phrase)
+        if forms is None:
+            return TARGET_REFUSAL_UNKNOWN
+        form = forms[0] if sep else forms[1]
+        if form is None or (sep and parse_ipv4(address) is None):
+            return TARGET_REFUSAL_UNKNOWN
+        words.append(form.replace("{addr}", address) if sep else form)
+    return "; ".join(words)
+
+
+def _refused_targets(run: RunState) -> list[dict]:
+    """NEXT 467: the name targets this run refused outright, each with the reason it got no scan — §7 says out
+    loud which names were not scanned (run.json `targets_refused`, scanengine.resolve.Targets.refused_names), and
+    target_refusal_words maps the reason to fixed client words there; the raw reason is printed only in the annex's
+    Appendix J (the loopback technical annex). Strings this server cannot write as UTF-8 are dropped (m1); junk
+    records dropped; [] for a range-only run, every run written before name targets, and a run.json that holds
+    neither key."""
+    rows = []
+    values = run.targets_refused
+    for refused in values if isinstance(values, list) else []:
+        if not isinstance(refused, dict):
+            continue
+        name = _utf8_string(refused.get("name"))
+        if not name:
+            continue
+        rows.append({"name": name, "reason": _utf8_string(refused.get("reason"))})
+    return rows
+
+
+def _refused_targets_line(rows: list[dict]) -> str | None:
+    """NEXT 467: §7's one sentence — "N target name(s) got no scan: name (fixed words), ..."; None when no name was
+    refused, which prints nothing. Built here, not in the template: the r7d lint keeps the main template from
+    reading run-file fields, and the template prints this one string through autoescape. A name prints only as a
+    hostname the engine could have stored (target_name_words) and a reason only as fixed words (MF-1)."""
+    if not rows:
+        return None
+    labels = [f"{target_name_words(r['name'])} ({target_refusal_words(r['reason'])})" for r in rows]
+    return f"{plural(len(rows), 'target name')} got no scan: {', '.join(labels)}."
+
+
 def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict | None,
             analyst_error: str | None = None, partly: frozenset = frozenset()) -> dict:
     """How this run was made: the stages in run.json's own order, the tools it recorded — {} for a
@@ -1044,6 +1151,7 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
     file is there and this reader cannot parse it: a half-written note reads as an unreadable note,
     never as a stage that was done and said nothing."""
     stage = run.stages.get("analyst")
+    refused_targets = _refused_targets(run)
     return {
         "pre_run_gaps": run.pre_run_gaps,
         # r7c (pen 1 Dec, "(i)"): `reason` is the stage's own text (tools, exit codes, paths, a SIEM client's exception), for
@@ -1059,6 +1167,10 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
         "unversioned": _unversioned(devices),         # NEXT 411
         "possible_counted": any("possible" in (s.counts or {}) for s in run.stages.values()),   # NEXT 411
         "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile") and d["id"] not in partly),
+        # NEXT 467: the names that got no scan, each with why: the fixed-words sentence §7 prints (None: nothing to
+        # say), and the raw reasons the loopback annex's Appendix J prints (MF-1: the main page never reads these)
+        "targets_refused": refused_targets,
+        "targets_refused_line": _refused_targets_line(refused_targets),
         "auto_fragile": _auto_method(run, devices, site, partly),
         "site_scope": _site_scope(site) if site else None,
         "retention": _retention(site) if site else None,
@@ -1483,6 +1595,8 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
                        not_exact=vulns.load_version_not_exact(run_dir), hv_rows=hv_rows,
                        httpx_missing=not (run_dir / "httpx.json").exists(), run_dir=run_dir)
         ctx.update(_main_blocks(run, run_dir, site, devices, report, rows, vctx, ctx["kpis"], ctx["scan_gaps"]))
+        # NEXT 343 T10: section 7's words for tier reads (run.json `fragile`), None without a tier record
+        ctx["method"]["tier_reads"] = tierwords.block(_run_raw(run_dir))
         # NEXT 509 (D6): one definition per fragile count, with the difference named
         ctx["fragile_counts"] = fragile_count_lines(run, devices, ctx["kpis"])
         # NEXT 410: the management points lead with the plan's critical/high items, in its order

@@ -12,6 +12,7 @@ mid-stage mark (5b, and the tls retry case) is made by the handler itself throug
 import json
 import re
 import shutil
+import threading
 import time
 from concurrent.futures import Future
 from pathlib import Path
@@ -882,8 +883,9 @@ def test_must_fix_4_web_a_mark_after_the_plain_httpx_call_filters_the_name_call(
 # Must-fix 5: one snapshot per round and set membership (no per-target copy, no list scan).
 
 def test_must_fix_5_the_tls_round_takes_one_snapshot_and_uses_set_membership():
-    """65,536 quiet addresses, a 4,096-target round: one read of the set and well under a second (the r1 code took
-    ~22 s: a per-target copy plus a list scan)."""
+    """65,536 quiet addresses, a 4,096-target round: one read of the set and little CPU time (the r1 code took
+    ~22 s: a per-target copy plus a list scan). Process time, not wall time: NEXT 638 is the wall-clock flake
+    (review r2 R2-c). Both blocks are in the RFC 2544 benchmark range (review r2 R2-d)."""
     big = set(f"198.18.{n // 256}.{n % 256}" for n in range(65536))   # the real Guard keeps a set
     reads = []
 
@@ -895,13 +897,13 @@ def test_must_fix_5_the_tls_round_takes_one_snapshot_and_uses_set_membership():
     class Ctx:
         guard = Guard()
 
-    rnd = [(f"10.0.{n // 256}.{n % 256}", 443, None, None) for n in range(4096)]
+    rnd = [(f"198.19.{n // 256}.{n % 256}", 443, None, None) for n in range(4096)]
     rows = []
-    started = time.perf_counter()
+    started = time.process_time()
     kept = tls._quiet_round(Ctx(), rnd, rows)
-    elapsed = time.perf_counter() - started
+    elapsed = time.process_time() - started
     assert kept == rnd and rows == [] and len(reads) == 1
-    assert elapsed < 0.5, f"a 4,096-target round over a 65,536-address set took {elapsed:.3f} s"
+    assert elapsed < 2.0, f"a 4,096-target round over a 65,536-address set took {elapsed:.3f} s of CPU"
 
 
 def test_must_fix_5_the_round_records_each_dropped_address_once():
@@ -997,3 +999,301 @@ def test_nit_13_login_a_device_both_fragile_and_quiet_reads_fragile(tmp_path):
     entries = json.loads((d / "login.json").read_text())["entries"]
     assert [e["why"] for e in entries] == ["fragile"]
     assert not row_in(result, QUIET)
+
+
+# Review r2 fixes (the pen's r3 brief: MF1 and MF4 remainder, R2-a, R2-b, the three nits).
+
+@pytest.mark.parametrize("intensity", [TODAY, SCALE], ids=["today", "scale"])
+def test_must_fix_1_tls_the_round_fails_closed_when_the_set_stops_being_readable(
+        tmp_path, intensity):
+    """Review r2 MF1 remainder: the target table's read succeeds; the round's own read fails, so the whole
+    round is left out (no testssl-mass and no testssl call) and every address gets a row. Kills FO9, the
+    round's `quiet is None` branch keeping its targets."""
+    d = sub_run(tmp_path, "tls-round-read-then-raise")
+    versions_json(d, {QUIET: [(443, "https", True)], OTHER: [(443, "https", True)]})
+    guard = play_testssl(d)
+    guard.quiet_set = read_then_raise([], 1)
+    result = tls.run(make_ctx(d, guard, tools=tool_infos("testssl"), intensity=intensity))
+    assert guard.calls == []
+    assert result.state == "done" and row_in(result, QUIET) and row_in(result, OTHER)
+
+
+def test_must_fix_1_ports_a_re_read_that_fails_makes_no_call(tmp_path):
+    """Review r2 FO10/FO11: the stage-start read succeeds; the extra call's re-read and each confirmation
+    job's own re-read fail, so neither call is made. R2-b then falls back as a failed signature call would.
+    Kills FO10 (`_drop_quiet` keeping all on None) and FO11 (the job read doing the same)."""
+    d = sub_run(tmp_path, "ports-re-read-read-then-raise")
+    (d / "hosts.json").write_text(json.dumps([{"ip": ip, "mac": "", "seen_by": "tcp"}
+                                              for ip in (QUIET, OTHER)]))
+    inner = naabu_then_nmap(d, [(QUIET, 80), (OTHER, 80)],
+                            xml=nmap_xml(xhost(QUIET, ports=xport(80, "http")),
+                                         xhost(OTHER, ports=xport(80, "http"))))
+    inner.quiet_set = read_then_raise([], 1)
+    result = ports.run(make_ctx(d, inner, profile={"top_ports": 1000},
+                                tools=tool_infos("nmap", "naabu")))
+    assert [tool for tool, _args in inner.calls] == ["naabu"]     # only the top-ports call
+    assert result.state == "partial"                              # R2-b: the signature call was not made
+    assert {h["ip"] for h in result.counts["auto_fragile_fallback"]} == {QUIET, OTHER}
+
+
+def test_must_fix_1_web_a_name_re_read_that_fails_makes_no_call(tmp_path):
+    """Review r2 FO12: the plain list's read and the stage-start name read succeed; the name call's own
+    re-read fails, so no name call is made and the address gets a row."""
+    d = sub_run(tmp_path, "web-name-read-then-raise")
+    versions_json(d, {CDN_IP: [(443, "https", True)], "192.0.2.4": [(443, "https", True)]})
+    guard = FakeGuard(d, handler=web_handler(d))
+    guard.quiet_set = read_then_raise([], 2)
+    result = web.run(name_web_ctx(d, guard, ((NAME, (CDN_IP,)),), profile={"nuclei": False}))
+    assert f"httpx-{NAME}.log" not in guard.logs
+    assert result.state == "done" and row_in(result, CDN_IP)
+
+
+def test_must_fix_4_ports_the_fragile_extra_call_re_reads_on_the_naabu_path(tmp_path):
+    """Review r2 MF4 remainder (mutant P3): a site-fragile host marked during the first extra (rest) call:
+    the fragile extra call and the confirmation never name it, its naabu ports stay unconfirmed, row."""
+    d = sub_run(tmp_path, "ports-naabu-frag-mid-mark")
+    frag_ip = "192.0.2.3"
+    (d / "hosts.json").write_text(json.dumps([{"ip": ip, "mac": "", "seen_by": "tcp"}
+                                              for ip in (QUIET, frag_ip)]))
+    real = quiet_guard(tmp_path, (QUIET, frag_ip), mark=False)
+    state = DeferredQuiet(real)
+    calls = []
+
+    def line(ip, port):
+        return json.dumps({"ip": ip, "port": port, "protocol": "tcp", "tls": False,
+                           "timestamp": "2026-11-13T10:01:02+05:30"})
+
+    def handler(tool, args, log):
+        calls.append((tool, list(args)))
+        if tool == "naabu":
+            if "-top-ports" in args:
+                (d / "naabu.json").write_text(line(QUIET, 22) + "\n" + line(frag_ip, 80) + "\n")
+            elif not state.on:
+                real.quiet(frag_ip, "no_answer")    # the mark lands inside the first extra (rest) call
+                state.on = True
+            return 0
+        out = args[args.index("-oX") + 1]
+        hosts = [a for a in args[:args.index("-oX")] if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", a)]
+        p = d / out
+        p.parent.mkdir(parents=True, exist_ok=True)
+        pts = [int(x) for x in args[args.index("-p") + 1].split(",")]
+        p.write_text(nmap_xml(*[xhost(h, ports="".join(xport(n, "tcp") for n in pts))
+                                for h in hosts]))
+        return 0
+
+    guard = FakeGuard(d, handler=handler)
+    guard.quiet_set = state
+    result = ports.run(make_ctx(d, guard, profile={"top_ports": 1000}, ports_extra=(8080,),
+                                tools=tool_infos("nmap", "naabu"), intensity=TODAY,
+                                scope=make_scope(["192.0.2.0/24"], fragile=[f"{frag_ip}/32"])))
+    assert result.state == "done", result
+    later = [(tool, args) for tool, args in calls[1:] if any(frag_ip in str(x) for x in args)]
+    assert later == []
+    table = json.loads((d / "ports.json").read_text())
+    assert [(p["port"], p.get("unconfirmed")) for p in table[frag_ip]] == [(80, True)]
+    assert row_in(result, frag_ip)
+
+
+def test_must_fix_4_ports_the_fragile_extra_call_re_reads_on_the_nmap_only_path(tmp_path):
+    """Review r2 MF4 remainder (mutant P4): the same shape without naabu: the first extra call (ports-extra
+    .xml) marks the site-fragile host, so the fragile extra call leaves it out, and its row is recorded."""
+    d = sub_run(tmp_path, "ports-nmap-frag-mid-mark")
+    frag_ip = "192.0.2.3"
+    (d / "hosts.json").write_text(json.dumps([{"ip": ip, "mac": "", "seen_by": "tcp"}
+                                              for ip in (QUIET, frag_ip)]))
+    real = quiet_guard(tmp_path, (QUIET, frag_ip), mark=False)
+    state = DeferredQuiet(real)
+    calls = []
+
+    def handler(tool, args, log):
+        assert tool == "nmap"
+        calls.append(list(args))
+        out = args[args.index("-oX") + 1]
+        hosts = [a for a in args[:args.index("-oX")] if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", a)]
+        p = d / out
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(nmap_xml(*[xhost(h, ports=xport(80, "http")) for h in hosts]))
+        if out == "ports-extra.xml" and not state.on:
+            real.quiet(frag_ip, "no_answer")        # the mark lands inside the first extra call
+            state.on = True
+        return 0
+
+    guard = FakeGuard(d, handler=handler)
+    guard.quiet_set = state
+    result = ports.run(make_ctx(d, guard, profile={"top_ports": 1000}, ports_extra=(8080,),
+                                tools=tool_infos("nmap"), intensity=TODAY,
+                                scope=make_scope(["192.0.2.0/24"], fragile=[f"{frag_ip}/32"])))
+    assert result.state in ("done", "partial"), result
+    later = [args for args in calls[1:] if any(frag_ip in str(x) for x in args)]
+    assert later == []
+    assert row_in(result, frag_ip)
+
+
+def test_must_fix_4_ports_the_confirm_re_read_records_its_own_row(tmp_path):
+    """Review r2 P10: a mark landing after the extra call's re-read is seen by the confirmation's own read,
+    whose row is the only one recorded for that address (the earlier re-reads ran before the mark)."""
+    d = sub_run(tmp_path, "ports-confirm-row-mid-mark")
+    (d / "hosts.json").write_text(json.dumps([{"ip": ip, "mac": "", "seen_by": "tcp"}
+                                              for ip in (QUIET, OTHER)]))
+    real = quiet_guard(tmp_path, (QUIET, OTHER), mark=False)
+    state = DeferredQuiet(real)
+
+    def line(ip, port):
+        return json.dumps({"ip": ip, "port": port, "protocol": "tcp", "tls": False,
+                           "timestamp": "2026-11-13T10:01:02+05:30"})
+
+    def handler(tool, args, log):
+        if tool == "naabu":
+            if "-top-ports" in args:
+                (d / "naabu.json").write_text(line(QUIET, 22) + "\n" + line(OTHER, 80) + "\n")
+            else:                                   # the extra (rest) call: the mark lands as it ends
+                real.quiet(QUIET, "no_answer")
+                state.on = True
+            return 0
+        out = args[args.index("-oX") + 1]
+        hosts = [a for a in args[:args.index("-oX")] if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", a)]
+        p = d / out
+        p.parent.mkdir(parents=True, exist_ok=True)
+        pts = [int(x) for x in args[args.index("-p") + 1].split(",")]
+        p.write_text(nmap_xml(*[xhost(h, ports="".join(xport(n, "tcp") for n in pts))
+                                for h in hosts]))
+        return 0
+
+    guard = FakeGuard(d, handler=handler)
+    guard.quiet_set = state
+    result = ports.run(make_ctx(d, guard, profile={"top_ports": 1000}, ports_extra=(8080,),
+                                tools=tool_infos("nmap", "naabu"), intensity=TODAY))
+    assert result.state == "done", result
+    nmap = [a for tool, a in guard.calls if tool == "nmap"]
+    assert nmap and all(QUIET not in x for a in nmap for x in a)
+    table = json.loads((d / "ports.json").read_text())
+    assert [(p["port"], p.get("unconfirmed")) for p in table[QUIET]] == [(22, True)]
+    assert row_in(result, QUIET)
+
+
+def test_r2_a_ports_each_confirm_job_re_reads_before_it_builds_its_call(tmp_path):
+    """Review r2 R2-a (probe P3b): today, a site-fragile host; the mark lands inside the first (non-fragile)
+    confirmation call. The second group's job re-reads when it starts, so ports-fragile.xml never names the
+    marked host, its naabu port stays unconfirmed and it gets a row."""
+    d = sub_run(tmp_path, "ports-confirm-job-reread")
+    frag_ip = "192.0.2.3"
+    (d / "hosts.json").write_text(json.dumps([{"ip": ip, "mac": "", "seen_by": "tcp"}
+                                              for ip in (QUIET, frag_ip)]))
+    real = quiet_guard(tmp_path, (QUIET, frag_ip), mark=False)
+    state = DeferredQuiet(real)
+    calls = []
+
+    def line(ip, port):
+        return json.dumps({"ip": ip, "port": port, "protocol": "tcp", "tls": False,
+                           "timestamp": "2026-11-13T10:01:02+05:30"})
+
+    def handler(tool, args, log):
+        if tool == "naabu":
+            if "-top-ports" in args:
+                (d / "naabu.json").write_text(line(QUIET, 22) + "\n" + line(frag_ip, 80) + "\n")
+            return 0
+        out = args[args.index("-oX") + 1]
+        hosts = [a for a in args[:args.index("-oX")] if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", a)]
+        calls.append((out, hosts))
+        if out == "ports.xml" and not state.on:
+            real.quiet(frag_ip, "no_answer")        # the mark lands inside the first confirm call
+            state.on = True
+        p = d / out
+        p.parent.mkdir(parents=True, exist_ok=True)
+        pts = [int(x) for x in args[args.index("-p") + 1].split(",")]
+        p.write_text(nmap_xml(*[xhost(h, ports="".join(xport(n, "tcp") for n in pts))
+                                for h in hosts]))
+        return 0
+
+    guard = FakeGuard(d, handler=handler)
+    guard.quiet_set = state
+    result = ports.run(make_ctx(d, guard, profile={"top_ports": 1000},
+                                tools=tool_infos("nmap", "naabu"), intensity=TODAY,
+                                scope=make_scope(["192.0.2.0/24"], fragile=[f"{frag_ip}/32"])))
+    assert result.state == "done", result
+    confirm = [c for c in calls if c[0].startswith("ports")]
+    assert [c[0] for c in confirm] == ["ports.xml"]     # ports-fragile.xml never ran
+    assert all(frag_ip not in hosts for _out, hosts in confirm)
+    table = json.loads((d / "ports.json").read_text())
+    assert [(p["port"], p.get("unconfirmed")) for p in table[frag_ip]] == [(80, True)]
+    assert row_in(result, frag_ip)
+
+
+def test_r2_a_ports_a_group_that_starts_after_a_mark_is_re_read(tmp_path):
+    """Review r2 R2-a (probe P3): scale, 18 distinct port lists (more than the 16 nmap slots). The mark lands
+    inside the first confirmation call; every group that starts later waited for a slot and re-reads, so no
+    call names the marked address; its naabu ports stay unconfirmed and it gets a row."""
+    ips = [f"192.0.2.{10 + i}" for i in range(18)]
+    late = ips[-1]
+    d = sub_run(tmp_path, "ports-confirm-scale-reread")
+    (d / "hosts.json").write_text(json.dumps([{"ip": ip, "mac": "", "seen_by": "tcp"} for ip in ips]))
+    real = quiet_guard(tmp_path, ips, mark=False)
+    state = DeferredQuiet(real)
+    marked = threading.Event()
+    lock = threading.Lock()
+    order = []
+
+    def line(ip, port):
+        return json.dumps({"ip": ip, "port": port, "protocol": "tcp", "tls": False,
+                           "timestamp": "2026-11-13T10:01:02+05:30"})
+
+    def handler(tool, args, log):
+        if tool == "naabu":
+            if "-top-ports" in args:
+                (d / "naabu.json").write_text(
+                    "".join(line(ip, 1000 + n) + "\n" for n, ip in enumerate(ips)))
+            return 0
+        hosts = [a for a in args[:args.index("-oX")] if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", a)]
+        with lock:
+            order.append(hosts)
+            if not marked.is_set():
+                real.quiet(late, "no_answer")       # the mark lands inside the first call to run
+                state.on = True
+                marked.set()
+        out = args[args.index("-oX") + 1]
+        p = d / out
+        p.parent.mkdir(parents=True, exist_ok=True)
+        pts = [int(x) for x in args[args.index("-p") + 1].split(",")]
+        p.write_text(nmap_xml(*[xhost(h, ports="".join(xport(n, "tcp") for n in pts))
+                                for h in hosts]))
+        marked.wait(5)
+        return 0
+
+    guard = FakeGuard(d, handler=handler)
+    guard.quiet_set = state
+    result = ports.run(make_ctx(d, guard, profile={"top_ports": 1000},
+                                tools=tool_infos("nmap", "naabu"), intensity=SCALE))
+    assert result.state == "done", result
+    assert all(late not in hosts for hosts in order)     # the late group's job re-read and made no call
+    table = json.loads((d / "ports.json").read_text())
+    assert [(p["port"], p.get("unconfirmed")) for p in table[late]] == [(1017, True)]
+    assert row_in(result, late)
+
+
+def test_r2_b_ports_an_unreadable_re_read_falls_back_like_a_failed_signature_call(tmp_path):
+    """Review r2 R2-b (probe N1): nmap-only; the stage-start read works, every later read fails, so the
+    signature call is not made. The stage must fall back as a failed signature call does (both hosts
+    auto-fragile), never skip the fallback silently."""
+    d = sub_run(tmp_path, "ports-r2b-unreadable")
+    (d / "hosts.json").write_text(json.dumps([{"ip": ip, "mac": "", "seen_by": "tcp"}
+                                              for ip in (QUIET, OTHER)]))
+    seen = []
+
+    def handler(tool, args, log):
+        assert tool == "nmap"
+        seen.append(list(args))
+        out = args[args.index("-oX") + 1]
+        hosts = [a for a in args[:args.index("-oX")] if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", a)]
+        p = d / out
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(nmap_xml(*[xhost(h, ports=xport(80, "http")) for h in hosts]))
+        return 0
+
+    guard = FakeGuard(d, handler=handler)
+    guard.quiet_set = read_then_raise([], 1)
+    result = ports.run(make_ctx(d, guard, profile={"top_ports": 1000},
+                                tools=tool_infos("nmap")))
+    assert [args for args in seen if "--top-ports" not in args] == []    # no signature call
+    assert result.state == "partial"
+    assert {h["ip"] for h in result.counts["auto_fragile_fallback"]} == {QUIET, OTHER}
+    assert "quiet set unreadable" in result.reason

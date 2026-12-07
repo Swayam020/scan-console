@@ -119,8 +119,8 @@
                                       every CVE the lookup decided, with its verdict, as CSV: one
                                       row each — the `ruled_out` ones and the ones the report's
                                       tables hide included — on stdout, or into the file --out
-                                      names; the run page offers the console's own download of
-                                      the same rows
+                                      names; the console offers its own download of the same
+                                      rows
   scan analyst RUN_DIR [--site S]     AI notes (advisory) beside the run: analyst.md/json
   scan import-harness DIR --site S --range CIDR --scanner-ip IP --started ISO [--oui CSV]
   scan eval [CASE]… [--root DIR] [--freeze]
@@ -204,7 +204,7 @@ from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.authority import effective_time_budget
 from scanengine.grammar import Ctx
-from scanengine.guard import Guard, HvSources, scrub_nuclei_jsonl
+from scanengine.guard import MODES as FRAGILE_MODES, TIERPLAN, Guard, HvSources, TierSources, scrub_nuclei_jsonl
 from scanengine.text import plural
 from scanengine import hostnet, samehost, sitecover, sitekey
 from scanengine.intensity import (DEFAULT_INTENSITY, resolve_intensity, tls_parallel_source)
@@ -216,7 +216,7 @@ from scanengine.run import (COUNTS_NOT_SHOWN, PROBLEM_STATES, RUN_ID_RE, RunStat
                             private_mkdir, scanner_route_for)
 from scanengine.scope import NameMap, host_bits_refusal, load_cidrs
 from scanengine.scope import link_edges as scope_link_edges
-from scanengine.site import (AnalystConfig, NAME_RE, Retention, Site, SiteError, load_site,
+from scanengine.site import (AnalystConfig, NAME_RE, FragileSettings, Retention, Site, SiteError, load_site,
                              scope_sha256, sites_dir)
 from scanengine.sitelock import PRINT_ORPHAN_HINT, LockHeld, acquire, acquire_print
 from scanengine.stages import StageContext, discover, ports, versions
@@ -583,7 +583,7 @@ def cmd_run(args) -> int:
     # reason and its one fix, the shape of every other refusal here — and what stops nothing goes into
     # run.json as `pre_run_gaps`, off this one call, so even a run that stopped at stage one says what
     # this host could not do. `doctor.for_run` drops the approvals this run is not using. This site's
-    # `exceptions.yml` problems ride along, read the way the findings page reads them: an unreadable
+    # `exceptions.yml` problems ride along, read the way the run reader reads them: an unreadable
     # item annotates the run, as the committed template promises, and stops nothing.
     checks = doctor.for_run(doctor.check_site(site, now=now, selected=selected,
                                               tools_infos=infos, kb_meta=_kb_rows(),
@@ -667,7 +667,7 @@ def cmd_run(args) -> int:
                          targets_refused=([dict(r) for r in named.refused_names]
                                           if named is not None else None),
                          # the ports this site asked for beyond its profile's, looked up at run start:
-                         # the run page shows them even when the ports stage never ran
+                         # the console shows them even when the ports stage never ran
                          ports_extra=list(site.ports_extra()) or None,
                          engine_commit=engineversion.engine_commit(),   # which engine built it (ACC1)
                          # D-23: what the profile meant when this run started (profiles.yml is not hashed)
@@ -686,6 +686,12 @@ def cmd_run(args) -> int:
             print(f"scan: warning: {deny_gap}", file=sys.stderr)
         if report.find_chrome() is None:            # NEXT 438: said as the run starts, not when its report stage fails
             print(f"scan: warning: {NO_PRINT_AT_START}", file=sys.stderr)
+        # NEXT 343 T9 (spec v6 §4, MF1): the run's fragile-tier settings, the most cautious of the site's, the engagement's
+        # cap and the hidden --fragile; the guard's own tier sources come from them here, at its build, never from a stage
+        fragile = engagement.fragile_settings(site.fragile, None if free else eng, getattr(args, "fragile", None))
+        tier_sources = tier_sources_for(fragile, profile, site)
+        if fragile.error is not None:
+            print(f"scan: warning: {fragile.error}", file=sys.stderr)
         # the guard sees the run's name→address map, the one `scope` already carries: a call naming a
         # host is allowed only pinned to one of the addresses this run resolved that name to
         guard = Guard(Ctx(scope, run_dir, site.nuclei_templates, scope.name_addresses),
@@ -700,7 +706,14 @@ def cmd_run(args) -> int:
                       # review 7d987276 M1: only on a site whose site.yml says `hypervisor_read: true` (else no read)
                       hv_sources=(HvSources(rules=CONFIG / "rules.yml", site_rules=site.rules_file(),
                                             oui=oui.DEFAULT_OUI, profile=profile,
-                                            ports_extra=site.ports_extra()) if site.hypervisor_read else None))
+                                            ports_extra=site.ports_extra()) if site.hypervisor_read else None),
+                      # NEXT 343 T9: the guard's own tier sources (None: no tier plan); never hv_sources (I18)
+                      tier_sources=tier_sources)
+        # one audit line: what this run's fragile tiers were set to, and from what; none for a run where no source said
+        # anything (the defaults, no tier sources: today's run and today's audit log)
+        if fragile.record() != QUIET_FRAGILE.record() or tier_sources is not None:
+            guard._audit({"result": "SETTINGS", "tool": TIERPLAN, "args": [], **fragile.record(),
+                          "tier_sources": tier_sources is not None})
         ctx = StageContext(run_dir=run_dir, target_range=target_range or "", scope=scope, guard=guard,
                            profile=profile, local_ips=mine, links=links, read_neigh=discover.read_neigh,
                            read_addrs=discover.read_addrs,
@@ -741,6 +754,27 @@ def cmd_run(args) -> int:
         print(stage_line(name, s))
     print(summary(run_dir))
     return exit_code(state)
+
+
+# NEXT 343 T9: a run's fragile settings when the site, the engagement and the CLI said nothing (no audit line for it)
+QUIET_FRAGILE = FragileSettings(said=(("site", FragileSettings().mode), ("engagement", None), ("cli", None)))
+
+
+def tier_sources_for(fragile, profile: dict, site) -> TierSources | None:
+    """NEXT 343 T9 (spec v6 §1.1 MF1, §4): the guard's own tier sources for a run's resolved fragile settings
+    (engagement.fragile_settings), or None: no tier plan. None unless the settings read (no error) and the mode is
+    slow-deep or light-only (allow-only: leave-alone and anything else get none). The product rules.yml alone (never the
+    site's), the vendor table the run's classify reads, the run's profile and the site's extra ports (as HvSources),
+    the mode, the networks and ot_light exactly True. Never hv_sources: hv_on stays the site's hypervisor_read alone."""
+    if (type(fragile) is not FragileSettings or fragile.error is not None or type(fragile.mode) is not str
+            or fragile.mode not in ("slow-deep", "light-only")):
+        return None
+    try:
+        return TierSources(rules=CONFIG / "rules.yml", oui=oui.DEFAULT_OUI, profile=profile,
+                           ports_extra=tuple(site.ports_extra()), mode=fragile.mode, fragile_deep=tuple(fragile.deep),
+                           ot_light=fragile.ot_light is True)
+    except Exception:                       # broad: fail closed: no tier sources, and the run goes on as today's (I4)
+        return None
 
 
 def stage_line(name: str, s) -> str:
@@ -1851,7 +1885,7 @@ def cmd_doctor(args) -> int:
     analyst_probe = (lambda: _analyst_models(site)) if args.probe else None
     # Everything the doctor is asked to date or to call is handed over, never looked up beside it:
     # the inventory this run would use, the KB store the vulns step would read, this site's
-    # descriptor, and this site's `exceptions.yml` problems — the lines the findings page prints, from
+    # descriptor, and this site's `exceptions.yml` problems — the lines the run reader prints, from
     # the same loader and the same rule ids (`scanengine/exceptions.py`: `problem_lines`), because the
     # template a new site is copied from tells the operator that this command prints one line per
     # unreadable item. A site with no such file gives no lines, which is that loader's own "nothing to
@@ -2072,6 +2106,8 @@ def build_parser() -> argparse.ArgumentParser:
     # start although a run's stop was not confirmed (NEXT 190 b): recorded in pre_run_gaps; --allow-gaps never implies it
     r.add_argument("--despite-unconfirmed-stop", action="store_true")
     r.add_argument("--run-id")                      # the console names the run (20261112_145000)
+    # NEXT 343 T9: lowers the run's fragile mode (never raises it above the site or the engagement); hidden until T11
+    r.add_argument("--fragile", choices=FRAGILE_MODES, default=None, help=argparse.SUPPRESS)
     r.set_defaults(func=cmd_run)
     # a client's first site (M7, spec §8d step 1); the siem type is refused by onboarding rather
     # than by argparse's own 2, as `purge --class` is, so one line says why
@@ -2164,8 +2200,8 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--confirm")                         # one descriptor kind, vouched for
     d.add_argument("--operator")                        # whose name that confirmation carries
     d.add_argument("--json", action="store_true")       # one object, for the console
-    # the profile decides which stages' tools may stop a run; `standard` is the one the run page and
-    # the New-scan page offer, so it is the one the doctor assumes
+    # the profile decides which stages' tools may stop a run; `standard` is the one the scan pages
+    # offer, so it is the one the doctor assumes
     d.add_argument("--profile", choices=("quick", "standard", "full"), default="standard")
     d.set_defaults(func=cmd_doctor)
     b = sub.add_parser("rebuild")

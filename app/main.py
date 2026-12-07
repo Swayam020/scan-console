@@ -1,24 +1,10 @@
 """The FastAPI app factory. Start it with `scan-console` (app/server.py), never with a bare
 uvicorn command: the port the host checks are built from has to be the port it listens on.
 
-Task 2 is the shell: the dashboard and the localhost guards. The page routers — web_scans
-(Task 4), web_runs (Task 5), web_hosts (M3 Task 2), web_findings (M3 Task 3), web_compare
-(M3 Task 4), web_scope (M3 Task 5) — are included here and take their token from
-app.state.console.
-
-The dashboard's KPI strip is computed here rather than in app/console.py because it is the
-dashboard's own view of the sites, not a fact about them: each site's newest run that finished
-(older than that is history, newer than that is still growing), read through app/rundata.py so
-every number is recounted from that run's files at request time and nothing is remembered from
-the last request. The missing-tool line is page-level and says nothing about a site: a scanner
-that is not installed is a stage every scan here will quietly skip, and which tools the inventory
-could not find is named once, at the top, rather than repeated per site. Like the scope page,
-the inventory is reached as `tools.inventory()` through the module, so one patch covers both.
-
-The retention line is the third per-site fact (`retention_notice`): a purge is a command a person
-runs, never a scan side effect, so raw ageing past a site's own keep is something the page says out
-loud rather than cleans up quietly — counted by `scanengine.purge.retention_gap`, the same walk the
-dry run plans from, and affordable on a page load because it only ever stats."""
+The console is the new UI (/ui, app/web_ui.py + app/web_scan_ui.py) and the run deliverables it links (app/web_runs.py).
+Three old pages stay until /ui carries what they do: the unknowns page (458b), the analyst page (458c) and the classic
+new-scan form the /ui Advanced form reads (458d). The other old pages (the classic dashboard, the runs list, the run page,
+devices, findings, compare, scope) were removed on 3 Dec (NEXT 458a, OLD-UI-DELETE-3D)."""
 import importlib.util
 from collections.abc import Callable
 from datetime import datetime
@@ -29,23 +15,16 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import addrmap, rundata
 from app.console import APP_DIR, Console, console, make_templates
 from app.security import BasicPassword, LocalOnly, ReadOnlyLan
 from app.web_analyst import router as analyst_router
 from app.web_brand import router as brand_router
-from app.web_compare import router as compare_router
-from app.web_findings import router as findings_router
-from app.web_hosts import router as hosts_router
 from app.web_runs import router as runs_router
 from app.web_scan_ui import router as scan_ui_router
 from app.web_scans import router as scans_router
-from app.web_scope import router as scope_router
 from app.web_ui import LanBodies
 from app.web_ui import router as ui_router
 from app.web_unclassified import router as unclassified_router
-from scanengine import purge, tools
-from scanengine.site import SiteError, load_site
 
 DEFAULT_PORT = 8765
 
@@ -70,58 +49,6 @@ def make_manager(runs_root: Path, launcher, clock: Callable[[], datetime], *,
     if quickstart_launcher is not None:
         kwargs["quickstart_launcher"] = quickstart_launcher
     return ScanManager(runs_root, **kwargs)
-
-
-FIX_NEXT = 4             # the dashboard's short list; the findings page has the rest
-
-
-def site_board(c: Console, site: str) -> dict | None:
-    """The site's headline numbers, address map and first findings, recounted from the files of
-    its newest run that finished: a run still going has an inventory that grows while you watch,
-    and a site with no finished run has nothing to show — None, which the template says as
-    nothing, not as zeroes. A `partial` run counts as finished (audit item 1): its artefacts are all
-    there, it simply says one stage failed, and the site row's own chip carries that word."""
-    for run in c.runs(site):                        # newest first: a run id starts with its date
-        if run.state in rundata.COMPLETE:
-            rd = rundata.load_run(c.runs_root, site, run.id, sites_root=c.sites_root)
-            if rd is None:
-                return None
-            found = [f for f in rd.findings if isinstance(f, dict)]   # worst first, as written
-            return {"run_id": run.id, "kpis": rundata.kpis(rd), "map": addrmap.address_map(rd),
-                    "fix_next": [dict(f, agent_rows=rundata.agent_rows(f)) for f in found[:FIX_NEXT]],
-                    "more_findings": max(len(found) - FIX_NEXT, 0)}
-    return None
-
-
-def missing_tools() -> list[str]:
-    """The tools some stage calls that this machine does not have, as the dashboard's one warning
-    line names them. Reached through the module, as everywhere the inventory is read."""
-    return sorted(name for name, info in tools.inventory().items()
-                  if not info.path and name in tools.STAGE_TOOLS)
-
-
-def mib(n: int) -> str:
-    """A byte count the way every size on this console is written: MiB, one decimal. Raw grows by
-    megabytes, so a count of bytes is not a number a person reads; the site's own dry run prints the
-    exact bytes, and this is the same size at the precision the page can carry."""
-    return f"{n / (1024 * 1024):.1f} MiB"
-
-
-def retention_notice(c: Console, site: str, now: Callable[[], datetime]) -> dict | None:
-    """The dashboard's D9 line for one site, or None when there is nothing to say: raw tool output
-    past this site's own `raw_days`, counted by the same function `scan purge` plans from, so the
-    page and a dry run cannot disagree.
-
-    Every part of it is a per-site fact read from that site's own files, so every part of it can fail
-    the way that site has already failed: a site whose `site.yml` or scope file will not load has no
-    policy to be overdue under, and a tree that cannot be walked has no count. Either is the absence
-    of a notice, never an error page — the row's own `error` panel already says what is wrong."""
-    try:
-        loaded = load_site(site, c.sites_root)
-        gap = purge.retention_gap(loaded, c.runs_root / site, policy=loaded.retention, now=now())
-    except (SiteError, OSError):
-        return None
-    return None if gap is None else {**gap, "size": mib(gap["bytes"])}
 
 
 class RevalidatedStatic(StaticFiles):
@@ -164,15 +91,11 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
         app.mount("/static/ui/analyst", RevalidatedStatic(directory=APP_DIR / "static_analyst"),
                   name="static_analyst")
     app.mount("/static", RevalidatedStatic(directory=APP_DIR / "static"), name="static")
-    app.include_router(scans_router)               # Task 4: GET /scans/new and POST /scans
-    app.include_router(runs_router)                # Task 5: /runs, the run page, its status, Stop
-    app.include_router(hosts_router)               # M3 Task 2: /hosts and one device's page
-    app.include_router(findings_router)            # M3 Task 3: GET /findings, one card each
-    app.include_router(compare_router)             # M3 Task 4: GET /sites/{site}/compare
-    app.include_router(scope_router)               # M3 Task 5: GET /sites/{site}/scope
-    app.include_router(analyst_router)             # M4b Task 4: the advisory analyst
+    app.include_router(scans_router)               # GET /scans/new + POST /scans: the /ui Advanced form's server (458d)
+    app.include_router(runs_router)                # the run deliverables: report, annex, cves.csv, files
+    app.include_router(analyst_router)             # M4b Task 4: the advisory analyst (its page until 458c)
     app.include_router(brand_router)               # site theme: GET /brand/logo, cached
-    app.include_router(unclassified_router)        # M7 Task 18: one run's devices with no role
+    app.include_router(unclassified_router)        # M7 Task 18: one run's devices with no role (until 458b)
     app.include_router(ui_router)                  # P1 Task 4: /ui, /api/sites, the run feed
     app.include_router(scan_ui_router)             # P3 Task 3: POST /ui/scan, GET /api/scan/state
 
@@ -181,19 +104,6 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
         """P2b (P2B-NOW-26N item 6): the new console is the one dashboard, so the loopback `/` opens it, as LAN `/`
         already does (ReadOnlyLan answers LAN `/` before any route). A relative Location, like LAN's."""
         return Response(status_code=303, headers={"Location": "/ui"})
-
-    @app.get("/classic")
-    def dashboard(request: Request):
-        """The classic dashboard, kept reachable by its URL only (old links and tests); retiring it is Swayam's call."""
-        c = console(request)
-        overview = c.overview()
-        for row in overview:                       # each site's own numbers, from its own files
-            row["board"] = site_board(c, row["site"])
-            row["kpis"] = row["board"]["kpis"] if row["board"] else None
-            row["retention"] = retention_notice(c, row["site"], clock)
-        return c.render(request, "dashboard.html",
-                        {"overview": overview, "sites_root": c.sites_root,
-                         "missing_tools": missing_tools()})
 
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon():

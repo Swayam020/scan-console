@@ -401,7 +401,8 @@ def test_safety_t07d_uistop_polls_on_while_the_state_route_says_a_stop_is_out_an
     poll = stop[stop.index("async function poll() {"):stop.index("\n  }\n", stop.index("async function poll() {"))]
     assert poll.split("\n")[1] == "    clearTimeout(timer); timer = 0;"
     assert "const out = Boolean(last && (last.stopping === true || last.stop_failed === true));" in poll
-    assert "const ms = live() || pending || out ? LIVE_POLL_MS : !note.hidden ? NOTE_POLL_MS : 0;" in poll
+    # NEXT 468: while the state route offers the dead run's Stop (stop_ready) too
+    assert "const ms = live() || pending || out || ready ? LIVE_POLL_MS : !note.hidden ? NOTE_POLL_MS : 0;" in poll
     assert "if (ms) { clearTimeout(timer); timer = setTimeout(poll, ms); }" in poll
     assert poll.index("fromOwn(await getJSON('/api/scan/state'))") < poll.index("const out = ")   # read from this answer
     assert "last = st;" in stop[stop.index("const fromOwn = (st) => {"):]

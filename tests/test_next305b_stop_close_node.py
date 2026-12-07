@@ -145,7 +145,8 @@ def test_the_close_rule_is_one_block_before_the_confirm_hold():
     hold = src.index("    if (answered || confirming) return;")
     rule = src.index("    if (confirming && !pending && runOver) {")
     assert rule < hold
-    assert "const runOver = !live() || Boolean(st && (st.here !== true || st.site !== site || st.run_id !== runId));" in src
+    # NEXT 468: never while stop_ready offers this dead run's Stop (the run is over by definition; the Stop is the point)
+    assert "const runOver = !ready && (!live() || Boolean(st && (st.here !== true || st.site !== site || st.run_id !== runId)));" in src
 
 
 @needs_node

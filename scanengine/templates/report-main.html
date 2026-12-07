@@ -18,7 +18,7 @@
 {% macro counts_cell(counts, stage=none) -%}
 {# estimate_s / actual_s are in the Stage times table; counts_not_shown = scanengine.run.COUNTS_NOT_SHOWN
    NEXT 335: a raw count whose grouped one is there too (run.GROUPED_COUNTS: the web stage's result lines, `findings`, give way to
-   `checks`) is left out, as run.client_counts does for the run page; the annex keeps both.
+   `checks`) is left out, as run.client_counts does for the AI report's stage facts; the annex keeps both.
    NEXT 507 (D4): the client reads "<n> <client words>" (report.count_cell), never the run.json key; a count with no true
    client label is left out here rather than given invented words, and the line under the table points to Appendix J's
    full key=value record. Values are still fail-closed through count_word: a hash or a tool's own text is only
@@ -427,6 +427,12 @@ annotated is unknown:</p>
 {% else %}
 <p class="quiet">The run's site folder is not available to this report, so it cannot list its allow, deny and fragile scope rules here; the targets scanned are in the run record.</p>
 {% endif %}
+{% if method.targets_refused_line %}
+{# NEXT 467 (REFUSED-NAMES-PORT-3D): the names this run was pointed at that got no scan at all, each with why — a hole in
+   what the run looked at, said where this page says a skipped stage; the console's Targets panel says it too. One prepared
+   sentence (report._refused_targets_line), so this page reads no run-file field; autoescape, never markup. #}
+<p class="quiet" id="targets-refused">{{ method.targets_refused_line }}</p>
+{% endif %}
 <p>This scan is deterministic: the same scope, the same profile and the same tool versions run the
 same stages with the same forced flags, with no judgement calls{% if web_carry %}. One thing is
 carried over: {{ web_carry.carried }} of {{ web_carry.total }} web services were unchanged since run
@@ -470,6 +476,21 @@ time it took; a stage that took more than twice its estimate is flagged.</p>
 {% set hvl = method.hypervisor_limits %}
 {% if hvl and hvl.missed %}<p class="quiet" id="hv-missed">{{ hvl.missed }}</p>{% endif %}
 {% if hvl and hvl.cleared %}<p class="quiet" id="hv-cleared">{{ hvl.cleared }}</p>{% endif %}
+{# NEXT 343 T10: what the run did to sensitive devices (tier reads); only with a tier record #}
+{% set trs = method.tier_reads %}
+{% if trs %}
+<h3>Sensitive devices: what was read</h3>
+{% if trs.sentence %}<p id="tier-reads">{{ trs.sentence }}</p>{% endif %}
+{% if trs.rows %}
+<table class="grid">
+<thead><tr><th>Address</th><th>Treated as</th><th>Why</th><th>Ran</th><th>Not run</th></tr></thead>
+<tbody>
+{% for r in trs.rows %}<tr><td class="mono">{{ r.ips | join(", ") }}</td><td>{{ r.tier }}</td><td>{{ r.why }}</td><td>{{ r.ran }}</td><td>{{ r.skipped or "none" }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}
+{% if trs.phase %}<p class="quiet">{{ trs.phase }}</p>{% endif %}
+{% endif %}
 {% if scan_gaps %}
 <h3>What the scan could not check</h3>
 {% if scan_gaps.version_hosts %}<p>Version detection failed on {{ scan_gaps.version_hosts | length }} host(s), which show no product or version: {% for h in scan_gaps.version_hosts %}{{ h.ip }}{% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}

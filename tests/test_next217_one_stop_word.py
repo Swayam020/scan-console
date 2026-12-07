@@ -50,7 +50,6 @@ def test_the_analyst_bundle_says_them_word_for_word():
 
 
 def test_the_servers_copies_say_them_word_for_word():
-    assert (APP / "templates" / "run.html").read_text().count(f"{SENTENCE}. Stop it by") == 2
     assert (APP / "web_runs.py").read_text().count(f'"{SENTENCE}; {{what}} waits until its tools are gone."') == 2
     assert f'"not_stopped": "{SENTENCE[0].lower()}{SENTENCE[1:]}: stop it by hand",' in (APP / "web_scan_ui.py").read_text()
     assert f'and {SENTENCE[0].lower()}{SENTENCE[1:]}."' in (APP / "feedview.py").read_text()

@@ -659,13 +659,16 @@ def test_red9_pin_a_run_that_is_not_live_has_no_hint_events(tmp_path, kind):
 # NEXT 466(a): recomputed on 3 Dec with the snapshot meta's new counts_not_shown (the pipeline view's hidden counts); nothing else moved.
 # NEXT 513: recomputed on 4 Dec with the two new hidden vulns time-split keys; nothing else moved.
 # NEXT 514 (merge step m1): recomputed on the merged tree with the four hidden scanner-load keys; nothing else moved.
+# NEXT 467 (refresh onto main): recomputed again with the loopback-only `targets` / `targets_refused` keys (the run's
+# target-name panel's data; [] for every ui_fixture kind, which plants no name targets); the LAN snapshot never builds them.
+# Recompute here only with a change that deliberately moves the snapshot, and say which.
 BASE_SHA_9 = {
-    "full": "78b582d9bbc82dd47a55d9c4cd60a528a64e5dc3d5eb36d65060064154f8b988",
-    "stopped": "d65e36400cfcf05a10a71fdeb5835a6e738ea82ca0c6914e2657be4d8dd90622",
-    "partial": "920c25c62040692f9713728eab421d4e1972a6589c4d43244534a5b649c1d7d3",
-    "imported": "387fd0dfbd5a9658770c6f6ca2bd9736bda272484027e749b66046aec09ae814",
-    "interrupted": "273d0af74f3682045a3a4fb7b81a01a1728505ef781cdf5e49f422b3a9085b56",
-    "failed": "828df7967d296d8c172e5a278915ca046e3c2409e023bc00b12aa17ada84bcee",
+    "full": "36557a9c74f41f1f04b7e2b88a5bdcc20ef44b5507d5eddd928fe309afade343",
+    "stopped": "96f63401cfdbb147fa47401c18570a180df2c6ec3b503a5130c3d0911c9744d3",
+    "partial": "ccfa7b0acd8f966d8c24466e2eb6fe8d805adb2358cf263b6afcd950aaee1369",
+    "imported": "b062d1ceba9efe22a49c54ba76833d16b7d4ed47b87c95cdff2efb2d91451500",
+    "interrupted": "c77878b27cdde546ba4f6dac7bb880c3f9940c9262585455f2f6759258ac4b46",
+    "failed": "58136c78082775caf4863bb7f52ab4944ef6fee68610eb16bf4bfbf67ae03e44",
 }
 
 

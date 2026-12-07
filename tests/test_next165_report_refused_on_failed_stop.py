@@ -74,7 +74,7 @@ def test_next165_another_run_still_reports_and_still_downloads(tmp_path, monkeyp
     _csv(monkeypatch)
     _failed(app, monkeypatch)                                       # the failed stop is DONE_ID's, not OTHER_ID's
     resp = post(client, app, run_id=OTHER_ID)
-    assert resp.status_code == 303 and resp.headers["location"] == f"/runs/{SITE}/{OTHER_ID}"
+    assert resp.status_code == 204 and "location" not in resp.headers           # NEXT 458a: 204, no run page
     assert (other / "report.html").is_file() and (other / "report.pdf").is_file()
     r = client.get(f"/runs/{SITE}/{OTHER_ID}/cves.csv")
     assert r.status_code == 200 and "CVE-2026-0001" in r.text
@@ -85,7 +85,7 @@ def test_next165_no_failed_stop_reports_as_before(tmp_path, monkeypatch):
     run_dir = plant_run(tmp_path / "runs", DONE_ID, state="stopped", files=ANALYSED)
     fake_print(monkeypatch)
     _failed(app, monkeypatch, run_id="none")
-    assert post(client, app).status_code == 303 and (run_dir / "report.html").is_file()
+    assert post(client, app).status_code == 204 and (run_dir / "report.html").is_file()
 
 
 def test_next165_the_live_slot_s_stop_failed_is_refused_with_the_stop_line_not_still_running(tmp_path, monkeypatch):
@@ -147,7 +147,7 @@ def test_next165_the_routes_read_the_ui_s_fact():
                             (web_runs.annex_page, "REPORT", "/ report.ANNEX_HTML"),                        # NEXT 168 (plan step 4)
                             (web_runs.annex_pdf, "REPORT", "/ report.ANNEX_PDF"),
                             (web_analyst.start_analyst, "ANALYSIS", "_status(c, site, run_id)"),
-                            (web_analyst.analyst_page, "ANALYSIS", '/ "analyst.json"')):                 # 165 d
+                            (web_analyst.analyst_page, "ANALYSIS", "_analyst_info(")):                   # 165 d (458a: via _analyst_info)
         body = inspect.getsource(fn)
         assert gate.format(what) in body and "raise HTTPException(status_code=409, detail=held)" in body, fn.__name__
         assert body.index("_held(") < body.index(first), fn.__name__                       # before anything is read or written
@@ -195,7 +195,7 @@ def test_next165b_another_run_s_stop_out_holds_nothing_here(tmp_path, monkeypatc
     other = plant_run(tmp_path / "runs", OTHER_ID, files=ANALYSED)
     fake_print(monkeypatch)
     _stop_out(app, run_id=DONE_ID)
-    assert post(client, app, run_id=OTHER_ID).status_code == 303 and (other / "report.html").is_file()
+    assert post(client, app, run_id=OTHER_ID).status_code == 204 and (other / "report.html").is_file()
     assert client.get(f"/runs/{SITE}/{OTHER_ID}/report").status_code == 200
 
 
@@ -239,7 +239,7 @@ def test_next165b_n1_the_real_last_stop_failed_path_holds_the_report_until_the_t
     assert m.last_stop_failed is not None                               # kept: never cleared on a guess
     (run_dir / "tool-pgids").write_text("")                            # checked: no group recorded, none alive
     m.last_stop_failed = {**m.last_stop_failed, "launched": False}
-    assert post(client, app).status_code == 303 and (run_dir / "report.html").is_file()
+    assert post(client, app).status_code == 204 and (run_dir / "report.html").is_file()
     assert m.last_stop_failed is None                                   # the re-check dropped the record
 
 
@@ -413,7 +413,7 @@ def test_next165b2_a_real_stop_own_through_the_finishing_gap_holds_the_report_un
     if verdict == "stopped":
         assert out["r"] == "stopped" and m.last_stop_failed is None
         r = post(client, app, run_id=RUN_ID)
-        assert r.status_code == 303 and (run_dir / "report.html").is_file()
+        assert r.status_code == 204 and (run_dir / "report.html").is_file()
         r = client.get(f"/runs/{SITE}/{RUN_ID}/analyst")
         assert r.status_code == 200 and "gap notes" in r.text
     else:

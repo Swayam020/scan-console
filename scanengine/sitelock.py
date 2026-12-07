@@ -121,8 +121,8 @@ class _PrintLock(SiteLock):
 
 def print_held(run_dir: Path) -> bool:
     """Is a print lock held on `run_dir` by anyone (a live print, or a browser that outlived its engine)? A probe: it
-    takes the flock and lets go at once, and never registers anything. For a purge that holds the site exclusive; the
-    dashboard must not call it, because a probe could make a concurrent console print answer PRINT_BUSY."""
+    takes the flock and lets go at once, and never registers anything. For a purge that holds the site exclusive; a
+    page load must not call it, because a probe could make a concurrent console print answer PRINT_BUSY."""
     try:
         fd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     except (FileNotFoundError, NotADirectoryError):

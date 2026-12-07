@@ -522,7 +522,8 @@ def test_a_ran_answer_with_no_saved_run_says_the_scan_did_not_start():
 
 # ---------- item 6 b (review NITs on 6e9d9402): byHand run in node, its own source text, on fake states ----------
 # page.js imports net.js, so the module is not loaded whole: byHand, its three name rules and model.js's esc line are cut out
-# of the shipped files and run as they are. The link and the path show only for a site and a run id the server itself makes;
+# of the shipped files and run as they are. The path shows only for a site and a run id the server itself makes (its run page link
+# went with the page, NEXT 458a);
 # anything else (a non-string, ".", "..", a slash, an over-long or ill-formed id) gets the words alone.
 import json
 import subprocess
@@ -552,7 +553,7 @@ HAND_CASES = {
     "no site": {"run_id": GOOD_ID},
     "empty": {},
 }
-WORDS = "Stop it by hand: <code>kill -INT</code> the pid in that run's <code>engine.pid</code>, in its folder under <code>runs/</code>."
+WORDS = "Stop it by hand, in that run's folder under <code>runs/</code>: only if <code>ps -o args= -p</code> on the pid in <code>engine.pid</code> shows <code>scanengine</code>, <code>kill -INT</code> that pid; else stop the process groups in <code>tool-pgids</code>."
 HAND_HARNESS = r"""
 const [src, cases] = [process.argv[2], JSON.parse(process.argv[3])];
 const byHand = new Function(src + '\nreturn byHand;')();
@@ -571,7 +572,7 @@ def _hand_src():
 
 
 @needs_node
-def test_item6b_by_hand_links_only_a_site_and_run_id_the_server_makes(tmp_path):
+def test_item6b_by_hand_names_only_a_site_and_run_id_the_server_makes(tmp_path):
     if NODE is None:
         pytest.fail(f"a node was found but does not run, so byHand was not run:\n{NODE_BROKEN}")
     harness = tmp_path / "hand.mjs"
@@ -580,9 +581,9 @@ def test_item6b_by_hand_links_only_a_site_and_run_id_the_server_makes(tmp_path):
     r = subprocess.run([path, str(harness), _hand_src(), json.dumps(HAND_CASES)], env=env, capture_output=True, text=True, timeout=NODE_TIMEOUT)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
-    assert out["good"] == ("Stop it by hand: <code>kill -INT</code> the pid in <code>runs/lab/20261117_100214/engine.pid</code>. "
-                           '<a href="/runs/lab/20261117_100214">Its run page</a> says the same.')
-    assert '<a href="/runs/net-45262ab8b0/20261117_100214-2">' in out["good, suffixed id"]
+    # the run page link went with the page (NEXT 458a): the path to the pid file alone
+    assert out["good"] == "Stop it by hand: only if <code>ps -o args= -p</code> on the pid in <code>runs/lab/20261117_100214/engine.pid</code> shows <code>scanengine</code>, <code>kill -INT</code> that pid; else stop the process groups in that run's <code>tool-pgids</code>."
+    assert "<code>runs/net-45262ab8b0/20261117_100214-2/engine.pid</code>" in out["good, suffixed id"]
     for case in HAND_CASES:
         if not case.startswith("good"):
             assert out[case] == WORDS, (case, out[case])        # the words alone: no path, no link

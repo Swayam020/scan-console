@@ -144,7 +144,7 @@ def client_over(tmp_path, monkeypatch):
 
 def test_the_console_wears_the_navy_default_when_no_site_names_a_theme(tmp_path, monkeypatch):
     make_site(tmp_path / "sites")                              # no `theme:` key at all
-    page = client_over(tmp_path, monkeypatch).get("/classic").text
+    page = client_over(tmp_path, monkeypatch).get("/scans/new").text
     assert 'data-theme="navy"' in page
     assert '<link rel="stylesheet" href="/static/themes/navy.css">' in page
     assert 'class="brand-logo"' not in page                    # a default theme brings no logo
@@ -155,8 +155,8 @@ def test_one_themed_site_themes_the_whole_console_with_its_logo(tmp_path, monkey
     # a site that asked for the plain look votes on none of this: no theme, no logo, no name
     themed(tmp_path / "sites", "neutral", name="lab")
     client = client_over(tmp_path, monkeypatch)
-    for path in ("/classic", "/runs", "/scans/new"):
-        page = client.get(path).text
+    for path in ("/scans/new", "/nope"):                     # a kept page and an HTML error page (458a)
+        page = client.get(path, headers={"Accept": "text/html"}).text
         assert 'data-theme="navy"' in page, path
         assert '<link rel="stylesheet" href="/static/themes/navy.css">' in page, path
         assert 'class="brand-logo" src="/brand/logo?v=' in page, path    # one cached route
@@ -176,11 +176,11 @@ def test_two_sites_naming_different_themes_fall_back_to_neutral(tmp_path, monkey
     themed(tmp_path / "sites", "navy", name="one")
     themed(tmp_path / "sites", "navy", name="two")
     client = client_over(tmp_path, monkeypatch)
-    assert 'data-theme="navy"' in client.get("/classic").text        # the same theme twice is one theme
+    assert 'data-theme="navy"' in client.get("/scans/new").text        # the same theme twice is one theme
     monkeypatch.setattr("scanengine.site.THEMES", ("navy", "other"))
     (tmp_path / "sites" / "two" / "site.yml").write_text(
         (tmp_path / "sites" / "two" / "site.yml").read_text().replace("theme: navy", "theme: other"))
-    assert "data-theme" not in client.get("/classic").text
+    assert "data-theme" not in client.get("/scans/new").text
 
 
 # --- U2: the theme is the console's, the logo belongs to a site ------------------------------------
@@ -294,7 +294,7 @@ def test_render_loads_the_sites_once_per_page(tmp_path, monkeypatch):
     real = console_module.load_site
     monkeypatch.setattr(console_module, "load_site",
                         lambda name, root=None: calls.append(name) or real(name, root))
-    client.get("/runs")
+    client.get("/scans/new")
     # one pass over the two sites for the look (the page itself may load sites for its own rows)
     from collections import Counter
     look_calls = Counter(calls)
@@ -374,23 +374,6 @@ def test_the_default_cover_kicker_is_printed(tmp_path):
     make_site(tmp_path, SITE)
     site = load_site(SITE, root=tmp_path)
     assert "Security assessment" in render_main(build_context(plant(tmp_path), site, NOW), theme=Theme(name="navy"))
-
-
-# --- the console's unknown-role line (M7 Task 17) ----------------------------------------------------
-
-def test_the_dashboard_says_how_many_devices_have_no_role_yet(tmp_path, monkeypatch):
-    """E6: the count is a quiet line under the coverage bar, not a sixth cell in a strip pinned to
-    the five severities. Two of the five hosts this run saw carry no role, however the inventory
-    words it, and the page says so once, in words a reader can act on."""
-    client = client_over(tmp_path, monkeypatch)     # makes the runs tree the run is then planted in
-    make_site(tmp_path / "sites")
-    unlabelled = [device("192.0.2.30", role="unknown", ports=[port(8888, service="unknown")]),
-                  device("192.0.2.31", role=None, ports=[])]
-    plant(tmp_path, artefacts=run_files({"inventory.json": [*DEVICES, *unlabelled]}))
-    page = client.get("/classic").text
-    assert "2 devices have no role yet." in page
-    assert page.index("coverage-bar") < page.index("devices have no role yet")
-    assert page.count('class="kpi"') == 5, "the severity strip gained a cell"
 
 
 # --- the unclassified-device page (M7 Task 18): a new page of a run still wears the site ----------

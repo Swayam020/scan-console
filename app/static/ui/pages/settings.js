@@ -31,7 +31,7 @@ export function mount(host, feed, ctx) {
     const UNREAD = '<span class="muted">Not read</span>', NOTSET = '<span class="muted">Not set</span>';
     const windowText = engUnread ? 'Not read' : fmtWindow();
     // SAFETY UI polish #16 (28 Nov; UI-EFFORT-1 authorisation words): a free run (D-24a, no engagement) is authorised by a one-time
-    // acknowledgement, not by an approver with a window. The feed carries the one sentence the report cover and the run page print
+    // acknowledgement, not by an approver with a window. The feed carries the one sentence the report cover and this page print
     // (scanengine.acktext), the run's recorded free-run limit (run.json free_run_hours, else today's FREE_RUN_MAX with
     // free_run_hours_recorded false, NEXT 236) and the one range the run scanned
     // inside the acknowledged network (never the site's current allow list: reviews 44de95f1 SHOULD 2, ecfda1d0 SHOULD). Only with no engagement id and that

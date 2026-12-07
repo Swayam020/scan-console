@@ -6,10 +6,11 @@ on LAN; neither page nor script under app/ asks for the schema, so the three pat
 (C6 route table, NEXT 466b). On main 25bfd8f4 docs_url and redoc_url were already None; the
 schema route was the last one left.
 
-The table below is the complete route list that `create_app` served on main 25bfd8f4, walked
-the same way this file walks the app (FastAPI 0.16x keeps an included router as one
-`_IncludedRouter` entry, so walk into it). The test asserts the app now serves that exact
-table minus the docs route: no other path, and no method on any other path, changed.
+The table below is the complete route list `create_app` serves after NEXT 458a deleted the old
+console pages (/classic, /runs, the run page, hosts, findings, compare, scope), walked the same
+way this file walks the app (FastAPI 0.16x keeps an included router as one `_IncludedRouter`
+entry, so walk into it). The test asserts the app serves that exact table minus the docs route:
+no other path, and no method on any other path, changed.
 """
 import pytest
 from fastapi.testclient import TestClient
@@ -24,28 +25,19 @@ DOCS_PATHS = ("/openapi.json", "/docs", "/redoc")
 OPENAPI_ROUTE = ("/openapi.json", ("GET", "HEAD"))
 ANALYST_MOUNT = ("/static/ui/analyst", ())
 
-# main 25bfd8f4, flattened; a Mount (the /static tree) carries no methods.
+# The route list after NEXT 458a, flattened; a Mount (the /static tree) carries no methods.
 BEFORE = {
     OPENAPI_ROUTE,
     ("/static", ()),
     ("/scans/new", ("GET",)),
     ("/scans", ("POST",)),
-    ("/runs", ("GET",)),
-    ("/runs/{site}/{run_id}", ("GET",)),
-    ("/runs/{site}/{run_id}/status", ("GET",)),
     ("/runs/{site}/{run_id}/files/{name}", ("GET",)),
-    ("/runs/{site}/{run_id}/stop", ("POST",)),
     ("/runs/{site}/{run_id}/report", ("POST",)),
     ("/runs/{site}/{run_id}/report", ("GET", "HEAD")),
     ("/runs/{site}/{run_id}/report.pdf", ("GET", "HEAD")),
     ("/runs/{site}/{run_id}/annex", ("GET", "HEAD")),
     ("/runs/{site}/{run_id}/annex.pdf", ("GET", "HEAD")),
     ("/runs/{site}/{run_id}/cves.csv", ("GET",)),
-    ("/runs/{site}/{run_id}/hosts", ("GET",)),
-    ("/runs/{site}/{run_id}/hosts/{device_id}", ("GET",)),
-    ("/runs/{site}/{run_id}/findings", ("GET",)),
-    ("/sites/{site}/compare", ("GET",)),
-    ("/sites/{site}/scope", ("GET",)),
     ("/runs/{site}/{run_id}/analyst", ("POST",)),
     ("/runs/{site}/{run_id}/analyst/status", ("GET",)),
     ("/runs/{site}/{run_id}/analyst", ("GET",)),
@@ -57,7 +49,6 @@ BEFORE = {
     ("/ui/scan", ("POST",)),
     ("/api/scan/state", ("GET",)),
     ("/", ("GET", "HEAD")),
-    ("/classic", ("GET",)),
     ("/favicon.ico", ("GET",)),
 }
 

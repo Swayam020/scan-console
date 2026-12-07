@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 
 from scanengine.cloudgate import (CloudCred, CloudRefusal, key_name, parse_site_cloud_cred,
-                                  parse_site_cloud_deny)
+                                  parse_site_cloud_deny, refusal_text)
 from scanengine.coverage import CoverageConfig, parse_coverage
 from scanengine.creds import CredError, SiteCreds, check_secret_file, parse_cred
 from scanengine.hostscope import HOSTS_FILE, MAX_LABEL, MAX_NAME, HostPattern, load_host_patterns
@@ -208,8 +208,8 @@ class Retention:
     keep_last: int = 3                   # newest runs kept of every class
     trash: bool = True                   # move purged files to a trash folder, do not delete them
     trash_days: int | None = 7           # how long the trash keeps them; None: never expires
-    # 8 MiB, not 64: the scope page reads an audit log over every request, newest lines first
-    # (app/web_scope.py::_audit_tail), and a rotation is one more file it then has to reach into
+    # 8 MiB, not 64: keeps a site's audit log small enough to read whole; a rotation is one more
+    # file a reader then has to reach into
     audit_max_bytes: int = 8 * 1024 * 1024
 
 
@@ -262,6 +262,40 @@ def parse_retention(block, where: str) -> Retention:
     return Retention(**out)
 
 
+# NEXT 343 T9 (spec v6 §4, §5.3, I14; plan next343-remaining-plan-4d task A): the fragile-tier settings. The modes, least to
+# most cautious, are the guard's own (guard.MODES; a test pins them equal: site.py imports no guard). Every default is the
+# cautious one (the brief's hard limit): no tier checks, no networks, no OT/medical light reads; the phase budget is
+# Ruling 2's 5 minutes. The engagement drops or narrows (engagement.fragile_settings); the CLI builds the guard's
+# TierSources from the result (cli.tier_sources_for), never from a stage.
+FRAGILE_MODES = ("slow-deep", "light-only", "leave-alone")
+FRAGILE_MODE_DEFAULT = "leave-alone"          # an absent key; T9-Q1-4D's slow-deep proposal waits on Swayam (T11)
+FRAGILE_MODE_FAILED = "leave-alone"           # a key that did not read: the cautious value, kept apart from the default
+FRAGILE_BUDGET_DEFAULT = 5                            # minutes (spec v6 §5.3)
+FRAGILE_BUDGET_MIN, FRAGILE_BUDGET_MAX = 1, 15
+FRAGILE_DEEP_MAX = 64                                 # networks in one fragile_deep list
+FRAGILE_KEYS = ("fragile_mode", "fragile_deep", "fragile_ot_light", "fragile_budget_minutes")
+
+
+@dataclass(frozen=True)
+class FragileSettings:
+    """The fragile-tier settings of a site (load_site), or of a run (engagement.fragile_settings). `deep` is a tuple of
+    IPv4Network; `error` is why a setting did not read, and then every other field is its cautious default (fail closed:
+    the CLI gives the guard no tier sources). `said` is the (who, mode) pairs a run's settings were resolved from."""
+    mode: str = FRAGILE_MODE_DEFAULT
+    deep: tuple = ()
+    ot_light: bool = False
+    budget_minutes: int = FRAGILE_BUDGET_DEFAULT
+    error: str | None = None
+    said: tuple = ()
+
+    def record(self) -> dict:
+        """What run.json and the audit line say (plain JSON values only)."""
+        return {"mode": self.mode,
+                "said": {who: (m if m is None or type(m) is str else repr(m)) for who, m in self.said},
+                "fragile_deep": [str(n) for n in self.deep], "fragile_ot_light": self.ot_light is True,
+                "fragile_budget_minutes": self.budget_minutes, "error": self.error}
+
+
 @dataclass(frozen=True)
 class Site:
     name: str
@@ -301,6 +335,9 @@ class Site:
     default_login_read: bool = False
     # site.yml `time_budget_minutes: <n>` (NEXT 277, TIME-BUDGET-S-30N), in seconds; None = no budget, today's run
     time_budget_s: int | None = None
+    # site.yml `fragile_mode`, `fragile_deep`, `fragile_ot_light`, `fragile_budget_minutes` (NEXT 343 T9); the cautious
+    # defaults when absent, and when any of them does not read (`error` then says why: the site still loads)
+    fragile: FragileSettings = FragileSettings()
     # site.yml `cloud_deny:`: AWS accounts this site never has checked (NEXT 464a, spec §2). It joins
     # scope_sha256, so removing or changing it makes an approval written against the old hash stale.
     cloud_deny: frozenset[str] = frozenset()
@@ -504,7 +541,8 @@ def load_site(name: str, root: Path | None = None) -> Site:
         cloud_deny = parse_site_cloud_deny(cfg.get("cloud_deny"))
         cloud_cred = parse_site_cloud_cred(cfg.get("cloud_cred"))
     except CloudRefusal as exc:
-        raise SiteError(f"{f}: {exc}") from None
+        # the loader's door into the CLI: the message only, never a traceback and never frame locals
+        raise SiteError(f"{f}: {refusal_text(exc)}") from None
     if cloud_cred is not None:
         _check_cloud_secret_files(cloud_cred, f)
 
@@ -520,6 +558,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
     # the one fact that contradicts it, so the load refuses rather than carry a reason for nothing
     if no_deny_list is not None and loaded.deny:
         raise SiteError(f"{f}: no_deny_list is set but scope.deny has {len(loaded.deny)} entries")
+    fragile = _fragile(cfg, raw_text, f, tuple(loaded.allow))
 
     return Site(name=name, display_name=display_name, timezone=timezone, siem_type=siem_type,
                 siem_host=siem_host, credential_file=credential_file, baseline_file=baseline_file,
@@ -531,8 +570,150 @@ def load_site(name: str, root: Path | None = None) -> Site:
                 notices=notices, coverage=coverage, retention=retention,
                 extra_ports=extra_ports, no_deny_list=no_deny_list, hypervisor_read=hypervisor_read,
                 default_login_read=default_login_read,
-                time_budget_s=time_budget_s, cloud_deny=cloud_deny, cloud_cred=cloud_cred,
-                creds=creds)
+                time_budget_s=time_budget_s, fragile=fragile,
+                cloud_deny=cloud_deny, cloud_cred=cloud_cred, creds=creds)
+
+
+class _FragileBad(ValueError):
+    pass
+
+
+def _key_lines(text: str, key: str) -> list[str]:
+    """The file's own top-level lines that name `key` (PyYAML keeps the last of two keys, and reads yes/on as true)."""
+    return re.findall(rf"^{key}\b.*$", text, re.MULTILINE)
+
+
+def fragile_cap_lines(text: str, key: str) -> list[int]:
+    """The indexes of the lines that name `key` as a YAML key in any spelling: indented (a nested key), quoted, an
+    explicit `? key`, or tagged `!!str key`. Only a plain column-0 `key:` line is a spelling the loader may trust."""
+    pat = re.compile(rf"^[ \t]*(\?[ \t]*)?(!!\w+[ \t]+)?[\"']?{re.escape(key)}\b")
+    return [i for i, line in enumerate(text.splitlines()) if pat.match(line)]
+
+
+def _starts_top_level(line: str) -> bool:
+    """A column-0 line that starts a new top-level key: not blank, not a comment, not a block-list item."""
+    return bool(line.strip()) and line[0] not in " \t-#"
+
+
+def fragile_cap_line_ok(text: str, key: str, value) -> bool:
+    """NEXT 343 T9 review 81d104ec findings 1 and 4: `key` is named on exactly one plain top-level line, and that
+    line plus the lines under it, loaded alone, equal `{key: value}`. Refuses a quoted/`?`/tagged/aliased second
+    spelling, a decoy inside a multi-line scalar, and a plain line whose own load differs from what the file loaded.
+    safe_dump writes a top-level list's items at column 0, so a block-style list stays one block."""
+    lines = text.splitlines()
+    named = fragile_cap_lines(text, key)
+    if len(named) != 1:
+        return False
+    i = named[0]
+    if not lines[i].startswith(key + ":"):
+        return False
+    end = i + 1
+    while end < len(lines) and not _starts_top_level(lines[end]):
+        end += 1
+    try:
+        got = yaml.safe_load("\n".join(lines[i:end]) + "\n")
+    except yaml.YAMLError:
+        return False
+    return got == {key: value}
+
+
+def _fragile(cfg: dict, text: str, f, allow: tuple) -> FragileSettings:
+    """site.yml's fragile-tier keys (NEXT 343 T9), each optional; absent or null is its cautious default. Strict like
+    hypervisor_read: for the three scalar keys the plain top-level line's own word is compared with the value loaded, so
+    a second or quoted spelling that reads differently is refused. `fragile_deep` is held to the stronger rule
+    (fragile_cap_line_ok): its one plain top-level line plus the lines under it, loaded alone, must equal the list
+    loaded, which also refuses a quoted second line and an alias on that line. Nothing is trusted from the list either:
+    each network is checked canonical and inside scope.allow. Any key that does not read, and any other top-level key
+    whose name starts with "fragile", fails closed: the cautious defaults with `error` naming the file and the key, and
+    the error's mode is FRAGILE_MODE_FAILED, kept apart from FRAGILE_MODE_DEFAULT. Never raises."""
+    try:
+        unknown = sorted(str(k) for k in cfg if isinstance(k, str) and k.lower().startswith("fragile")
+                         and k not in FRAGILE_KEYS)
+        if unknown:
+            raise _FragileBad(f"unknown key(s) {', '.join(unknown)} (known: {', '.join(FRAGILE_KEYS)})")
+        return FragileSettings(mode=_fragile_mode(cfg.get("fragile_mode"), text),
+                               deep=_fragile_deep(cfg.get("fragile_deep"), text, allow),
+                               ot_light=_fragile_ot_light(cfg.get("fragile_ot_light"), text),
+                               budget_minutes=_fragile_budget(cfg.get("fragile_budget_minutes"), text))
+    except _FragileBad as exc:
+        return FragileSettings(mode=FRAGILE_MODE_FAILED,
+                               error=f"{f}: {str(exc)[:400]}; fragile checks are off for this site")
+    except Exception as exc:                       # broad: anything it cannot parse: off, never a guess
+        return FragileSettings(mode=FRAGILE_MODE_FAILED,
+                               error=f"{f}: the fragile settings could not be read ({type(exc).__name__}); "
+                                     f"fragile checks are off for this site")
+
+
+_MODE_LINE = re.compile(r"\Afragile_mode:[ \t]*(slow-deep|light-only|leave-alone)[ \t]*(#.*)?\r?\Z")
+_OT_LINE = re.compile(r"\Afragile_ot_light:[ \t]*(true|false)[ \t]*(#.*)?\r?\Z")
+_FBUDGET_LINE = re.compile(r"\Afragile_budget_minutes:[ \t]*([1-9][0-9]*)[ \t]*(#.*)?\r?\Z")
+
+
+def _absent(value, lines: list[str]) -> bool:
+    return value is None and len(lines) <= 1
+
+
+def _fragile_mode(value, text: str) -> str:
+    lines = _key_lines(text, "fragile_mode")
+    if _absent(value, lines):
+        return FRAGILE_MODE_DEFAULT
+    m = _MODE_LINE.match(lines[0]) if len(lines) == 1 else None
+    if type(value) is not str or m is None or m.group(1) != value:
+        raise _FragileBad(f"fragile_mode must be one of {', '.join(FRAGILE_MODES)}, as a plain word on one line, "
+                          f"got {value!r}")
+    return value
+
+
+def _fragile_ot_light(value, text: str) -> bool:
+    lines = _key_lines(text, "fragile_ot_light")
+    if _absent(value, lines):
+        return False
+    m = _OT_LINE.match(lines[0]) if len(lines) == 1 else None
+    if type(value) is not bool or m is None or m.group(1) != ("true" if value else "false"):
+        raise _FragileBad(f"fragile_ot_light must be the word true or false, on one line, got {value!r}")
+    return value
+
+
+def _fragile_budget(value, text: str) -> int:
+    lines = _key_lines(text, "fragile_budget_minutes")
+    if _absent(value, lines):
+        return FRAGILE_BUDGET_DEFAULT
+    m = _FBUDGET_LINE.match(lines[0]) if len(lines) == 1 else None
+    if (type(value) is not int or not FRAGILE_BUDGET_MIN <= value <= FRAGILE_BUDGET_MAX or m is None
+            or int(m.group(1)) != value):
+        raise _FragileBad(f"fragile_budget_minutes must be one plain whole number of minutes, {FRAGILE_BUDGET_MIN} to "
+                          f"{FRAGILE_BUDGET_MAX}, on its own line, got {value!r}")
+    return value
+
+
+def fragile_net(text) -> ipaddress.IPv4Network | None:
+    """One fragile_deep entry: an IPv4 network written exactly in its canonical a.b.c.d/n form, host bits clear; else
+    None. Shared with the engagement's own key."""
+    if type(text) is not str:
+        return None
+    try:
+        net = ipaddress.IPv4Network(text, strict=True)
+    except ValueError:
+        return None
+    return net if str(net) == text else None
+
+
+def _fragile_deep(value, text: str, allow: tuple) -> tuple:
+    lines = _key_lines(text, "fragile_deep")
+    if _absent(value, lines):
+        return ()
+    bad = (f"fragile_deep must be a list of 1 to {FRAGILE_DEEP_MAX} IPv4 networks written as a.b.c.d/n, each inside "
+           f"scope.allow, on one fragile_deep line, got {value!r}")
+    if (not fragile_cap_line_ok(text, "fragile_deep", value) or type(value) is not list
+            or not 1 <= len(value) <= FRAGILE_DEEP_MAX):
+        raise _FragileBad(bad)
+    nets = set()
+    for item in value:
+        net = fragile_net(item)
+        if net is None or not any(type(a) is ipaddress.IPv4Network and net.subnet_of(a) for a in allow):
+            raise _FragileBad(bad)
+        nets.add(net)
+    return tuple(sorted(nets, key=lambda n: (int(n.network_address), n.prefixlen)))
 
 
 def _runs_root() -> Path:
@@ -831,7 +1012,7 @@ def _cloud_deny_for_hash(site_dir: Path, *, required: bool = False) -> frozenset
     try:
         return parse_site_cloud_deny(cfg.get("cloud_deny"))
     except CloudRefusal as exc:
-        raise SiteError(f"{f}: {exc}") from None
+        raise SiteError(f"{f}: {refusal_text(exc)}") from None
 
 
 def scope_sha256_with_deny(site_dir: Path, *, required: bool = False) -> tuple[str, frozenset[str]]:
