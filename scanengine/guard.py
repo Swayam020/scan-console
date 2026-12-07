@@ -3091,14 +3091,37 @@ class Guard:
             raise WindowEnded(WINDOW_ENDED)
         return left
 
+    def _refuse_secret_argv(self, tool: str, argv: list[str], log_name: str,
+                            env_extra: dict[str, str | None] | None) -> None:
+        """NEXT 637, the backstop's second half: refuse (audited, `SECRET_IN_ARGV`) when any element of
+        the list the process gets — the tool path, the resolved absolute `--out`, the script
+        `forced_before` adds, `final` itself — or the log name carries a value this call would pass
+        by environment. `call` checks the caller's args, where paths are still relative; the ALLOWED
+        line then logs `final`, and the process gets `[tool_path, *final]`, so the same check runs on
+        exactly that list, after the re-vet and before the ALLOWED line and any start. The whole argv
+        is audited as REDACTED (one marker: the line never says which element held the value, the
+        same hint 623b minor 4 removed); the reason holds no host text."""
+        if any(secret_leaks(argv, env_extra, log_name)):
+            self._audit({"result": "REFUSED", "tool": tool, "args": [REDACTED],
+                         "reason": SECRET_IN_ARGV})
+            raise Refused(SECRET_IN_ARGV)
+
+    def _refused_reason(self, reason: str, env_extra: dict[str, str | None] | None) -> str:
+        """NEXT 637 MINOR-1: a refusal reason can name a path the guard built — a grammar's `--file
+        must be exactly <run>/tls/targets.txt`, the templates root — and this call's env secret can
+        be a substring of that path. Audited raw, the value would reach the log, so such a reason is
+        replaced by the fixed SECRET_IN_ARGV text; no raw text, no host text."""
+        return SECRET_IN_ARGV if any(secret_leaks([reason], env_extra)) else reason
+
     def call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None, *,
              exclusive: bool = False,
              env_extra: dict[str, str | None] | None = None) -> int:
         """Run one vetted tool call to its end and return its exit code. In order: refuse after a
         Stop or past the window; vet; wait for the family's slot and the call's IPs (no longer than
         the window); check Stop and the window again and recompute the seconds left; vet again
-        (what a grammar reads may have changed during the wait) and write the ALLOWED line with the
-        slot; start the tool. The slot is released however the call ends. `exclusive`: the stage
+        (what a grammar reads may have changed during the wait), check the exact argv the process
+        gets (`[tool_path, *final]`) and the log name against this call's env_extra, then write the
+        ALLOWED line with the slot; start the tool. The slot is released however the call ends. `exclusive`: the stage
         says this call runs alone, so it waits for and holds every slot of its family.
         `env_extra`: variables this one call adds (or unsets when None) on top of the scrubbed
         environment — the route a secret takes. FIRST, before any REFUSED line can record the raw
@@ -3151,7 +3174,8 @@ class Guard:
             if quiet_gate:                          # NEXT 624c1 (§5 point 1): after the vet, before the slot (m2)
                 self._quiet_gate(_call_ips(final, targets))
         except Refused as exc:
-            self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": str(exc)})
+            self._audit({"result": "REFUSED", "tool": tool, "args": list(args),
+                         "reason": self._refused_reason(str(exc), env_extra)})
             raise
         deadline = None if left is None else time.monotonic() + left
         wall_at, walled = None, False
@@ -3175,12 +3199,14 @@ class Guard:
             raise Stopped("run was stopped") from None
         try:
             left = self._still_running(tool, args)       # the wait may have outlived either
-            final, targets, names = self._vet_again(tool, args, slot, exclusive, tier=tier, listen=listen)
+            final, targets, names = self._vet_again(tool, args, slot, exclusive, tier=tier,
+                                                    listen=listen, env_extra=env_extra)
             if quiet_gate:                              # NEXT 624c1 (§5 point 1): the mark may have landed in the wait
                 try:
                     self._quiet_gate(_call_ips(final, targets))
                 except Refused as exc:
-                    self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": str(exc)})
+                    self._audit({"result": "REFUSED", "tool": tool, "args": list(args),
+                                 "reason": self._refused_reason(str(exc), env_extra)})
                     raise
             if wall_at is not None:
                 rest = wall_at - time.monotonic()
@@ -3188,16 +3214,22 @@ class Guard:
                     self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": WALL_REFUSAL})
                     raise _WallReached(WALL_REFUSAL)
                 timeout = rest if timeout is None else min(timeout, rest)
+            # NEXT 637: the caller-args check in `call` sees the paths as the stage wrote them, relative
+            # `--out` included; this one sees the exact list the process gets. A secret inside the
+            # resolved out path, the script `forced_before` adds or the interpreter path is refused here,
+            # before the ALLOWED line and before any start; the slot is released by the `finally` below.
+            argv = list(final) if listen is not None else [self.tool_paths[tool], *final]
+            self._refuse_secret_argv(tool, argv, log_name, env_extra)
             self._audit_allowed(tool, final, targets, names, slot, exclusive)
             started = {"on_start": tier.started.set} if tier is not None else {}
-            argv = list(final) if listen is not None else [self.tool_paths[tool], *final]
             return self._run(tool, args, argv, log_name, timeout, left, **started,
                              stdout=stdout, finish=finish, env_extra=env_extra)
         finally:
             self.budget.release(slot)
 
     def _vet_again(self, tool: str, args: list[str], slot: Slot, exclusive: bool = False, *,
-                   tier: "TierCall | None" = None, listen: "ListenCall | None" = None
+                   tier: "TierCall | None" = None, listen: "ListenCall | None" = None,
+                   env_extra: dict[str, str | None] | None = None
                    ) -> tuple[list[str], list[str], tuple[str, ...]]:
         """Vet the call again once its slot is held (spec 6.1: vet, then ALLOWED, then Popen, with
         no wait between them): what a grammar reads besides the args, such as testssl-mass's
@@ -3210,7 +3242,8 @@ class Guard:
             if not _call_ips(final, targets) <= slot.ips:
                 raise Refused("the call's addresses changed while it waited for its slot")
         except Refused as exc:
-            self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": str(exc)})
+            self._audit({"result": "REFUSED", "tool": tool, "args": list(args),
+                         "reason": self._refused_reason(str(exc), env_extra)})
             raise
         return final, targets, names
 
@@ -3233,7 +3266,7 @@ class Guard:
             log = self.log_path(log_name)
         except Refused as exc:
             self._audit({"result": "REFUSED", "tool": tool, "args": list(args),
-                         "reason": str(exc)})
+                         "reason": self._refused_reason(str(exc), env_extra)})
             raise
         # never run past the approved window: at most the seconds left in it, and a tool killed
         # because that ran out is a stop, not a stage timeout
