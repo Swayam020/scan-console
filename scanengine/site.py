@@ -349,6 +349,10 @@ class Site:
     # site.yml `cred:` (the account a credentialed check logs in as, and its one-line secret file);
     # None when the site has no `cred:` block. The bytes are never loaded here: see scanengine.creds.
     creds: SiteCreds | None = None
+    # site.yml `self_fix:` (NEXT 624c2, self-fixing scans spec §2): off | record | on. Absent is
+    # "record" (the v1 default: the classifier records, nothing acts). "on" is refused until 624d
+    # lifts the refusal, whether the raw word is quoted or bare (YAML reads a bare `on` as True).
+    self_fix: str = "record"
     # site.yml `retention:` (how long this site's run files are kept); the product policy when absent.
     # Kept last because test_site_retention pins it (new fields go above it).
     retention: Retention = DEFAULT_RETENTION
@@ -520,6 +524,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
     hypervisor_read = _hypervisor_read(cfg.get("hypervisor_read"), f, raw_text)
     default_login_read = _default_login_read(cfg.get("default_login_read"), f, raw_text)
     listen = _listen_read(cfg.get("listen"), f, raw_text)
+    self_fix = _self_fix_read(cfg.get("self_fix"), f, raw_text)
     time_budget_s = _time_budget(cfg.get("time_budget_minutes"), raw_text, f)
     try:
         # read by hand like report.*, with its own unknown-key check (site.yml has none overall)
@@ -573,7 +578,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
                 report_cover_note=report_text["cover_note"],
                 notices=notices, coverage=coverage, retention=retention,
                 extra_ports=extra_ports, no_deny_list=no_deny_list, hypervisor_read=hypervisor_read,
-                default_login_read=default_login_read, listen=listen,
+                default_login_read=default_login_read, listen=listen, self_fix=self_fix,
                 time_budget_s=time_budget_s, fragile=fragile,
                 cloud_deny=cloud_deny, cloud_cred=cloud_cred, creds=creds)
 
@@ -871,6 +876,33 @@ def _listen_read(value, f, text: str) -> bool:
         raise SiteError(f"{f}: listen must be the word true or false, on one line, got {value!r}"
                         + (f" ({len(lines)} lines name it)" if len(lines) > 1 else ""))
     return value
+
+
+SELF_FIX_MODES = ("off", "record", "on")
+
+_SELF_FIX_KEY = re.compile(r"^self_fix\b.*$", re.MULTILINE)
+# a quoted or bare word; C2: the raw word `on` is read as on whatever YAML made of it
+_SELF_FIX_LINE = re.compile(
+    r"""\Aself_fix:[ \t]*(?:'(off|record|on)'|"(off|record|on)"|(off|record|on))[ \t]*(#.*)?\r?\Z""")
+
+
+def _self_fix_read(value, f, text: str) -> str:
+    """site.yml's optional `self_fix:` (NEXT 624c2, spec §2): the literal word off, record or on, on exactly one
+    line, quoted or bare. Absent is "record", the v1 default (the classifier records, nothing acts). `on` is
+    refused until 624d lifts it, in either spelling: YAML 1.1 reads a bare `on` as a boolean, so the file's own
+    line is read again rather than trusting the loaded value (C2). Any other value refuses the site."""
+    if value is None:
+        return "record"
+    lines = _SELF_FIX_KEY.findall(text)
+    m = _SELF_FIX_LINE.match(lines[0]) if len(lines) == 1 else None
+    word = next((group for group in (m.groups()[:3] if m else ()) if group), None)
+    if word is None:
+        raise SiteError(f"{f}: self_fix must be one of {', '.join(SELF_FIX_MODES)}, as a plain word on one line, "
+                        f"got {value!r}" + (f" ({len(lines)} lines name it)" if len(lines) > 1 else ""))
+    if word == "on":
+        raise SiteError(f"{f}: self_fix: on is not available yet (use off or record); "
+                        f"the fixes are switched on later")
+    return word
 
 
 def _no_deny_list(value, f) -> str | None:
