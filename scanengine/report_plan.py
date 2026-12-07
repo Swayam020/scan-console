@@ -82,8 +82,16 @@ def kev_held(items: list) -> int:
 
 
 def kev_possible(items: list) -> int:
-    """NEXT 641a r4: count of possible KEV items (banner-only, not confirmed-tier)."""
-    return sum(1 for it in items if it.kev and not it.confirmedKev)
+    """plan.js items.kevPossible: the plan's possible-tier (likely, or a version banner alone) KEV items that a fix clears,
+    each item in at most one bucket (NEXT 641a r4/r5: a confirmed-tier KEV item is is-for or held, never possible; a banner
+    item whose KEV rows all have no fix released is in no bucket)."""
+    return sum(1 for it in items if it.possibleKev)
+
+
+def _kev_fixable(row: dict) -> bool:
+    """A KEV row a fix clears: any row but one whose status says no fix is released yet (NEXT 641a r5). is_no_fix checks
+    the tier too; a likely or banner row keeps no-fix status here, so a possible KEV with no fix is in no bucket."""
+    return row.get("status") != report_vulns.NOFIX
 
 
 def kev_pair_set(items: list, extra=()) -> set:
@@ -175,6 +183,7 @@ class Item:
     nofix: bool = False            # NEXT 325b: a CVE group whose every row has no fix released yet
     kevfix: bool = False           # NEXT 325b r1: making it fixes a flaw attackers already use (plan.js it.kevfix)
     confirmedKev: bool = False      # NEXT 641a r4: any KEV row is confirmed-tier (vs possible/banner-only)
+    possibleKev: bool = False       # NEXT 641a r5: a possible-tier KEV row a fix clears, and not a confirmed-tier item (plan.js it.possibleKev)
 
 
 @dataclass
@@ -311,8 +320,8 @@ def _finding_items(findings, rows, by_id, by_key, info) -> None:
         it = tgt.get(key) or Item(key=key, kind="finding", level=sev, sure=True,
                                   kev=bool(KEV.search(_js(f.get("rule")) if f.get("rule") else "")),
                                   title=_text(f.get("title")), text=_text(f.get("action")))
-        # NEXT 641a r4: web-template-kev and vuln-kev-confirmed findings have confirmedKev=True
-        if it.kev and it.key != "f:vuln-kev-banner":
+        # NEXT 641a r5: web-template-kev and vuln-kev-confirmed findings have confirmedKev=True
+        if it.kev and not BANNER.search(it.key):
             it.confirmedKev = True
         skip = isinstance(f.get("cve"), str) and f.get("rule") == WEB_KEV_RULE
         for d in f.get("devices") or []:
@@ -414,6 +423,10 @@ def _set_item_text(items, rows) -> None:
                 it.text = fix_line(it.rows)
             it.nofix = bool(it.rows) and all(is_no_fix(r) for r in it.rows)   # plan.js it.nofix
             it.kevfix = any(r.get("kev") and tier_of(r) == "confirmed" and not is_no_fix(r) for r in it.rows)   # NEXT 641a: only confirmed-tier KEV counts as "attackers already use"
+            # NEXT 641a r5: possible = a likely-tier (the only non-confirmed tier a row item holds) KEV row a fix clears,
+            # and only when the item has no confirmed-tier KEV row (one bucket per item)
+            it.possibleKev = (it.kev and not it.confirmedKev
+                              and any(r.get("kev") and tier_of(r) != "confirmed" and _kev_fixable(r) for r in it.rows))
             head = (" and ".join(pr[:2]) + (f" and {len(pr) - 2} more" if len(pr) > 2 else "")) if pr else "Affected software"
             it.title = f"{head}: {n} {'known vulnerability' if n == 1 else 'known vulnerabilities'}"
         else:
@@ -426,6 +439,11 @@ def _set_item_text(items, rows) -> None:
             elif it.kev and not BANNER.search(it.key):
                 # NEXT 641a r4: other non-banner KEV findings (web-template-kev) have confirmedKev=True
                 it.confirmedKev = True
+            elif it.kev:                                               # NEXT 641a r5: the banner-only KEV finding is possible
+                kr = [r for r in rows or [] if isinstance(r, dict) and r.get("device") in it.devs and r.get("kev")
+                      and tier_of(r) == "possible"]
+                # ... unless every banner KEV row behind it says no fix is released yet: then it is in no bucket
+                it.possibleKev = not kr or any(_kev_fixable(r) for r in kr)
             # NEXT 641a r4: only confirmed-tier KEV (confirmedKev) counts as "attackers already use"
             it.kevfix = it.confirmedKev and not it.nofix
 

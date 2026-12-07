@@ -16,7 +16,7 @@ export function heldWords(n, k, h, numWord) {
   return ` ${lead} attackers already use; no fix is released yet.`;
 }
 export function buildPlan(feed, model) {
-  const { levelOf, honesty, LEVEL_RANK, fixFor, fixTarget, clientText, nameOf, FIX_LINE, fixLine } = model;
+  const { levelOf, honesty, tierOf, LEVEL_RANK, fixFor, fixTarget, clientText, nameOf, FIX_LINE, fixLine } = model;
   const rankOf = (l) => LEVEL_RANK[l] ?? 0;
   const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
     const s = feed.state, byKey = new Map(), info = new Map();
@@ -71,6 +71,10 @@ export function buildPlan(feed, model) {
       if (it.text === FIX_LINE) it.text = fixLine(it.rows);   // item 4 #23: one CVE or many; NEXT 325: a no-fix row is never told to update
       it.nofix = it.rows.length > 0 && it.rows.every(model.isNoFix);   // NEXT 325b: no fix released for any of its rows (report_plan nofix)
       it.kevfix = it.confirmedKev && it.rows.some((r) => r.kev && honesty(r).confirmed && !model.isNoFix(r));     // NEXT 641a r4: only confirmed-tier KEV counts (report_plan kevfix)
+      // NEXT 641a r5: possible = a likely-tier (the only non-confirmed tier a row item holds) KEV row a fix clears, and
+      // only when the item has no confirmed-tier KEV row (one bucket per item; report_plan possibleKev)
+      it.possibleKev = !!it.kev && !it.confirmedKev
+        && it.rows.some((r) => r.kev && tierOf(r) !== 'confirmed' && r.status !== 'vulnerable, no fix released');
       it.title = `${pr.length ? pr.slice(0, 2).join(' and ') + (pr.length > 2 ? ` and ${pr.length - 2} more` : '') : 'Affected software'}: ${plural(n, 'known vulnerability', 'known vulnerabilities')}`;
     }
     // NEXT 506 r1 (review 4e50552f minor): two raw package strings can share one short title
@@ -86,6 +90,11 @@ export function buildPlan(feed, model) {
     }
     for (const it of items) if (it.kind !== 'vuln') {                  // NEXT 325b r1 MUST-1: the vuln-kev-confirmed finding's rows
       if (it.key === `f:${KEV_CONFIRMED_RULE}`) { const kr = s.headline.filter((r) => it.devs.has(r.device) && r.kev && honesty(r).confirmed); it.nofix = kr.length > 0 && kr.every(model.isNoFix); it.confirmedKev = kr.length > 0; }
+      else if (it.kev && /banner/i.test(it.key)) {                    // NEXT 641a r5: the banner-only KEV finding is possible
+        const kr = [...it.devs.keys()].flatMap((id) => ((feed.device(id) || {}).possible || []).filter((r) => r && r.kev && tierOf(r) === 'possible'));
+        // ... unless every banner KEV row behind it says no fix is released yet: then it is in no bucket
+        it.possibleKev = !kr.length || kr.some((r) => r.status !== 'vulnerable, no fix released');
+      }
       // NEXT 641a r4: only confirmed-tier KEV (confirmedKev) counts as "attackers already use"
       it.kevfix = it.confirmedKev && !it.nofix;
     }
@@ -97,6 +106,7 @@ export function buildPlan(feed, model) {
     items.kevFixes = items.filter((x) => x.kevfix).length;          // report_plan.kev_fixes
     // NEXT 641a r4: only confirmed-tier KEV (confirmedKev) counts in kevHeld, not possible (banner-only)
     items.kevHeld = items.filter((x) => x.confirmedKev && !x.kevfix).length;  // report_plan.kev_held
+    items.kevPossible = items.filter((x) => x.possibleKev).length;          // report_plan.kev_possible (NEXT 641a r5)
     // NEXT 366 (report_plan.kev_pairs): known-exploited CVEs once per device, not the fix lines. Every KEV row the plan
     // holds is one (CVE, device); a KEV finding that names one CVE adds its devices; banner-only KEV rows still count
     // when their banner item was dropped above (the CVE is still on the device: the possible list and Appendix H).

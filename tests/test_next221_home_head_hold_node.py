@@ -26,7 +26,7 @@ STOPPED = HARNESS.replace(_NOTES, "notes: [{ kind: 'stopped', text: 'The scan wa
 # NEXT 325b: plan.js counts the kev fixes on the array (items.kevFixes / kevHeld) and gives the held sentence (heldWords)
 # NEXT 641a r4: confirmedKev = True for confirmed-tier KEV (vs possible/banner-only which get kp count)
 PLAN = ("export const buildPlan = () => Object.assign([{ kev: true, sure: true, kevfix: true, confirmedKev: true, devs: new Map() }, { kev: true, sure: true, kevfix: true, confirmedKev: true, devs: new Map() },"
-        " { kev: false, sure: false, devs: new Map() }], { kevFixes: 2, kevHeld: 0 });\n"
+        " { kev: false, sure: false, devs: new Map() }], { kevFixes: 2, kevHeld: 0, kevPossible: 0 });\n"   # NEXT 641a r5: home.js reads items.kevPossible
         f"export {{ heldWords }} from {json.dumps((UI / 'pages' / 'plan.js').as_uri())};\n")
 
 

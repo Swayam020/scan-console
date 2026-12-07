@@ -42,7 +42,7 @@ console.log(JSON.stringify({
     text: it.text, devs: [...it.devs.keys()], names: [...it.devs.values()], cves: [...it.cves], nofix: !!it.nofix })),
   info: items.info.map((it) => it.key),
   steps: d.steps.map((s) => ({ key: s.it.key, add: s.add, cum: s.cum })), all: d.all.size, kevN: d.kevN, kevHeld: d.kevHeld, kevOff: d.kevOff,
-  kevPairs: items.kevPairs,
+  kevPairs: items.kevPairs, kevPossible: items.kevPossible,
   head: view.head(d, { model, ui: { esc: (x) => String(x ?? '') }, where: 'w', he: '' }),
   why: view.why(d, { model, ui: { esc: (x) => String(x ?? ''), svgIcon: () => '', fmt: String } }),
 }));
@@ -322,6 +322,8 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind, lan):
         assert plan["kev"] == js["kevPairs"] == py.kev_pairs
         # NEXT 641a: kevN (kevFixes) + kevHeld now counts ONLY confirmed KEV, not possible (banner-only)
         assert js["kevN"] + js["kevHeld"] == sum(1 for i in js["items"] if i["kev"] and i["sure"])
+        # NEXT 641a r5: the possible count (banner/likely KEV a fix clears) is one number on both twins
+        assert js["kevPossible"] == report_plan.kev_possible(py.items), (kind, js["kevPossible"], py.items)
     if kind == "kev_nofix":
         held = [i for i in js["items"] if i["nofix"]]
         assert held and all(i["kev"] for i in held) and js["kevHeld"] >= len(held), js

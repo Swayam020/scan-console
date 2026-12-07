@@ -73,7 +73,7 @@ export function planData(feed, model, filter) {
   const fragileBanner = fragileIds.filter((id) => !inAny(id, (it) => it.kind === 'vuln') && inAny(id, (it) => it.key.startsWith('f:vuln-'))).length;
   const fragilePort = fragileInPlan - fragileVuln - fragileBanner;
   const fragileKev = s.headline.some((r) => r.kev && fragileSet.has(r.device));
-  const kevN = items.kevFixes, kevHeld = items.kevHeld, kevPos = items.filter((x) => x.kev && !x.confirmedKev).length;   // NEXT 325b: a fix that clears a known-exploited flaw; the rest held; NEXT 641a r4: kevPos = possible-KEV (not confirmed-tier)
+  const kevN = items.kevFixes, kevHeld = items.kevHeld, kevPos = items.kevPossible;   // NEXT 325b: a fix that clears a known-exploited flaw; the rest held; NEXT 641a r4/r5: kevPos = possible-KEV items a fix clears
   // NEXT 366: the "known-exploited CVEs, counted per device" figure counts one KEV CVE once per device, so the
   // not-checked gate reads that figure
   // (a banner-only KEV CVE can be a positive count even when its fix line was merged away); the k/h sentences are fix counts
@@ -121,7 +121,7 @@ export const view = {
       !d.ranRan && !d.s.phase.live ? 'No fixes could be ranked.' : 'No fixes in the plan.';   // review d4d5693c SHOULD-2
     const kev = d.ranRan && d.kevOff ? ` ${k.model.KEV_MISSING_WORDS}.` : d.ranRan && d.kevN ? ` ${numWord(d.kevN)} ${d.kevN === 1 ? 'is for a flaw' : 'are for flaws'} attackers already use: start at the top.` : '';
     const held = d.ranRan ? heldWords(n, d.kevN, d.kevHeld, numWord) : '';   // NEXT 325b r1 SHOULD-2
-    const possible = d.ranRan && d.kevPos ? ` ${d.kevPos === 1 ? 'One may be' : d.kevPos === 2 ? 'Both may be' : `${numWord(d.kevPos)} may be`} for ${d.kevPos === 1 ? 'a flaw' : 'flaws'} attackers already use (version banner only, not confirmed).` : '';   // NEXT 641a r4: plural
+    const possible = d.ranRan && d.kevPos ? ` ${numWord(d.kevPos)} may be for ${d.kevPos === 1 ? 'a flaw' : 'flaws'} attackers already use (version banner only, not confirmed).` : '';   // NEXT 641a r4/r5: One/Two/N may be, as the is-for clause numbers
     return `<p class="fx-kicker">Fix first · ${esc(k.where)}${end ? ` · <b class="fx-end">${esc(end)}</b>` : ''}</p>
       <h1 class="fx-h">${n ? `<span class="hl">${esc(first)}</span>` : esc(first)}</h1>
       <p class="fx-sub">One ranked plan: known-exploited first, then by level, confirmed before not confirmed, with what to do and how many devices each fix reaches.${esc(kev)}${esc(held)}${esc(possible)}</p>`;
