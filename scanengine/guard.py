@@ -299,6 +299,10 @@ WALL_REFUSAL = "final-check wall: the call could not start before the wall"
 # IPv4s, so no scanned host's text can reach a SELF-FIX line.
 SELF_FIX = "selffix"                       # the doors' and the stage fixes' name on their audit lines
 NETWORK_SIGNALS = ("no_answer", "lossy", "slow", "limited")   # §4.1's only signals a slow-down acts on
+# §4.5: only these two ever quiet a device. A `lossy` or `limited` alone never does; the classifier (624c2) owns the
+# rule (no_answer twice, or no_answer plus slow), and the door refuses any other word so a later caller cannot add
+# `lossy`/`limited` by accident (review r1 nit 10).
+QUIET_SIGNALS = ("no_answer", "slow")
 CUT_FAMILIES = ("web", "port")
 FAMILY_KEYS = {"web": ("web_rps", "web_device_rps"), "port": ("port_rate", "port_device_rate")}
 SELF_FIX_ACTIONS = ("slowed", "host_slowed", "quiet", "cleaned", "chunked", "re_called", "serialised",
@@ -548,6 +552,7 @@ class Guard:
         self._family_cuts = dict.fromkeys(CUT_FAMILIES, 0)
         self._host_cuts: dict[str, int] = {}
         self._named_ips: set[str] = set()           # the addresses a vetted call of this run named
+        self._quiet: set[str] = set()               # NEXT 624b: the grow-only quiet set (§4.5), never shrinks
         self.not_after = not_after                   # the engagement's window end, or None
         self.siem_host = siem_host                   # the site's siem.host; None = no ssh call
         self.stopped = False
@@ -2610,6 +2615,36 @@ class Guard:
         self._audit({"result": "SELF-FIX", "tool": SELF_FIX, "action": "host_slowed", "signal": signal,
                      "ip": ip, "from": {"cuts": before}, "to": {"cuts": after}})
         return {} if after == before else {"cuts": [before, after]}
+
+    def quiet(self, ip: str, signal: str) -> bool:
+        """§4.5: add `ip` to the grow-only quiet set. True when this call added it, False when it was already quiet
+        (still audited). Refused (audited) for a signal the doors do not act on, or an address that is not a
+        canonical IPv4 this run's scope allows and a vetted call named. No gate reads this set yet (624c1), and
+        nothing in production calls this door yet (the classifier, 624c2, is its caller)."""
+        if type(signal) is not str or signal not in QUIET_SIGNALS:
+            self._audit({"result": "REFUSED", "tool": SELF_FIX, "reason": DOOR_HOST_REFUSAL})
+            raise Refused(DOOR_HOST_REFUSAL)
+        if type(ip) is not str or parse_ipv4(ip) is None or str(parse_ipv4(ip)) != ip \
+                or not self.ctx.scope.allows(ip):
+            self._audit({"result": "REFUSED", "tool": SELF_FIX, "reason": DOOR_HOST_REFUSAL})
+            raise Refused(DOOR_HOST_REFUSAL)
+        with self._self_fix_lock:
+            if ip not in self._named_ips:
+                named = False
+            else:
+                named, new = True, ip not in self._quiet
+                self._quiet.add(ip)
+        if not named:
+            self._audit({"result": "REFUSED", "tool": SELF_FIX, "reason": DOOR_HOST_REFUSAL})
+            raise Refused(DOOR_HOST_REFUSAL)
+        self.audit_self_fix({"action": "quiet", "signal": signal, "ip": ip})
+        return new
+
+    def quiet_set(self) -> frozenset[str]:
+        """§4.5: a snapshot of the grow-only quiet set. Every filtered stage reads this before it builds each call
+        and leaves these addresses out; the set only grows, so a snapshot can only ever be stale in one direction."""
+        with self._self_fix_lock:
+            return frozenset(self._quiet)
 
     def audit_self_fix(self, record) -> None:
         """§8: the one writer for a stage fix's audit line. Only fixed keys and values (vocabulary words, ints,

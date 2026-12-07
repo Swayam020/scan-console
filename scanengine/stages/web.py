@@ -90,8 +90,8 @@ from scanengine.nuclei_pass_b import (
 from scanengine.parsers import httpx_pairs, jsonl, nuclei_line_ip, nuclei_lines
 from scanengine.run import private_mkdir
 from scanengine.scope import ip_key
-from scanengine.stages import (StageContext, StageResult, confirmed_only, timeout_reason,
-                              unusable_reason, usable)
+from scanengine.stages import (QUIET, StageContext, StageResult, confirmed_only, note_not_checked,
+                              quiet_snapshot, timeout_reason, unusable_reason, usable, without_quiet)
 
 # 11434 Ollama, 7860 Gradio/Langflow, 8188 ComfyUI, 6274 MCP Inspector, 6333 Qdrant: the AI
 # services AI1 scans for by name, so a port number alone is enough to try HTTP on them (AI2).
@@ -554,6 +554,19 @@ def _socket(url: str) -> tuple[str, int] | None:
     return (parts.hostname, port) if parts.hostname and port else None
 
 
+def _url_ip(url: str) -> str:
+    """NEXT 624b: the address a -u URL asks, "" when it names none (never quiet)."""
+    sock = _socket(url)
+    return sock[0] if sock else ""
+
+
+def _quiet_url(url: str, quiet) -> bool:
+    """NEXT 624b: is this -u URL's address quiet? An unreadable set (None) counts as quiet (fail closed), even for a
+    URL with no readable socket: review r1 nit 7."""
+    ip = _url_ip(url)
+    return quiet is None or (bool(ip) and ip in quiet)
+
+
 def _sort_key(host: str) -> tuple[int, ...]:
     """Address order for the stop rows; never raises (a -u always names an address, but a row must not fail the stage)."""
     return tuple(int(x) if x.isdigit() else -1 for x in host.split("."))
@@ -629,6 +642,17 @@ def run(ctx: StageContext) -> StageResult:
         for nm in ctx.scope.name_addresses.names_for(ip):
             name_groups.setdefault(nm, []).append(
                 _NameProbe(ip, url, f"{parts.scheme}://{nm}:{parts.port}"))
+    # NEXT 624b (§4.5): the httpx plain and name `-u` lists leave quiet addresses out (an unreadable set leaves every
+    # address out: no call). A name group left empty makes no call (n4). The nuclei `-u` lists are filtered in
+    # `still_asked` below, which both presets go through.
+    plain_urls, quiet_rows = without_quiet(ctx.guard, plain_urls, ip_of=_url_ip)
+    for nm in list(name_groups):
+        kept, rows = without_quiet(ctx.guard, name_groups[nm], ip_of=lambda p: p.ip)
+        quiet_rows += rows
+        if kept:
+            name_groups[nm] = kept
+        else:
+            del name_groups[nm]
     names_order = [nm for nm, _addrs in ctx.scope.name_addresses.pairs if nm in name_groups]
     name_run = bool(ctx.scope.name_addresses.pairs)
     tech_of: dict[str, set[str]] = {}      # scheme://ip:port -> httpx tech names (Pass B's input)
@@ -651,6 +675,7 @@ def run(ctx: StageContext) -> StageResult:
     pa_rule = webcarry.PASS_A_SPLIT_RULE if split_a else PASS_A_RULE
     pa_sha = tag_map_sha256(tag_map) if split_a else None
     counts: dict = {"urls": len(plain_urls) + sum(len(g) for g in name_groups.values())}
+    note_not_checked(counts, quiet_rows)            # NEXT 624b: the httpx lists' left-out addresses
     confirmed: dict[str, list[_NameProbe]] = {}     # name -> probes httpx answered (or, with no
     if httpx and (plain_urls or names_order):       # httpx, all of this name's candidates)
         name_files: list[tuple[str, Path, list[_NameProbe]]] = []
@@ -662,9 +687,15 @@ def run(ctx: StageContext) -> StageResult:
             except subprocess.TimeoutExpired:
                 return StageResult("failed", reason=timeout_reason(HTTPX_TIMEOUT), counts=counts)
             if rc != 0:
-                return StageResult("failed", reason=f"httpx exited {rc}")
+                return StageResult("failed", reason=f"httpx exited {rc}", counts=counts)
         for nm in names_order:      # one call per name: the guard lets a call name one host
-            probes = name_groups[nm]
+            # NEXT 624b (§4.5, review r1 must-fix 4): re-read before each name call too: the stage's first read
+            # was before the plain httpx call, so a mark that lands after it must never reach this one. An empty
+            # group makes no call (n4); its rows are recorded (r1 nit 12: before this call's own returns).
+            probes, rows = without_quiet(ctx.guard, name_groups[nm], ip_of=lambda p: p.ip)
+            note_not_checked(counts, rows)
+            if not probes:
+                continue
             args = [a for p in probes for a in ("-u", p.ip_url)]
             args += ["-H", f"Host: {nm}", "-sni", nm, *HTTPX_FLAGS, "-o", f"httpx-{nm}.json"]
             try:
@@ -672,7 +703,7 @@ def run(ctx: StageContext) -> StageResult:
             except subprocess.TimeoutExpired:
                 return StageResult("failed", reason=timeout_reason(HTTPX_TIMEOUT), counts=counts)
             if rc != 0:
-                return StageResult("failed", reason=f"httpx exited {rc}")
+                return StageResult("failed", reason=f"httpx exited {rc}", counts=counts)
             name_files.append((nm, ctx.run_dir / f"httpx-{nm}.json", probes))
         unparsed = (_merge_httpx(ctx.run_dir, name_files) if name_files
                     else jsonl(ctx.run_dir / "httpx.json")[1])
@@ -970,20 +1001,35 @@ def run(ctx: StageContext) -> StageResult:
         publish_budget()
 
     def still_asked(job: _Job) -> list[str]:
-        """The job's -u list minus every socket an earlier call gave up on (each struck service noted on its row)."""
+        """The job's -u list minus every quiet address (NEXT 624b: each copied into the stage's not-checked rows, so a
+        mark landing mid-stage never reaches a call; scale and today both come through here) and every socket an
+        earlier call gave up on (each struck service noted on its row)."""
+        quiet = quiet_snapshot(ctx.guard)
+        base = [u for u in job.ask if not _quiet_url(u, quiet)]
+        rows = []
+        for u in job.ask:
+            ip = _url_ip(u)
+            if ip and _quiet_url(u, quiet):     # r1 nit 7: a row always names an address
+                rows.append({"item": ip, "why": QUIET})
+        if rows:
+            with lock:
+                note_not_checked(counts, rows)
+                ctx.report_counts(dict(counts))
         if budget_off is not None:
-            return list(job.ask)
+            return list(base)
+        if not base:
+            return []                 # every URL it would ask is quiet: no call and no give-up-budget entry
         service = {p.ip_url: p.name_url for p in job.probes}
         with lock:
-            ask = [u for u in job.ask if _socket(u) not in stopped]
-            for u in job.ask:
+            ask = [u for u in base if _socket(u) not in stopped]
+            for u in base:
                 if _socket(u) in stopped:
                     stopped[_socket(u)]["skipped"].add(service.get(u, u))
             if not ask:
                 budget["calls"] += 1
             else:
-                budget["urls"] += len(job.ask) - len(ask)
-            if len(ask) < len(job.ask):
+                budget["urls"] += len(base) - len(ask)
+            if len(ask) < len(base):
                 publish_budget()
                 ctx.report_counts(dict(counts))
         return ask

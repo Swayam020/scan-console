@@ -24,6 +24,72 @@ def unconfirmed_hosts(table: dict | None) -> int:
     return sum(1 for ps in (table or {}).values() if any(p.get("unconfirmed") for p in ps))
 
 
+# NEXT 624b (§4.5): the quiet set's stage side. Every probe stage reads the guard's quiet addresses before it builds
+# each call and leaves those addresses out; each left-out address is recorded "not checked" (why quiet). This is the
+# filter the spec puts before the (624c1) gate, and it is what actually keeps a quiet device from being probed.
+QUIET = "quiet"
+
+
+def quiet_snapshot(guard) -> frozenset[str] | None:
+    """The guard's quiet addresses at this moment, or None when it cannot read its set. A filter that gets None
+    leaves every address out (fail closed): an address it cannot judge quiet is never probed."""
+    reader = getattr(guard, "quiet_set", None)
+    if reader is None:
+        return None
+    try:
+        return frozenset(reader())
+    except Exception:  # broad: fail closed: a set that cannot be read filters every address out
+        return None
+
+
+def without_quiet(guard, items, ip_of=lambda item: item):
+    """§4.5: (kept, not_checked) for one call's item list. An item whose address the quiet set holds is left out,
+    and each left-out address gets one {"item": ip, "why": "quiet"} row (deduplicated, list order). An unreadable
+    set leaves every item out: the caller makes no call (fail closed). An item that names no address (a -u URL with
+    no readable socket, review r1 nit 7) writes no row: a row always names an address."""
+    kept, rows, _readable = without_quiet_read(guard, items, ip_of)
+    return kept, rows
+
+
+def without_quiet_read(guard, items, ip_of=lambda item: item):
+    """`without_quiet` plus whether the set could be read at all. Review r2 R2-b: the ports stage treats a set
+    its own re-read cannot read as a failed signature call (the call that re-read was for was not made)."""
+    quiet = quiet_snapshot(guard)
+    kept, rows = _split_quiet(quiet, items, ip_of)
+    return kept, rows, quiet is not None
+
+
+def _split_quiet(quiet, items, ip_of):
+    kept: list = []
+    rows: list[dict] = []
+    seen: set[str] = set()
+    for item in items:
+        ip = ip_of(item)
+        if quiet is not None and (not ip or ip not in quiet):
+            kept.append(item)
+        elif ip and ip not in seen:
+            seen.add(ip)
+            rows.append({"item": ip, "why": QUIET})
+    return kept, rows
+
+
+def note_not_checked(counts: dict, rows) -> None:
+    """Merge a stage's left-out rows into its counts under "not_checked", without duplicates. Until 624c2 folds
+    these into run.json's `self_fix.not_checked` (with the stage name), this is the stage's own record of what it
+    did not check and why."""
+    if not rows:
+        return
+    have = counts.get("not_checked")
+    out = list(have) if isinstance(have, list) else []
+    keys = {(r.get("item"), r.get("why")) for r in out if isinstance(r, dict)}
+    for row in rows:
+        key = (row["item"], row["why"])
+        if key not in keys:
+            keys.add(key)
+            out.append(dict(row))
+    counts["not_checked"] = out
+
+
 def _noop_counts(_counts: dict) -> None:
     return None
 
