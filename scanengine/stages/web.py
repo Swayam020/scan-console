@@ -738,7 +738,18 @@ def run(ctx: StageContext) -> StageResult:
         # NEXT 641b: revise web estimate once carry planning shows how many services to really scan
         if plan.carried:  # only revise when some were carried (plan.scan is fewer than original)
             elapsed = int(time.monotonic() - stage_t0)
-            revised = stage_estimate("web", {"services": len(plan.scan), "web_split": per_device},
+            # Compute the same device_urls shape as the stage-start estimate uses (pipeline._exact_inputs)
+            # so the revised estimate matches the model that would be used for the same input count.
+            scan_device_urls: dict[str, int] = {}
+            for url in plan.scan:
+                ip = (url_ips or {}).get(url)
+                if ip:
+                    scan_device_urls[ip] = scan_device_urls.get(ip, 0) + 1
+            revised = stage_estimate("web",
+                                     {"services": len(plan.scan),
+                                      "device_urls": list(scan_device_urls.values()),
+                                      "nuclei": bool(ctx.profile.get("nuclei", False)),
+                                      "web_split": per_device},
                                      ctx.intensity)
             if revised is not None:
                 ctx.revise_estimate(elapsed + revised)

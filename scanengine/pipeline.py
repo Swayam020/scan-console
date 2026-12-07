@@ -358,8 +358,8 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
 
         def revise_estimate(seconds, _stage=stage, _state=state, _dir=ctx.run_dir, _extra=extra):
             """NEXT 641b: let a stage revise its own estimate (e.g., once web carry plan is known)."""
-            if not isinstance(seconds, int) or seconds < 0:
-                return   # int >= 0 only; ignore anything else, never raise into the stage
+            if type(seconds) is not int or seconds < 0:
+                return   # int >= 0 only (bool is a subclass of int, so `type is int` rejects True/False)
             if "estimate_first_s" not in _extra:
                 _extra["estimate_first_s"] = _extra.get("estimate_s")
             _extra["estimate_s"] = seconds
