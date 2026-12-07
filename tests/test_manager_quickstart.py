@@ -107,11 +107,11 @@ class QsLauncher:
         is killed. SIGINT first, as a real stop is, and a bounded wait, so the child's own stop
         handler kills the tool it started (the tool leads a session of its own; a SIGKILLed child
         never gets to). Then a recorded group is killed only while its leader still carries this
-        launcher's FAKE_QS_TAG, and one tag scan finds anything left with no record; every pid is
-        read again right before its signal. Own children are reaped first, then the recorded/scan
-        loops run; an engine that needs to reap its tool does so in CLOSE_GRACE. When environ is
-        unreadable both marker proofs see nothing, so the own-child assert fires: this teardown never
-        returns silently (NEXT 631 r3 nit 3, like kill_all)."""
+        launcher's FAKE_QS_TAG, and a bounded loop sweeps and kills until a deadline (a tool exec'd
+        by an engine in its last moments needs more than one pass); every pid is read again right
+        before its signal. Own children are reaped first; an engine that needs to reap its tool does
+        so in CLOSE_GRACE. When environ is unreadable both marker proofs see nothing, so the
+        own-child assert fires: this teardown never returns silently (NEXT 631 r3 nit 3 + suite fix)."""
         for proc in self.procs:
             if proc.poll() is None:
                 proc.send_signal(signal.SIGINT)
@@ -128,11 +128,16 @@ class QsLauncher:
         for pgid in self._tool_groups():
             if _carries_tag(pgid, self.tag):
                 _kill_group(pgid)
-        for pid in env_carriers("FAKE_QS_TAG", self.tag):
-            if _carries_tag(pid, self.tag):
-                _kill_group(pid)
-        # Closing proof (kill_all does the same): every own child is reaped, and no tag carrier
-        # survives. The unreadable-environ tests pass because the close() above already waited.
+        # Bounded loop: sweep and kill until deadline (suite fix: a tool exec'd late needs more than
+        # one pass; a single sweep can miss it). Only break when the deadline approaches; keep
+        # sweeping because a tool can appear after an empty sweep.
+        while time.monotonic() < deadline:
+            carriers = env_carriers("FAKE_QS_TAG", self.tag)
+            for pid in carriers:
+                if _carries_tag(pid, self.tag):
+                    _kill_group(pid)
+            time.sleep(0.1)
+        # Closing proof: every own child is reaped, and no tag carrier survives.
         assert wait_until(lambda: all(proc.poll() is not None for proc in self.procs), 2), \
             f"the close left its own child(ren) alive: {[p.pid for p in self.procs if p.poll() is None]}"
         assert wait_until(lambda: not env_carriers("FAKE_QS_TAG", self.tag), 5), \
@@ -270,11 +275,11 @@ class Plants:
         """NEXT 631 follow-up: nothing of a plant outlives the test. SIGINT first, as a real stop is,
         and a bounded wait, so an engine's own stop handler kills the tool it started. Then a
         recorded tool-pgids line is killed only while it still carries that run's FAKE_RUNS marker
-        (a reused pid is someone else's), and one marker scan finds anything left that no record
-        names (an engine that left its tool); under an unreadable environ SIGINT-first is what takes
-        the tool, since no marker can be proven. Own children are reaped first, then the recorded/
-        scan loops run (NEXT 631 r3 nit 3, like QsLauncher.close and kill_all). When environ is
-        unreadable the own-child assert fires: this teardown never returns silently."""
+        (a reused pid is someone else's), and a bounded loop sweeps and kills until a deadline (a
+        tool exec'd by an engine in its last moments needs more than one pass); every pid is read
+        again right before its signal. Own children are reaped first; an engine that needs to reap
+        its tool does so in CLOSE_GRACE. When environ is unreadable the own-child assert fires:
+        this teardown never returns silently (NEXT 631 r3 nit 3 + suite fix)."""
         if not self.procs and not self.run_dirs:
             return
         marker = str(self.run_dirs[0].parents[1]) if self.run_dirs else ""
@@ -304,11 +309,17 @@ class Plants:
                     continue
                 if carries_env(pid, "FAKE_RUNS", run_marker):
                     _kill_group(pid)
-            for pid in env_carriers("FAKE_RUNS", run_marker):     # one no record names yet
-                if carries_env(pid, "FAKE_RUNS", run_marker):    # read again right before the signal
-                    _kill_group(pid)
+        # Bounded loop: sweep and kill until deadline (suite fix: a tool exec'd late needs more than
+        # one pass; a single sweep can miss it). Only break when the deadline approaches; keep
+        # sweeping because a tool can appear after an empty sweep.
+        if marker:
+            while time.monotonic() < deadline:
+                carriers = env_carriers("FAKE_RUNS", marker)
+                for pid in carriers:
+                    if carries_env(pid, "FAKE_RUNS", marker):
+                        _kill_group(pid)
+                time.sleep(0.1)
         # Closing proof: every own child is reaped, and no marker carrier survives.
-        # The unreadable-environ tests pass because wait() already reaped above.
         assert wait_until(lambda: all(proc.poll() is not None for proc in self.procs), 2), \
             f"the close left its own child(ren) alive: {[p.pid for p in self.procs if p.poll() is None]}"
         if marker:
@@ -1296,6 +1307,60 @@ def test_plants_close_scan_rechecks_the_marker_before_each_kill(tmp_path, monkey
             stranger.wait(timeout=30)
         except subprocess.TimeoutExpired:
             stranger.kill()
+
+
+def test_plants_close_cleans_a_tool_that_appears_after_the_first_sweep(tmp_path):
+    """NEXT 631 r3 suite fix: under load a tool exec'd by an engine in its last moments can appear
+    after the first env_carriers sweep. Plants.close now has a bounded loop (deadline 5 s) that
+    sweeps, kills, waits, and repeats; this test pins that loop."""
+    plants = Plants(tmp_path)
+    runs = tmp_path / "runs"
+    run_dir = runs / OTHER_SITE / RUN_ID
+    run_dir.mkdir(parents=True)
+    plants.run_dirs.append(run_dir)
+    marker = str(runs)
+
+    # Start a late tool (one that appears after the first sweep would have run)
+    # The bounded loop must sweep again and kill it
+    late_tool = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 env={**os.environ, "FAKE_RUNS": marker},
+                                 start_new_session=True)
+
+    # Give the tool time to settle its environ (so FAKE_RUNS is visible)
+    assert wait_until(lambda: carries_env(late_tool.pid, "FAKE_RUNS", marker), 5), \
+        "late tool never set its marker"
+
+    # Patch env_carriers to return [] on first call (simulate the sweep running before the tool)
+    # Then return the real carriers on subsequent calls
+    real_env_carriers = env_carriers
+    call_count = [0]
+
+    def delayed_env_carriers(name, value):
+        call_count[0] += 1
+        if call_count[0] == 1:
+            return []  # First sweep sees nothing
+        return real_env_carriers(name, value)
+
+    import sys
+    orig_env_carriers = sys.modules[__name__].env_carriers
+    sys.modules[__name__].env_carriers = delayed_env_carriers
+    try:
+        plants.close()
+        # The bounded loop must have found and killed the tool
+        assert not alive(late_tool.pid), \
+            f"late tool {late_tool.pid} outlived close (sweeps: {call_count[0]})"
+    finally:
+        sys.modules[__name__].env_carriers = orig_env_carriers
+        # Clean up if the test failed
+        try:
+            os.killpg(late_tool.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            late_tool.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            late_tool.kill()
 
 
 def _unreadable_environ(monkeypatch) -> None:
