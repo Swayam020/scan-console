@@ -76,7 +76,7 @@ def assert_refused_redacted(tmp_path, ctx):
     raw, lines = audit(tmp_path)
     rec = lines[-1]
     assert rec["result"] == "REFUSED" and rec["reason"] == SECRET_IN_ARGV
-    assert REDACTED in rec["args"] and SECRET not in json.dumps(rec)
+    assert rec["args"] == [REDACTED] and SECRET not in json.dumps(rec)
     assert SECRET not in raw                      # nowhere in the audit trail
     assert not (ctx.run_dir / "winreg.log").exists()   # refused before the log or any start
 
@@ -126,7 +126,8 @@ def test_a_secret_in_the_tool_path_is_refused_before_exec(tmp_path, monkeypatch)
         g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: SECRET})
     assert started == []
     raw, lines = audit(tmp_path)
-    assert lines[-1]["result"] == "REFUSED" and lines[-1]["args"][0] == REDACTED
+    assert lines[-1]["result"] == "REFUSED" and lines[-1]["args"] == [REDACTED]
+    assert not any(line["result"] == "ALLOWED" for line in lines)
     assert SECRET not in raw
     assert not (ctx.run_dir / "winreg.log").exists()
 
@@ -156,3 +157,91 @@ def test_the_slot_is_released_after_the_refusal(tmp_path, monkeypatch):
     assert g.call("winreg-inv", cred_args(), "winreg.log", timeout=5,
                   env_extra={PW_ENV: NEUTRAL}) == 0
     assert len(started) == 1                      # only the allowed call started
+
+
+def test_two_secret_elements_redact_the_whole_argv(tmp_path, monkeypatch):
+    """NIT-1/NIT-3: the tool path and the run folder's parent both carry the password; the line
+    redacts the whole argv, so it never says which element held it."""
+    tool = tmp_path / SECRET / "bin" / "python"
+    tool.parent.mkdir(parents=True)
+    tool.write_text("#!/bin/sh\n", encoding="utf-8")
+    tool.chmod(0o755)
+    ctx = cred_ctx(tmp_path, run_parent=SECRET)
+    started = spy_popen(monkeypatch)
+    g = cred_guard(ctx, tmp_path, tool_path=tool)
+    with pytest.raises(Refused, match="appears in the arguments"):
+        g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: SECRET})
+    assert started == []
+    raw, lines = audit(tmp_path)
+    assert lines[-1]["result"] == "REFUSED" and lines[-1]["args"] == [REDACTED]
+    assert SECRET not in raw
+
+
+def test_a_refusal_reason_naming_the_run_path_audits_no_secret(tmp_path, monkeypatch):
+    """MINOR-1 (probe P4): a grammar refusal names the resolved run path; the reason is checked
+    against this call's env_extra and replaced by the fixed SECRET_IN_ARGV text."""
+    ctx = cred_ctx(tmp_path, run_parent=SECRET)
+    started = spy_popen(monkeypatch)
+    g = Guard(ctx, tmp_path / "audit.jsonl", {"testssl-mass": ECHO},
+              {"testssl-mass": GRAMMARS["testssl-mass"]})
+    with pytest.raises(Refused, match="--file must be exactly"):
+        g.call("testssl-mass", ["--quiet", "--file", "tls/targets.txt", "--mode", "parallel"],
+               "tls.log", env_extra={PW_ENV: SECRET})
+    assert started == []
+    raw, lines = audit(tmp_path)
+    assert lines[-1]["result"] == "REFUSED" and lines[-1]["reason"] == SECRET_IN_ARGV
+    assert SECRET not in raw
+
+
+def test_a_re_vet_reason_naming_the_run_path_audits_no_secret(tmp_path, monkeypatch):
+    """MINOR-1: `_vet_again` reads the reason too — a grammar that fails only after the slot wait
+    with a secret-bearing reason puts no raw text in the log."""
+    ctx = Ctx(make_scope(["192.0.2.0/24"]), tmp_path / "run", tmp_path / "tpl")
+    ctx.run_dir.mkdir()
+    seen = []
+
+    def only_on_re_vet(value, ctx_):
+        seen.append(value)
+        if len(seen) == 1:
+            return "clean-value"
+        raise Refused(f"--tag must be /x/{SECRET}/y")
+
+    g = Guard(ctx, tmp_path / "audit.jsonl", {"echoer": ECHO},
+              {"echoer": Grammar(positional=target_ip, valued={"--tag": only_on_re_vet})})
+    started = spy_popen(monkeypatch)
+    with pytest.raises(Refused, match="--tag must be"):
+        g.call("echoer", [IP, "--tag", "placeholder"], "e.log", env_extra={PW_ENV: SECRET})
+    assert len(seen) == 2 and started == []
+    raw, lines = audit(tmp_path)
+    assert lines[-1]["result"] == "REFUSED" and lines[-1]["reason"] == SECRET_IN_ARGV
+    assert SECRET not in raw
+
+
+def test_the_check_reads_the_re_vetted_argv_not_the_first_vet(tmp_path, monkeypatch):
+    """NIT-3, mutant J: a grammar input that changes during the slot wait puts the secret only in
+    the re-vetted argv; checking the first vet's list would let the call run and log it."""
+    flip = tmp_path / "tag.txt"
+    flip.write_text("clean-value", encoding="utf-8")
+    ctx = Ctx(make_scope(["192.0.2.0/24"]), tmp_path / "run", tmp_path / "tpl")
+    ctx.run_dir.mkdir()
+
+    def read_tag(value, ctx_):
+        return flip.read_text(encoding="utf-8").strip()
+
+    g = Guard(ctx, tmp_path / "audit.jsonl", {"echoer": ECHO},
+              {"echoer": Grammar(positional=target_ip, valued={"--tag": read_tag})})
+    started = spy_popen(monkeypatch)
+    real = g.budget.acquire
+
+    def acquire(*args, **kwargs):
+        flip.write_text(f"/x/{SECRET}/y", encoding="utf-8")   # planted while the call waits
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(g.budget, "acquire", acquire)
+    with pytest.raises(Refused, match="appears in the arguments"):
+        g.call("echoer", [IP, "--tag", "placeholder"], "e.log", env_extra={PW_ENV: SECRET})
+    assert started == []
+    raw, lines = audit(tmp_path)
+    assert lines[-1]["result"] == "REFUSED" and lines[-1]["args"] == [REDACTED]
+    assert not any(line["result"] == "ALLOWED" for line in lines)
+    assert SECRET not in raw
