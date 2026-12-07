@@ -25,7 +25,7 @@ import pytest
 from app import manager as manager_module
 from app.manager import KILLED_BY_CONSOLE, RunInProgress, ScanManager, ScanRequest
 from helpers import carries_env, env_carriers
-from scanengine.run import RUN_SCHEMA, RunState, StageState
+from scanengine.run import RunState, StageState
 
 FAKE_ENGINE = Path(__file__).resolve().parent / "fake_engine.py"
 REPO_ROOT = FAKE_ENGINE.parents[1]
