@@ -290,7 +290,11 @@ def case_winreg(tmp_path):
     result = winreg_ran(ctx)
     assert_never_probed(result, guard, QUIET)
     assert argv_mentions(guard, OTHER)
-    # a mark that lands during the first host's call: the re-read before the second host's call catches it
+
+
+def test_winreg_marks_a_host_quiet_after_the_first_host_call(tmp_path):
+    """§4.5: a mark that lands during the first host's call is caught by the per-host re-read: the second
+    host makes no call, is a not_checked quiet row, counts no failure, and the stage is done."""
     d = sub_run(tmp_path, "winreg-late")
     plant_ports(d, OTHER, LATE)
     real = quiet_guard(tmp_path, [LATE], mark=False)
@@ -312,26 +316,34 @@ def case_winreg(tmp_path):
     assert result.state == "done", result
     assert not argv_mentions(guard, LATE) and argv_mentions(guard, OTHER)
     assert row_in(result, LATE)
-    # a gate QuietRefused between the re-read and the call: that host is quiet, the stage goes on
-    gate_ip = "192.0.2.8"
+    assert not [k for k in result.counts if k.startswith("failed_")]
+
+
+def test_winreg_gate_refusal_is_a_quiet_row_and_the_next_host_is_called(tmp_path):
+    """§4.5/§5: quiet_set reads empty before every call, but the gate refuses one host with QuietRefused.
+    That host is a not_checked quiet row, never "timeout" or a failed host, and the next host is called."""
+    refused, after = "192.0.2.8", LATE
 
     class GateGuard(FakeGuard):
         def call(self, tool, args, log_name, timeout=None, *, exclusive=False, env_extra=None):
-            ip = args[args.index("--target") + 1]
-            if ip == gate_ip:
-                raise QuietRefused(f"{ip}: the device is quiet: no further checks")
+            if args[args.index("--target") + 1] == refused:
+                raise QuietRefused(f"{refused}: the device is quiet: no further checks")
             return super().call(tool, args, log_name, timeout,
                                 exclusive=exclusive, env_extra=env_extra)
 
     d = sub_run(tmp_path, "winreg-gate")
-    plant_ports(d, OTHER, gate_ip)
-    guard = GateGuard(d, handler=reading(d, {OTHER: record(OTHER)}))
+    plant_ports(d, OTHER, refused, after)
+    guard = GateGuard(d, handler=reading(d, {OTHER: record(OTHER), after: record(after)}))
+    assert guard.quiet_set() == frozenset()          # both reads see an empty, readable set
     ctx = winreg_stage(d, guard, creds=winreg_creds(winreg_secret(tmp_path, "winreg-gate-secret")),
-                       eng=engagement(f"{OTHER}/32", f"{gate_ip}/32"))
+                       eng=engagement(f"{OTHER}/32", f"{refused}/32", f"{after}/32"))
     result = winreg_ran(ctx)
     assert result.state == "done", result
-    assert not argv_mentions(guard, gate_ip) and argv_mentions(guard, OTHER)
-    assert row_in(result, gate_ip)
+    assert not argv_mentions(guard, refused)
+    assert argv_mentions(guard, OTHER) and argv_mentions(guard, after)   # the stage went on
+    assert row_in(result, refused)
+    assert result.counts.get("failed_timeout") is None
+    assert not [k for k in result.counts if k.startswith("failed_")]
 
 
 def case_hv_reads(tmp_path):
