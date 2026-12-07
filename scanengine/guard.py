@@ -3091,6 +3091,23 @@ class Guard:
             raise WindowEnded(WINDOW_ENDED)
         return left
 
+    def _refuse_secret_argv(self, tool: str, argv: list[str], log_name: str,
+                            env_extra: dict[str, str | None] | None) -> None:
+        """NEXT 637, the backstop's second half: refuse (audited, `SECRET_IN_ARGV`) when any element of
+        the vetted argv — the tool path, the resolved absolute `--out`, the script `forced_before`
+        adds — or the log name carries a value this call would pass by environment. `call` checks the
+        caller's args, where paths are still relative; what reaches the process and the audit's
+        ALLOWED line is `[tool_path, *final]`, so the same check runs on exactly that list, after the
+        re-vet and before the ALLOWED line and any start. Every element that carries a secret is
+        audited as REDACTED, never the raw value; the reason holds no host text."""
+        leaks = secret_leaks(argv, env_extra, log_name)
+        if any(leaks):
+            redacted = [REDACTED if leak else a
+                        for a, leak in zip(argv, leaks[:len(argv)], strict=True)]
+            self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
+                         "reason": SECRET_IN_ARGV})
+            raise Refused(SECRET_IN_ARGV)
+
     def call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None, *,
              exclusive: bool = False,
              env_extra: dict[str, str | None] | None = None) -> int:
@@ -3188,9 +3205,14 @@ class Guard:
                     self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": WALL_REFUSAL})
                     raise _WallReached(WALL_REFUSAL)
                 timeout = rest if timeout is None else min(timeout, rest)
+            # NEXT 637: the caller-args check in `call` sees the paths as the stage wrote them, relative
+            # `--out` included; this one sees the exact list the process gets. A secret inside the
+            # resolved out path, the script `forced_before` adds or the interpreter path is refused here,
+            # before the ALLOWED line and before any start; the slot is released by the `finally` below.
+            argv = list(final) if listen is not None else [self.tool_paths[tool], *final]
+            self._refuse_secret_argv(tool, argv, log_name, env_extra)
             self._audit_allowed(tool, final, targets, names, slot, exclusive)
             started = {"on_start": tier.started.set} if tier is not None else {}
-            argv = list(final) if listen is not None else [self.tool_paths[tool], *final]
             return self._run(tool, args, argv, log_name, timeout, left, **started,
                              stdout=stdout, finish=finish, env_extra=env_extra)
         finally:
