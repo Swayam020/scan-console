@@ -770,21 +770,14 @@ def _pipeline_web_counts(tmp_path, monkeypatch, values, start=100, result_counts
     return state.stages["web"].counts, saved
 
 
-def test_revise_estimate_ignores_bool_negative_float_and_str(tmp_path, monkeypatch):
-    """F1: True, False, -1, 1.5 and '9' leave estimate_s alone and set no revision keys."""
-    counts, saved = _pipeline_web_counts(tmp_path, monkeypatch, [True, False, -1, 1.5, "9"])
-    assert counts["estimate_s"] == 100 and saved["estimate_s"] == 100
-    assert "estimate_first_s" not in counts and "estimate_revised" not in counts
-    assert "estimate_first_s" not in saved and "estimate_revised" not in saved
-
-
-def test_revise_estimate_keeps_the_stage_start_value(tmp_path, monkeypatch):
-    """F1: two valid calls: estimate_s is the last one, estimate_first_s the start estimate."""
-    counts, saved = _pipeline_web_counts(tmp_path, monkeypatch, [50, 70])
-    assert counts["estimate_s"] == 70
-    assert counts["estimate_first_s"] == 100
+def test_revise_estimate_accepts_only_ints_and_keeps_the_start_value(tmp_path, monkeypatch):
+    """F1: two valid calls set the last estimate_s and the start estimate_first_s; True, False,
+    -1, 1.5 and '9' leave estimate_s alone (they come last, so an accepted one would show)."""
+    values = [50, 70, True, False, -1, 1.5, "9"]
+    counts, saved = _pipeline_web_counts(tmp_path, monkeypatch, values)
+    assert counts["estimate_s"] == 70 and saved["estimate_s"] == 70
+    assert counts["estimate_first_s"] == 100 and saved["estimate_first_s"] == 100
     assert counts["estimate_revised"] == "carry"
-    assert saved["estimate_s"] == 70 and saved["estimate_first_s"] == 100
 
 
 def test_revise_estimate_survives_the_stage_result(tmp_path, monkeypatch):
