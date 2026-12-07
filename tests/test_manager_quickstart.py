@@ -1341,21 +1341,21 @@ def test_plants_close_sweeps_every_runs_root_a_plant_recorded(tmp_path):
     rig = Plants(tmp_path)
     roots = [tmp_path / "runs-a", tmp_path / "runs-b"]
     tools = []
-    for i, root in enumerate(roots):
-        run_dir = root / OTHER_SITE / f"run-{i}"
-        run_dir.mkdir(parents=True)
-        tool = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                env={**os.environ, "FAKE_RUNS": str(root)},
-                                start_new_session=True)
-        def carries_this_root(pid=tool.pid, marker=str(root)):
-            return carries_env(pid, "FAKE_RUNS", marker)
-        assert wait_until(carries_this_root, 5), "a planted tool never set its marker"
-        if i == 0:                                # the second root's tool is unrecorded: sweep only
-            (run_dir / "tool-pgids").write_text(f"{tool.pid}\n", encoding="utf-8")
-        rig.run_dirs.append(run_dir)
-        tools.append(tool)
-    try:
+    try:                                          # B4-n: a failed setup wait reaps what was started
+        for i, root in enumerate(roots):
+            run_dir = root / OTHER_SITE / f"run-{i}"
+            run_dir.mkdir(parents=True)
+            tool = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    env={**os.environ, "FAKE_RUNS": str(root)},
+                                    start_new_session=True)
+            tools.append(tool)
+            def carries_this_root(pid=tool.pid, marker=str(root)):
+                return carries_env(pid, "FAKE_RUNS", marker)
+            assert wait_until(carries_this_root, 5), "a planted tool never set its marker"
+            if i == 0:                            # the second root's tool is unrecorded: sweep only
+                (run_dir / "tool-pgids").write_text(f"{tool.pid}\n", encoding="utf-8")
+            rig.run_dirs.append(run_dir)
         rig.close()
         assert not alive(tools[0].pid) and not alive(tools[1].pid), \
             "a tool under a runs root the plant did not record first outlived the close"

@@ -290,8 +290,9 @@ def _counts(approved, todo, hosts, failed, fragile, not_windows,
             not_tried: int, quiet_dropped: int) -> dict[str, int | list]:
     """The stage's counts, one shape whether the loop finished or was cut (must-fix 2): an int for
     every scalar, and "not_checked" (a list of rows, added by note_not_checked) when a host was left
-    out quiet. `attempted` counts only the hosts actually tried: a host the per-host re-read found
-    quiet is a not_checked row, never attempted and never "not read"."""
+    out quiet. `attempted` is the hosts the stage set out to read, minus any the per-host re-read or
+    gate found quiet (a not_checked row). On a cut the untried rest stays in attempted and is also
+    counted in not_tried."""
     counts: dict[str, int | list] = {
         "approved": len(approved),
         "attempted": len(todo) - quiet_dropped,
