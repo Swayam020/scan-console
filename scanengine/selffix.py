@@ -451,6 +451,7 @@ class Classifier:
 
     def _nuclei(self, call, path, size, urls) -> None:
         if self._version_words("nuclei"):
+            call["unread"] = True                     # MINOR-2: an unchecked version read nothing
             return
         asked = {sock for url in urls if (sock := _socket(url)) and sock[1] is not None}
         since = self._since(path, size)
@@ -476,6 +477,7 @@ class Classifier:
 
     def _nmap(self, call, path, size) -> None:
         if self._version_words("nmap"):
+            call["unread"] = True                     # MINOR-2: an unchecked version read nothing
             return
         seen: set = set()
         since = self._since(path, size)
@@ -495,7 +497,8 @@ class Classifier:
 
     def _httpx(self, call, args, urls, rc) -> None:
         if rc is None:
-            return                                   # no exit code: the call did not finish normally, no read
+            call["unread"] = True                    # MINOR-2: no exit code: the call did not finish normally
+            return                                   # no read
         asked = set()
         for url in urls:
             sock = _socket(url)
@@ -504,17 +507,21 @@ class Classifier:
                 asked.add((urlsplit(url).scheme, ip, sock[1]))
         out = _arg_value(args, "-o")
         if not out:
+            call["unread"] = True                    # MINOR-2: no -o, no log to read whole
             return
         try:
             root = self._run_dir.resolve()
             path = (self._run_dir / out).resolve()
         except (OSError, RuntimeError):
+            call["unread"] = True                    # MINOR-2: the -o path could not be resolved
             return
         if path == root or not path.is_relative_to(root):
+            call["unread"] = True                    # MINOR-2: an -o outside the run folder is not read
             return                                   # PEN-M2: never read outside the run folder
         try:
             data = _read_regular(path)
         except (OSError, TypeError):
+            call["unread"] = True                    # MINOR-2: the -o file could not be read whole
             return
         for line in data.decode("utf-8", "replace").split("\n"):
             try:

@@ -1032,7 +1032,7 @@ def test_an_httpx_call_without_an_exit_code_reads_no_output(tmp_path):
     assert b.finish()["actions"] == []
 
 
-# --- MUST-1: a call whose log path is None is unknown, never clean ---------------------------------------------
+# --- MUST-1 and MINOR-2: every path that reads no log whole is unknown, never clean ---------------------------
 
 @pytest.mark.parametrize("tool,args", [
     ("nuclei", ["-u", "http://192.0.2.10:80", "-json"]),
@@ -1047,3 +1047,54 @@ def test_a_call_whose_log_path_is_none_never_resets_the_streak(tmp_path, tool, a
         bench.model.after(tool, args, None, None, 0, None)
 
     assert _two_giveups_around(b, no_path) == ["host_slowed", "host_slowed", "quiet"]
+
+
+def test_an_httpx_call_without_an_output_file_never_resets_the_streak(tmp_path):
+    """MINOR-2: an httpx call with no -o has no log to read whole; it is unknown, never clean."""
+    b = Bench(tmp_path)
+
+    def no_output(bench, _):
+        bench.feed("httpx", ["-u", "http://192.0.2.10:80"], rc=0)
+
+    assert _two_giveups_around(b, no_output) == ["host_slowed", "host_slowed", "quiet"]
+
+
+def test_an_httpx_call_without_an_exit_code_never_resets_the_streak(tmp_path):
+    """MINOR-2: no exit code means no normal finish and no read (PEN-M2); unknown, never clean."""
+    b = Bench(tmp_path)
+
+    def no_rc(bench, _):
+        bench.feed("httpx", ["-u", "http://192.0.2.10:80", "-o", "httpx.json"], rc=None)
+
+    assert _two_giveups_around(b, no_rc) == ["host_slowed", "host_slowed", "quiet"]
+
+
+def test_an_httpx_output_file_that_cannot_be_read_never_resets_the_streak(tmp_path):
+    """MINOR-2: an -o that is not a regular file is refused by the read rule; the call is unknown."""
+    b = Bench(tmp_path)
+
+    def unreadable(bench, _):
+        (bench.run / "httpx.json").mkdir()
+        bench.model.after("httpx", ["-u", "http://192.0.2.10:80", "-o", "httpx.json"], None, None, 0, None)
+
+    assert _two_giveups_around(b, unreadable) == ["host_slowed", "host_slowed", "quiet"]
+
+
+@pytest.mark.parametrize("tool,args,version", [
+    ("nuclei", ["-u", "http://192.0.2.10:80", "-json"], "2.0.0"),
+    ("nmap", ["192.0.2.10"], "7.00"),
+])
+def test_a_call_under_an_unchecked_version_never_resets_the_streak(tmp_path, tool, args, version):
+    """MINOR-2: a nuclei or nmap call under a version the give-up reader did not check returns before
+    reading its log; an empty log must not count as clean or the device streak resets unseen."""
+    b = Bench(tmp_path)
+
+    def unchecked(bench, _):
+        saved = bench.model._tools
+        bench.model._tools = {**TOOLS, tool: {"version": version}}
+        try:
+            bench.feed(tool, args, text="")
+        finally:
+            bench.model._tools = saved
+
+    assert _two_giveups_around(b, unchecked) == ["host_slowed", "host_slowed", "quiet"]
