@@ -518,6 +518,30 @@ def test_a_naabu_top_ports_race_drops_the_quiet_host_and_recalls_once(tmp_path):
     assert {"item": A, "why": "quiet"} in not_checked(result)
 
 
+def test_a_top_ports_race_that_quiets_every_host_makes_no_second_call(tmp_path):
+    """624d1 n4: when the re-read leaves nothing to call, the stage makes no second call; every
+    refused host is recorded not checked (why quiet) and the stage goes on."""
+    setup(tmp_path)
+    guard = naabu_guard(tmp_path, extra_plays=())
+    quiet: set = set()
+    base = guard.handler
+
+    def handler(tool, args, log):
+        if tool == "naabu" and log == "naabu.log":
+            quiet.update(hosts_in(args))
+            raise QuietRefused(f"{A}: {QUIET_WORDS}")
+        return base(tool, args, log)
+
+    guard.handler = handler
+    guard.quiet_set = lambda: frozenset(quiet)
+    result = run(tmp_path, guard, PROFILES["full"])
+
+    assert len(guard.calls) == 1, guard.calls                  # no re-call, no confirm, no extra
+    assert {r["item"] for r in not_checked(result)} == {A, B, C, D}
+    assert all(r["why"] == "quiet" for r in not_checked(result))
+    assert result.state == "done", result
+
+
 def test_a_nmap_only_top_ports_race_drops_the_quiet_host_and_recalls_once(tmp_path):
     setup(tmp_path)
     guard = nmap_guard(tmp_path, extra_plays=(0,), extra_found=())
