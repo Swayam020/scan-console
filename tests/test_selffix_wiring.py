@@ -321,7 +321,8 @@ def test_the_console_keeps_only_rows_that_are_dicts():
 # `except QuietRefused` clauses touch, per qualified function, as a multiset (two `except Exception`
 # in one function are two entries). Exact equality: a new `except Exception` anywhere in one of these
 # files fails this test until it is named here deliberately (mutant O30). `Refused`, `QuietRefused`
-# and `InputRefused` count as broad too: a handler naming one can swallow a refusal.
+# and `InputRefused` count as broad too: a handler naming one can swallow a refusal. 624d1's own
+# `except QuietRefused` clauses are named here deliberately, at the site that holds each one.
 BROAD_REFUSAL_TYPES = frozenset({"Refused", "QuietRefused", "InputRefused", "Exception",
                                  "BaseException", "<bare>"})
 
@@ -331,7 +332,24 @@ ALLOW = {
         "_run_per_host.one": [["Exception"]],
         "_stopped_with_finished": [["Exception"]],
     },
-    "scanengine/stages/ports.py": {"_confirm": [["Refused"]]},
+    # 624d1 (§4.3): the mass rounds, the singles and the retry each hold their own clause.
+    "scanengine/stages/tls.py": {
+        "_mass_call": [["QuietRefused"]],
+        "_retry": [["QuietRefused"]],
+        "_sequential": [["QuietRefused"]],
+    },
+    # 624d1: naabu, the nmap-only path, confirm and both extra calls; `_recall_after` and `_extra_after`
+    # hold the re-call's second refusal.
+    "scanengine/stages/ports.py": {
+        "_confirm": [["Refused"]],
+        "_confirm_one": [["QuietRefused"]],
+        "_extra_after": [["QuietRefused"]],
+        "_naabu_extra": [["QuietRefused"]],
+        "_naabu_then_nmap": [["QuietRefused"]],
+        "_nmap_extra": [["QuietRefused"]],
+        "_nmap_only": [["QuietRefused"]],
+        "_recall_after": [["QuietRefused"]],
+    },
     "scanengine/stages/login.py": {"run": [["Refused"]]},
     "scanengine/pipeline.py": {
         "_apply_recorded": [["Exception"]],
@@ -357,7 +375,13 @@ ALLOW = {
         "_vulns_stage": [["Exception"], ["Exception"]],
         "run_pipeline": [["Exception"], ["Exception"]],
     },
-    "scanengine/stages/web.py": {"run": [["BaseException"], ["Exception"]]},
+    # 624d1: both httpx calls (in `run`) and nuclei (in `run.call`) hold their own clause; `_recall_after`
+    # holds the re-call's second refusal. The pool's abort stays `run`'s broad clause as on main.
+    "scanengine/stages/web.py": {
+        "_recall_after": [["QuietRefused"]],
+        "run": [["QuietRefused"], ["QuietRefused"], ["Exception"], ["BaseException"]],
+        "run.call": [["QuietRefused"]],
+    },
 }
 
 
@@ -419,16 +443,38 @@ def test_3c_no_handler_in_the_classifier_swallows_a_refusal():
             assert "Refused" not in kinds and "QuietRefused" not in kinds, (function, kinds)
 
 
-def test_3c_the_c2_part_adds_no_self_fix_clause_at_a_stage_site():
-    """The allow-list pin above exists so 624d must come back to it: until that part, a stage site
-    has no `except QuietRefused`."""
+# 624d1 (§4.3, spec §9.3c(c)): the site that holds each `except QuietRefused` and re-calls or drops.
+# A one-target call does not re-call, but it must still not fall to the site's broad clause.
+QUIET_REFUSED_SITES = {
+    "scanengine/stages/tls.py": {"_mass_call", "_sequential", "_retry"},
+    "scanengine/stages/ports.py": {"_confirm_one", "_naabu_extra", "_naabu_then_nmap", "_nmap_extra",
+                                  "_nmap_only"},
+    "scanengine/stages/web.py": {"run", "run.call"},
+}
+
+
+def test_3c_every_quiet_refused_site_has_its_own_clause_before_the_broad_one():
+    """624d1: every self-fix action (re-call, drop) sits in its own `except QuietRefused` clause, and
+    where the same `try` also has a broad refusal clause the QuietRefused one comes first, so main's
+    handling of every other refusal is untouched. (The second refusal is handled inside the re-call
+    helper; the site's own clause is what keeps the race out of the broad clause.)"""
     root = Path(__file__).resolve().parents[1]
-    for name in ALLOW:
+    for name, expected in QUIET_REFUSED_SITES.items():
         tree = ast.parse((root / name).read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ExceptHandler) and node.type is not None:
-                names = {n.id for n in ast.walk(node.type) if isinstance(n, ast.Name)}
-                assert "QuietRefused" not in names, name
+        got = handlers_by_function(root / name)
+        for function in expected:
+            assert any("QuietRefused" in kinds for kinds in got.get(function, ())), (name, function)
+        for node in ast.walk(tree):                # source order is node.handlers' order
+            if not isinstance(node, ast.Try):
+                continue
+            kinds = [{"<bare>"} if h.type is None else
+                     {n.id if isinstance(n, ast.Name) else n.attr for n in ast.walk(h.type)
+                      if isinstance(n, (ast.Name, ast.Attribute))}
+                     for h in node.handlers]
+            quiet = [i for i, k in enumerate(kinds) if "QuietRefused" in k]
+            broad = [i for i, k in enumerate(kinds)
+                     if k & (BROAD_REFUSAL_TYPES - {"QuietRefused"})]
+            assert not (quiet and broad) or max(quiet) < min(broad), (name, kinds)
 
 
 # --- carry C3: a device with any quiet address gets no deep step on a sibling ------------------------------------

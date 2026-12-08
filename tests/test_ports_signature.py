@@ -13,7 +13,8 @@ import pytest
 from helpers import FakeGuard, make_ctx, nmap_xml, tool_infos, xhost, xport
 from scanengine import autofragile, common_ports, rules
 from scanengine.engagement import load_profiles
-from scanengine.intensity import SCALE
+from scanengine.guard import QuietRefused
+from scanengine.intensity import SCALE, TODAY
 from scanengine.stages import ports
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
@@ -468,3 +469,95 @@ def test_the_address_list_is_a_count_nobody_prints():
     stage table reads); its count stays. The run page's twin (views.counts_text, app.js) went with that page (NEXT 458a)."""
     from scanengine.run import COUNTS_NOT_SHOWN
     assert "auto_fragile_fallback" in COUNTS_NOT_SHOWN and "auto_fragile_fallback_count" not in COUNTS_NOT_SHOWN
+
+
+# --- 624d1 (§4.3): the QuietRefused race at the ports stage's own call sites --------------------------
+
+QUIET_WORDS = "the device is quiet: no further checks"
+
+
+def refuse_once(guard, ip: str, quiet: set, tool: str, log: str | None = None, match=None):
+    """The gate's race: the first `tool` call with that log (and `match(args)`) marks `ip` quiet, as a
+    mark landing between the stage's filter and the vet, and is refused before any process starts."""
+    base = guard.handler
+    state = {"done": False}
+
+    def handler(t, args, lg):
+        if (not state["done"] and t == tool and (log is None or lg == log)
+                and (match is None or match(args))):
+            state["done"] = True
+            quiet.add(ip)
+            raise QuietRefused(f"{ip}: {QUIET_WORDS}")
+        return base(t, args, lg)
+    guard.handler = handler
+    guard.quiet_set = lambda: frozenset(quiet)
+    return state
+
+
+def hosts_in(args):
+    """The addresses a call names, whether bare argv (nmap) or one comma-joined -host value (naabu)."""
+    return [h for a in args for h in a.split(",") if h.startswith("192.0.2.")]
+
+
+def not_checked(result):
+    return result.counts.get("not_checked") or []
+
+
+def test_a_naabu_top_ports_race_drops_the_quiet_host_and_recalls_once(tmp_path):
+    setup(tmp_path)
+    guard = naabu_guard(tmp_path, extra_plays=())
+    quiet: set = set()
+    refuse_once(guard, A, quiet, "naabu", log="naabu.log")
+    result = run(tmp_path, guard, PROFILES["full"])
+    top = [args for tool, args in guard.calls
+           if tool == "naabu" and args[args.index("-o") + 1] == "naabu.json"]
+    assert len(top) == 2, top                                      # ONE re-call
+    assert A in top[0][top[0].index("-host") + 1].split(",")
+    assert A not in top[1][top[1].index("-host") + 1].split(",")
+    assert result.state == "done", result
+    assert {"item": A, "why": "quiet"} in not_checked(result)
+
+
+def test_a_nmap_only_top_ports_race_drops_the_quiet_host_and_recalls_once(tmp_path):
+    setup(tmp_path)
+    guard = nmap_guard(tmp_path, extra_plays=(0,), extra_found=())
+    quiet: set = set()
+    refuse_once(guard, A, quiet, "nmap", log="ports.log")
+    result = run(tmp_path, guard, PROFILES["full"], naabu=False)
+    top = [args for tool, args in guard.calls
+           if tool == "nmap" and args[args.index("-oX") + 1] == "ports.xml"]
+    assert len(top) == 2, top                                      # ONE re-call
+    assert A in hosts_in(top[0]) and A not in hosts_in(top[1])
+    assert result.state == "done", result
+    assert {"item": A, "why": "quiet"} in not_checked(result)
+
+
+def test_a_confirm_race_drops_the_quiet_host_and_keeps_its_naabu_ports_unconfirmed(tmp_path):
+    setup(tmp_path)
+    guard = naabu_guard(tmp_path, extra_plays=(0,))
+    quiet: set = set()
+    refuse_once(guard, A, quiet, "nmap", log="ports.log")          # one nmap slot: today's confirm call
+    result = run(tmp_path, guard, PROFILES["quick"], intensity=TODAY)
+    confirms = [args for tool, args in guard.calls if tool == "nmap"]
+    assert len(confirms) == 2, confirms                            # ONE re-call
+    assert A in hosts_in(confirms[0]) and A not in hosts_in(confirms[1])
+    assert result.state in ("done", "partial"), result
+    assert {"item": A, "why": "quiet"} in not_checked(result)
+    table = json.loads((tmp_path / "ports.json").read_text())
+    assert table[A] and all(p.get("unconfirmed") for p in table[A])   # never read as confirmed
+
+
+@pytest.mark.parametrize("naabu", [True, False], ids=["naabu-extra", "nmap-extra"])
+def test_an_extra_call_race_drops_the_quiet_host_and_recalls_once(tmp_path, naabu):
+    setup(tmp_path)
+    guard = (naabu_guard(tmp_path, extra_plays=(0,), extra_found=[]) if naabu
+             else nmap_guard(tmp_path, extra_plays=(0,), extra_found=()))
+    log = "naabu-extra.log" if naabu else "ports-extra.log"
+    quiet: set = set()
+    refuse_once(guard, A, quiet, "naabu" if naabu else "nmap", log=log)
+    result = run(tmp_path, guard, PROFILES["quick"], naabu=naabu)
+    extra = extra_calls(guard)
+    assert len(extra) == 2, extra                                  # ONE re-call
+    assert A in hosts_in(extra[0]) and A not in hosts_in(extra[1])
+    assert result.state == "done", result
+    assert {"item": A, "why": "quiet"} in not_checked(result)

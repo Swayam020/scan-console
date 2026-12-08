@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from helpers import NGINX_TEMPLATE, FakeGuard, make_ctx, make_scope, pass_tree, tool_infos, nuclei_pass_b
-from scanengine.guard import Stopped
+from scanengine.guard import QuietRefused, Stopped
 from scanengine.intensity import SCALE, TODAY, Intensity, resolve_intensity
 from scanengine.nuclei_pass_a import pass_a_template_paths
 from scanengine.stages import web
@@ -134,16 +134,36 @@ class Play:
                 self.now -= 1
 
 
-def run_web(tmp_path, play, names=(), intensity=SCALE, table=TABLE, tweak=None):
-    """`tweak(tree)` may change the fixture templates tree before the stage reads it."""
+def run_web(tmp_path, play, names=(), intensity=SCALE, table=TABLE, tweak=None, quiet=None):
+    """`tweak(tree)` may change the fixture templates tree before the stage reads it. `quiet`, a set,
+    is the guard's quiet set the play grows when its race lands (624d1)."""
     versions_json(tmp_path, table)
     guard = FakeGuard(tmp_path, handler=play)
+    if quiet is not None:
+        guard.quiet_set = lambda: frozenset(quiet)
     tree = pass_tree(tmp_path / "tpl")
     if tweak is not None:
         tweak(tree)
     ctx = make_ctx(tmp_path, guard, scope=SCOPE, names=names, profile={"nuclei": True},
                    tools=tool_infos("nuclei", "httpx"), intensity=intensity, templates_dir=tree)
     return guard, web.run(ctx)
+
+
+class RefuseOnce:
+    """624d1's race shape: the first `tool` call `match` accepts marks its address quiet and is refused
+    by the gate before any process; every later call is the wrapped play's. The mark lands between the
+    stage's filter and the vet, exactly as the guard's quiet gate sees it."""
+
+    def __init__(self, play, tool: str, ip: str, quiet: set, match=lambda args: True):
+        self.play, self.tool, self.ip, self.quiet, self.match = play, tool, ip, quiet, match
+        self.done = False
+
+    def __call__(self, tool, args, log):
+        if not self.done and tool == self.tool and self.match(args):
+            self.done = True
+            self.quiet.add(self.ip)
+            raise QuietRefused(f"{self.ip}: the device is quiet: no further checks")
+        return self.play(tool, args, log)
 
 
 def nuclei_calls(play):
@@ -692,3 +712,41 @@ def test_the_web_counts_record_the_template_filter(tmp_path):
     play = Play(tmp_path, tech_by_ip=TWO_TECH)
     _g, result = run_web_safety(tmp_path, play)
     assert result.counts["template_filter"] == outside_fetch.filter_id()
+
+
+# --- 624d1 (§4.3): the QuietRefused race at the web stage's httpx and nuclei sites, under today ----------------
+
+QUIET_IP = "192.0.2.7"
+
+
+def calls_with_log(guard, tool):
+    return [(args, log) for (t, args), log in zip(guard.calls, guard.logs) if t == tool]
+
+
+def test_today_httpx_plain_race_drops_the_quiet_url_and_recalls_once(tmp_path):
+    quiet: set = set()
+    play = RefuseOnce(Play(tmp_path), "httpx", QUIET_IP, quiet,
+                      match=lambda args: "-sni" not in args)
+    guard, result = run_web(tmp_path, play, names=((NAME, ("192.0.2.3", "192.0.2.4")),),
+                            intensity=TODAY, quiet=quiet)
+    plain = [args for args, _log in calls_with_log(guard, "httpx") if "-sni" not in args]
+    assert len(plain) == 2, plain                                     # ONE re-call
+    assert any(QUIET_IP in u for u in urls_of(plain[0]))
+    assert not any(QUIET_IP in u for u in urls_of(plain[1]))
+    assert result.state == "done", result
+    assert {"item": QUIET_IP, "why": "quiet"} in (result.counts.get("not_checked") or [])
+
+
+def test_today_nuclei_race_drops_the_quiet_url_and_recalls_once(tmp_path):
+    quiet: set = set()
+    play = RefuseOnce(Play(tmp_path), "nuclei", QUIET_IP, quiet,
+                      match=lambda args: any(QUIET_IP in str(a) for a in args))
+    guard, result = run_web(tmp_path, play, names=((NAME, ("192.0.2.3", "192.0.2.4")),),
+                            intensity=TODAY, quiet=quiet)
+    plain_a = [args for args, log in calls_with_log(guard, "nuclei")
+               if log == web.PASS_A_LOG and not nuclei_pass_b(args)]
+    assert len(plain_a) == 2, plain_a                                 # ONE re-call
+    assert any(QUIET_IP in u for u in urls_of(plain_a[0]))
+    assert not any(QUIET_IP in u for u in urls_of(plain_a[1]))
+    assert result.state == "done", result
+    assert {"item": QUIET_IP, "why": "quiet"} in (result.counts.get("not_checked") or [])
