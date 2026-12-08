@@ -541,6 +541,9 @@ def test_a_top_ports_race_that_quiets_every_host_makes_no_second_call(tmp_path):
     assert {r["item"] for r in not_checked(result)} == {A, B, C, D}
     assert all(r["why"] == "quiet" for r in not_checked(result))
     assert result.state == "done", result
+    # Review NIT-9: no address is written as an empty list ("listed, nothing open"); they are left
+    # out, exactly as main's quiet filter leaves its hosts out.
+    assert json.loads((tmp_path / "ports.json").read_text()) == {}
 
 
 def test_a_top_ports_re_call_that_times_out_fails_the_stage_and_never_escapes(tmp_path):

@@ -333,7 +333,9 @@ def _nmap_only(ctx: StageContext, ips: list[str], top: str, extra: list[int], fr
     except subprocess.TimeoutExpired:
         return StageResult("failed", reason=timeout_reason(NMAP_TIMEOUT)), None
     if not made:                     # 624d1: the race left no host to list; the stage goes on
-        result = _write({ip: [] for ip in ips}, ctx.run_dir)
+        # Review NIT-9: write no address at all, as main's quiet filter does (:137-144), never one as
+        # an empty list ("listed, nothing open"): nothing was listed for them.
+        result = _write({}, ctx.run_dir)
         result.counts["scanner"] = "nmap"
         if capped:
             result.counts["capped"] = CAPPED
@@ -424,7 +426,9 @@ def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bo
     except subprocess.TimeoutExpired:
         return StageResult("failed", reason=timeout_reason(NAABU_TIMEOUT)), None
     if not made:                     # 624d1: the race left no host to list; the stage goes on
-        result = _write({ip: [] for ip in ips}, ctx.run_dir)
+        # Review NIT-9: write no address at all, as main's quiet filter does (:137-144), never one as
+        # an empty list ("listed, nothing open"): nothing was listed for them.
+        result = _write({}, ctx.run_dir)
         result.counts["scanner"] = "naabu+nmap"
         return result, None
     if rc != 0:
