@@ -750,3 +750,43 @@ def test_today_nuclei_race_drops_the_quiet_url_and_recalls_once(tmp_path):
     assert not any(QUIET_IP in u for u in urls_of(plain_a[1]))
     assert result.state == "done", result
     assert {"item": QUIET_IP, "why": "quiet"} in (result.counts.get("not_checked") or [])
+
+
+# --- MINOR-3 (624d1): a today job whose Pass A was not run gets no Pass B ---------------------------
+
+class RefusePlainPassA(Play):
+    """The race at today's plain Pass A call: before the call runs it marks QUIET_IP quiet and takes
+    the clock past RECALL_FLOOR of the call's ceiling, so the re-call is not started (why no_time)."""
+
+    def __init__(self, run_dir, quiet, clock, **kw):
+        super().__init__(run_dir, **kw)
+        self.quiet, self.clock, self.refused = quiet, clock, False
+
+    def __call__(self, tool, args, log):
+        if not self.refused and tool == "nuclei" and log == web.PASS_A_LOG:
+            self.refused = True
+            self.quiet.add(QUIET_IP)
+            self.clock[0] += web.NUCLEI_TIMEOUT - 30    # under RECALL_FLOOR: no re-call
+            raise QuietRefused(f"{QUIET_IP}: the device is quiet: no further checks")
+        return super().__call__(tool, args, log)
+
+
+def test_today_a_job_whose_pass_a_was_not_run_gets_no_pass_b(tmp_path, monkeypatch):
+    """MINOR-3, review probe W2: the plain Pass A call's race leaves under 60 s of its ceiling, so no
+    re-call is made (its kept URLs read no_time) and, under today, that job's Pass B is not made
+    either (on main a failed Pass A never got one). The name job is unaffected: its Pass B runs."""
+    quiet: set = set()
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    play = RefusePlainPassA(tmp_path, quiet, clock)
+    guard, result = run_web(tmp_path, play, names=((NAME, ("192.0.2.3", "192.0.2.4")),),
+                            intensity=TODAY, quiet=quiet)
+    calls = calls_with_log(guard, "nuclei")
+    assert [log for _a, log in calls if log == web.PASS_A_LOG] == [web.PASS_A_LOG]   # no re-call
+    assert not [log for _a, log in calls if log == web.PASS_B_LOG]                    # no plain Pass B
+    assert f"web-pass-a-{NAME}.log" in [log for _a, log in calls]
+    assert f"web-pass-b-{NAME}.log" in [log for _a, log in calls]
+    rows = result.counts.get("not_checked") or []
+    assert {"item": "192.0.2.4", "why": "no_time"} in rows
+    assert {"item": QUIET_IP, "why": "quiet"} in rows
+    assert result.state == "done", result

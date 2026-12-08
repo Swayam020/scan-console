@@ -1168,6 +1168,10 @@ def run(ctx: StageContext) -> StageResult:
     def run_device(unit: list[_Job]) -> None:
         """One device's calls, one after another: every job's Pass A, then every job's Pass B."""
         failed = False
+        # MINOR-3 (624d1): under today a job whose Pass A was not run (the quiet race: no_time, quiet,
+        # quiet_refused) gets NO Pass B over the same unchecked URLs; on main a failed Pass A never got
+        # one either. Scale ends the whole device's turn below instead.
+        no_pass_b: set[int] = set()
         for job in unit:
             if abort.is_set():
                 return
@@ -1181,6 +1185,7 @@ def run(ctx: StageContext) -> StageResult:
             if not made:                    # 624d1: the quiet race ended this device's turn
                 if per_device:
                     return
+                no_pass_b.add(id(job))      # MINOR-3: this job's Pass A was not made: no Pass B
                 continue
             note_stops(job, asked, job.log_a, start, "A")
             if job.name is not None:
@@ -1198,6 +1203,8 @@ def run(ctx: StageContext) -> StageResult:
         for job in unit:
             if abort.is_set():
                 return
+            if id(job) in no_pass_b:        # MINOR-3: Pass A was not made for this job: no Pass B
+                continue
             if per_device and not fallback and id(job) not in pass_b and id(job) not in as_jobs:
                 continue
             ask = still_asked(job)
