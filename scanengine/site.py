@@ -880,7 +880,7 @@ def _listen_read(value, f, text: str) -> bool:
 
 SELF_FIX_MODES = ("off", "record", "on")
 
-_SELF_FIX_KEY = re.compile(r"^self_fix\b.*$", re.MULTILINE)
+_SELF_FIX_KEY = re.compile(r"""^(?:\?[ \t]*)?["']?self_fix["']?[ \t]*(?::.*|#.*)?$""", re.MULTILINE)
 # a quoted or bare word; C2: the raw word `on` is read as on whatever YAML made of it
 _SELF_FIX_LINE = re.compile(
     r"""\Aself_fix:[ \t]*(?:'(off|record|on)'|"(off|record|on)"|(off|record|on))[ \t]*(#.*)?\r?\Z""")

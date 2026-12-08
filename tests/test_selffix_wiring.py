@@ -468,3 +468,25 @@ def test_c3_a_quiet_address_keeps_its_whole_device_out_of_the_ports_step(tmp_pat
     assert set(table) == {C}
     for _tool, args in guard.calls:
         assert not any(A in str(arg) or B in str(arg) for arg in args)
+
+
+# --- NIT-1 (O23): an abort inside a stage still writes the self_fix record ---------------------------------------
+
+def test_a_stage_abort_still_writes_the_self_fix_record(tmp_path):
+    """NIT-1: KeyboardInterrupt in a stage must not leave `state.self_fix` a bare None. `finish()` runs
+    in run_pipeline's `finally`, so the record has the same shape a normal end writes (§8, schema 1.10)."""
+    run = setup(tmp_path)
+    ctx = make_ctx(run, FakeGuard(run))
+    ctx.site = record_site()
+
+    def abort(_ctx):
+        raise KeyboardInterrupt
+
+    state = new_state(["discover"])
+    with pytest.raises(KeyboardInterrupt):
+        run_pipeline(state, ctx, {}, {"discover": abort})
+    record = state.self_fix
+    assert isinstance(record, dict)
+    assert record["mode"] == "record" and record["observer"] == "ok"
+    assert {"mode", "start", "end", "quiet", "host_cuts", "cut_short", "not_checked",
+            "observed", "unattributed", "observer", "actions"} <= set(record)

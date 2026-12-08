@@ -16,8 +16,8 @@ import pytest
 
 from helpers import make_ctx
 from scanengine import pipeline
-from scanengine.estimate import TLS_S_PER_LONE, TLS_S_PER_MASS_WAVE, estimate, over_twice
-from scanengine.intensity import SCALE, TODAY
+from scanengine.estimate import TLS_S_PER_LONE, TLS_S_PER_MASS_WAVE, _MODELS, estimate, over_twice
+from scanengine.intensity import CEILINGS, KEYS, SCALE, TODAY, Intensity, clamp_to_ceiling
 from scanengine.pipeline import run_pipeline
 from scanengine.run import RUN_SCHEMA, RunState, StageState
 from scanengine.stages import StageResult
@@ -974,3 +974,34 @@ def test_vulns_large_host_count():
     """Old point: 62 hosts -> estimate is finite and > 10s (the old model gave 6s)."""
     est_62 = estimate("vulns", {"with_open": 62}, SCALE)
     assert est_62 is not None and est_62 > 10  # 10 + 62*0.2 = 22.4s
+
+
+# --- NIT-5 (624c2 r3): every model reads the intensity through a clamping helper --------------------------------
+
+ESTIMATE_COUNTS = {
+    "discover": {"targets": 254},
+    "ports": {"hosts": 75, "ports": 1000, "naabu": True},
+    "versions": {"with_open": 54},
+    "web": {"with_open": 54, "web_split": True},
+    "tls": {"with_open": 54},
+    "fragile": {"infrastructure": 4, "embedded": 6, "truly_fragile": 2,
+                "probed_ports": 20, "tls_ports": 4},
+    "report": {"devices": 60},
+    "vulns": {"with_open": 54},
+    "winreg": {"hosts": 4, "timeout_s": 60},
+}
+
+
+@pytest.mark.parametrize("stage", sorted(_MODELS))
+def test_every_model_estimates_the_same_before_and_after_the_ceiling_clamp(stage):
+    """NIT-5: the `off` == main equality rests on every model reading the intensity only through a
+    clamping helper (slots_of, nuclei_rl, naabu_rate, nmap_lone_rate, tls_parallel_of). Pin it:
+    estimate(x) == estimate(clamp_to_ceiling(x)) for an over-ceiling, a partial and the two presets."""
+    over = replace(SCALE, **{key: CEILINGS[key] + 100 for key in KEYS})
+    partial = Intensity(preset="scale", web_rps=10, port_rate=25)
+    counts = ESTIMATE_COUNTS[stage]
+    for intensity in (SCALE, TODAY, over, partial):
+        raw = estimate(stage, counts, intensity)
+        assert raw is not None, (stage, intensity)
+        clamped, _notes = clamp_to_ceiling(intensity)
+        assert raw == estimate(stage, counts, clamped), (stage, intensity)

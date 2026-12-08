@@ -783,12 +783,19 @@ def test_12_record_only_input_and_unknown_rows_never_reach_the_client_report():
 
 
 def test_nit5_junk_types_are_never_printed():
-    """NIT-5: `cut_short`, a quiet entry's `stage`, and an action's `at` and `changes` are checked
-    before they are printed; a wrong type prints nothing rather than raising or naming a field."""
+    """NIT-5/NIT-2: `cut_short`, a quiet key or entry, a quiet entry's `signals`, and an action's `at`,
+    `changes` and `signals` are checked before they are printed; a wrong type or a non-canonical
+    address prints nothing rather than raising or naming a field."""
     record = {"mode": "on",
               "quiet": {"192.0.2.10": {"stage": 7, "cause": "device", "signals": {}},
-                        "192.0.2.11": {"stage": 7, "cause": "link", "signals": {}}},
-              "cut_short": ["192.0.2.12", 7, None],
+                        "192.0.2.11": {"stage": 7, "cause": "link", "signals": {}},
+                        "192.0.2.007": {"stage": "web", "cause": "device",
+                                        "signals": {"no_answer": 2}},   # O29: non-canonical key
+                        "192.0.2.13": {"stage": "web", "cause": "device",
+                                       "signals": {"no_answer": "a"}},  # NIT-2: wrong value type
+                        7: {"stage": "web", "cause": "device",
+                            "signals": {"no_answer": 2}}},              # NIT-2: non-string key sorts
+              "cut_short": ["192.0.2.12", "192.0.2.007", 7, None],       # O29c: non-canonical entry
               "actions": [
                   {"n": 1, "action": "slowed", "stage": "web", "family": "web", "at": 5,
                    "signals": {"no_answer": 1}, "changes": {"web_rps": [800, 400]}, "acted": True},
@@ -796,7 +803,15 @@ def test_nit5_junk_types_are_never_printed():
                    "signals": {"no_answer": 1}, "changes": {"web_rps": ["800", "400"]}, "acted": True},
                   {"n": 3, "action": "slowed", "stage": "web", "family": "web", "at": "now",
                    "signals": {"no_answer": 1}, "changes": [800, 400], "acted": True},
-                  {"n": 4, "action": "not_retried", "result": 7, "acted": True}]}
+                  {"n": 4, "action": "not_retried", "result": 7, "acted": True},
+                  {"n": 5, "action": "slowed", "stage": "web", "family": "web", "at": "now",
+                   "signals": ["no_answer"], "changes": {"web_rps": [800, 400]}, "acted": True},
+                  {"n": 6, "action": "host_slowed", "ip": "192.0.2.10", "signals": 7,
+                   "acted": True},
+                  {"n": 7, "action": "slowed", "stage": "web", "family": "web", "at": "now",
+                   "signals": {"no_answer": "1"}, "changes": {"web_rps": [800, 400]}, "acted": True},
+                  {"n": 8, "action": "host_slowed", "ip": "192.0.2.10",
+                   "signals": {"no_answer": [1]}, "acted": True}]}     # NIT-2: junk signal values
     assert selffix.method_lines(record) == []
     assert selffix.gap_lines(record) == [
         "192.0.2.12: not fully checked: the scan stopped testing it early."]
@@ -944,6 +959,56 @@ def test_a_large_earlier_log_does_not_hide_the_calls_own_lines(tmp_path):
     assert not any(r["signal"] == "truncated" for r in record["observed"])
 
 
+# --- MINOR-1: a log not read whole is never a clean call (the device streak) -----------------------------------
+
+def _two_giveups_around(b, middle):
+    """Give-up, `middle` (a call fed between them), give-up: the actions show whether the middle call
+    reset the device's §4.5 streak. A reset leaves no quiet; no reset reaches quiet on the third call."""
+    args = ["-u", "http://192.0.2.10:80", "-json"]
+    give_up = GIVEUP.format(host="192.0.2.10", port=80)
+    b.model.start_stage("web")
+    b.feed("nuclei", args, text=give_up)
+    middle(b, args)
+    b.feed("nuclei", args, text=give_up)
+    return [r["action"] for r in b.finish()["actions"]]
+
+
+def test_a_truncated_read_never_resets_the_device_streak(tmp_path):
+    """MINOR-1: a slice past the cap is "unknown", not "clean". The truncated call neither resets the
+    streak nor marks the device quiet; the two give-ups around it still add up to a quiet mark."""
+    b = Bench(tmp_path)
+
+    def truncated(bench, args):
+        bench.feed("nuclei", args, text=GIVEUP.format(host="192.0.2.10", port=80)
+                   + "x" * (selffix.READ_CAP + 1))
+
+    assert _two_giveups_around(b, truncated) == ["host_slowed", "host_slowed", "quiet"]
+
+
+def test_an_unreadable_log_never_resets_the_device_streak(tmp_path):
+    """MINOR-1: an OSError read (a symlinked log is refused) is unknown too, never a clean call."""
+    b = Bench(tmp_path)
+    link = b.run / "link.log"
+    (b.run / "target.log").write_text(GIVEUP.format(host="192.0.2.10", port=80), encoding="utf-8")
+    link.symlink_to(b.run / "target.log")
+
+    def unreadable(bench, args):
+        bench.model.after("nuclei", args, link, 0, 0, None)
+
+    assert _two_giveups_around(b, unreadable) == ["host_slowed", "host_slowed", "quiet"]
+
+
+def test_a_whole_clean_log_still_resets_the_device_streak(tmp_path):
+    """PIN: a log read whole with no give-up is a clean call and does reset the streak, so the two
+    give-ups around it do not reach quiet (the MINOR-1 fix must not turn every call into "unknown")."""
+    b = Bench(tmp_path)
+
+    def clean(bench, args):
+        bench.feed("nuclei", args, text="")
+
+    assert _two_giveups_around(b, clean) == ["host_slowed", "host_slowed"]
+
+
 def test_an_httpx_output_file_outside_the_run_is_not_read(tmp_path):
     """PEN-M2: the -o path is the caller's arg, and a call that raised was never vetted; a path that
     resolves outside the run folder acts on nothing."""
@@ -965,3 +1030,71 @@ def test_an_httpx_call_without_an_exit_code_reads_no_output(tmp_path):
                                "port": 80, "status_code": 429}) + "\n")
     b.feed("httpx", ["-u", "http://192.0.2.10:80", "-o", "httpx.json"], rc=None)
     assert b.finish()["actions"] == []
+
+
+# --- MUST-1 and MINOR-2: every path that reads no log whole is unknown, never clean ---------------------------
+
+@pytest.mark.parametrize("tool,args", [
+    ("nuclei", ["-u", "http://192.0.2.10:80", "-json"]),
+    ("nmap", ["192.0.2.10"]),
+])
+def test_a_call_whose_log_path_is_none_never_resets_the_streak(tmp_path, tool, args):
+    """MUST-1: path is None when the pre-read's log_path raised (Observer.call). That is a failed read,
+    not "no log", so the call is unknown and the two give-ups around it still reach quiet."""
+    b = Bench(tmp_path)
+
+    def no_path(bench, _):
+        bench.model.after(tool, args, None, None, 0, None)
+
+    assert _two_giveups_around(b, no_path) == ["host_slowed", "host_slowed", "quiet"]
+
+
+def test_an_httpx_call_without_an_output_file_never_resets_the_streak(tmp_path):
+    """MINOR-2: an httpx call with no -o has no log to read whole; it is unknown, never clean."""
+    b = Bench(tmp_path)
+
+    def no_output(bench, _):
+        bench.feed("httpx", ["-u", "http://192.0.2.10:80"], rc=0)
+
+    assert _two_giveups_around(b, no_output) == ["host_slowed", "host_slowed", "quiet"]
+
+
+def test_an_httpx_call_without_an_exit_code_never_resets_the_streak(tmp_path):
+    """MINOR-2: no exit code means no normal finish and no read (PEN-M2); unknown, never clean."""
+    b = Bench(tmp_path)
+
+    def no_rc(bench, _):
+        bench.feed("httpx", ["-u", "http://192.0.2.10:80", "-o", "httpx.json"], rc=None)
+
+    assert _two_giveups_around(b, no_rc) == ["host_slowed", "host_slowed", "quiet"]
+
+
+def test_an_httpx_output_file_that_cannot_be_read_never_resets_the_streak(tmp_path):
+    """MINOR-2: an -o that is not a regular file is refused by the read rule; the call is unknown."""
+    b = Bench(tmp_path)
+
+    def unreadable(bench, _):
+        (bench.run / "httpx.json").mkdir()
+        bench.model.after("httpx", ["-u", "http://192.0.2.10:80", "-o", "httpx.json"], None, None, 0, None)
+
+    assert _two_giveups_around(b, unreadable) == ["host_slowed", "host_slowed", "quiet"]
+
+
+@pytest.mark.parametrize("tool,args,version", [
+    ("nuclei", ["-u", "http://192.0.2.10:80", "-json"], "2.0.0"),
+    ("nmap", ["192.0.2.10"], "7.00"),
+])
+def test_a_call_under_an_unchecked_version_never_resets_the_streak(tmp_path, tool, args, version):
+    """MINOR-2: a nuclei or nmap call under a version the give-up reader did not check returns before
+    reading its log; an empty log must not count as clean or the device streak resets unseen."""
+    b = Bench(tmp_path)
+
+    def unchecked(bench, _):
+        saved = bench.model._tools
+        bench.model._tools = {**TOOLS, tool: {"version": version}}
+        try:
+            bench.feed(tool, args, text="")
+        finally:
+            bench.model._tools = saved
+
+    assert _two_giveups_around(b, unchecked) == ["host_slowed", "host_slowed", "quiet"]
