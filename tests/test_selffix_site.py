@@ -102,3 +102,22 @@ def test_a_quoted_or_complex_second_key_with_a_null_is_refused(tmp_path, extra):
     raw_site(tmp_path, extra)
     with pytest.raises(SiteError, match=r"\(2 lines name it\)"):
         load_site("lab", root=tmp_path)
+
+
+@pytest.mark.parametrize("extra", [
+    "self_fix: on\n? self_fix  # c\n",      # NIT-4: a comment after YAML's complex key
+    "self_fix: on\n? 'self_fix' # c\n",     # NIT-4: the quoted complex key, also commented
+])
+def test_a_commented_complex_second_key_is_refused_naming_the_file(tmp_path, extra):
+    """NIT-4: the key recipe must allow a trailing comment, or the second key goes uncounted and the
+    file loads as record with the operator's `on` line silently dropped; the refusal names the file."""
+    raw_site(tmp_path, extra)
+    with pytest.raises(SiteError, match=r"site\.yml.*\(2 lines name it\)"):
+        load_site("lab", root=tmp_path)
+
+
+def test_a_key_marker_line_does_not_reach_the_next_line(tmp_path):
+    r"""NIT-4: `(?:\?\s*)` crossed a newline and refused `?\nself_fix: record`; a lone `?` is YAML's
+    explicit-key marker, so the next line's `record` loads as on base (and never as on)."""
+    raw_site(tmp_path, "?\nself_fix: record\n")
+    assert load_site("lab", root=tmp_path).self_fix == "record"
