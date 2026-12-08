@@ -66,7 +66,7 @@ import json
 from scanengine import giveups, webcarry, webgroup
 from scanengine.estimate import estimate as stage_estimate
 from scanengine.grammar import NUCLEI_RAW_KEYS
-from scanengine.guard import Stopped
+from scanengine.guard import QuietRefused, Stopped
 from scanengine.intensity import slots_of
 
 from scanengine.nuclei_pass_a import (
@@ -94,8 +94,10 @@ from scanengine.nuclei_pass_b import (
 from scanengine.parsers import httpx_pairs, jsonl, nuclei_line_ip, nuclei_lines
 from scanengine.run import private_mkdir
 from scanengine.scope import ip_key
-from scanengine.stages import (QUIET, StageContext, StageResult, confirmed_only, note_not_checked,
-                              quiet_snapshot, timeout_reason, unusable_reason, usable, without_quiet)
+from scanengine.stages import (QUIET, RECALL_FLOOR, StageContext, StageResult, confirmed_only,
+                              no_time_rows, note_not_checked, quiet_snapshot, recall_items,
+                              recall_left, recall_timeout, second_refusal_rows, timeout_reason,
+                              unusable_reason, usable, without_quiet)
 
 # 11434 Ollama, 7860 Gradio/Langflow, 8188 ComfyUI, 6274 MCP Inspector, 6333 Qdrant: the AI
 # services AI1 scans for by name, so a port number alone is enough to try HTTP on them (AI2).
@@ -623,6 +625,32 @@ def _pass_b_skips(run_dir: Path) -> int:
                for path in sorted(run_dir.glob(pattern)))
 
 
+def _recall_after(guard, tool: str, items, ip_of, args_of, log: str, started: float, timeout: float,
+                  rows_sink):
+    """624d1's QuietRefused race (§4.3), after a list call's FIRST refusal: re-read the quiet set, drop
+    those items (each row sent to `rows_sink`) and call ONCE more; a second QuietRefused sends its items
+    (quiet / quiet_refused) and makes no third call. Under RECALL_FLOOR seconds left of the original's
+    deadline the re-call is not started (items why no_time). Returns (rc, items, made): rc None when the
+    guard killed the re-call at its timeout; `made` False when no call was made at all, and `items` is
+    then empty."""
+    kept, rows = recall_items(guard, items, ip_of)
+    rows_sink(rows)
+    if not kept:                              # the race left nothing to call (n4)
+        return None, [], False
+    left = recall_left(started, timeout)
+    if left < RECALL_FLOOR:
+        rows_sink(no_time_rows(kept, ip_of))
+        return None, [], False
+    try:
+        return guard.call(tool, args_of(kept), log,
+                          timeout=recall_timeout(timeout, left)), kept, True
+    except QuietRefused:
+        rows_sink(second_refusal_rows(guard, kept, ip_of))
+        return None, [], False
+    except subprocess.TimeoutExpired:
+        return None, kept, True
+
+
 def run(ctx: StageContext) -> StageResult:
     nuclei = bool(ctx.profile.get("nuclei", False))
     httpx = usable(ctx, "httpx") is not None
@@ -682,16 +710,27 @@ def run(ctx: StageContext) -> StageResult:
     counts: dict = {"urls": len(plain_urls) + sum(len(g) for g in name_groups.values())}
     note_not_checked(counts, quiet_rows)            # NEXT 624b: the httpx lists' left-out addresses
     confirmed: dict[str, list[_NameProbe]] = {}     # name -> probes httpx answered (or, with no
+    def httpx_rows(rows) -> None:                   # 624d1: the race's rows into the stage's counts
+        note_not_checked(counts, rows)
     if httpx and (plain_urls or names_order):       # httpx, all of this name's candidates)
         name_files: list[tuple[str, Path, list[_NameProbe]]] = []
         if plain_urls:
-            args = [a for url in plain_urls for a in ("-u", url)] + \
-                [*HTTPX_FLAGS, "-o", "httpx.json"]
+            def plain_args(urls):
+                return [a for url in urls for a in ("-u", url)] + [*HTTPX_FLAGS, "-o", "httpx.json"]
+            started = time.monotonic()
             try:
-                rc = ctx.guard.call("httpx", args, "httpx.log", timeout=HTTPX_TIMEOUT)
+                rc = ctx.guard.call("httpx", plain_args(plain_urls), "httpx.log",
+                                    timeout=HTTPX_TIMEOUT)
+                made = True
+            except QuietRefused:            # the race: drop the quiet URLs, ONE re-call
+                rc, plain_urls, made = _recall_after(ctx.guard, "httpx", plain_urls, _url_ip,
+                                                     plain_args, "httpx.log", started,
+                                                     HTTPX_TIMEOUT, httpx_rows)
             except subprocess.TimeoutExpired:
+                rc, made = None, True
+            if made and rc is None:
                 return StageResult("failed", reason=timeout_reason(HTTPX_TIMEOUT), counts=counts)
-            if rc != 0:
+            if made and rc != 0:
                 return StageResult("failed", reason=f"httpx exited {rc}", counts=counts)
         for nm in names_order:      # one call per name: the guard lets a call name one host
             # NEXT 624b (§4.5, review r1 must-fix 4): re-read before each name call too: the stage's first read
@@ -701,11 +740,24 @@ def run(ctx: StageContext) -> StageResult:
             note_not_checked(counts, rows)
             if not probes:
                 continue
-            args = [a for p in probes for a in ("-u", p.ip_url)]
-            args += ["-H", f"Host: {nm}", "-sni", nm, *HTTPX_FLAGS, "-o", f"httpx-{nm}.json"]
+            def name_args(items, nm=nm):
+                args = [a for p in items for a in ("-u", p.ip_url)]
+                return args + ["-H", f"Host: {nm}", "-sni", nm, *HTTPX_FLAGS,
+                               "-o", f"httpx-{nm}.json"]
+            started = time.monotonic()
             try:
-                rc = ctx.guard.call("httpx", args, f"httpx-{nm}.log", timeout=HTTPX_TIMEOUT)
+                rc = ctx.guard.call("httpx", name_args(probes), f"httpx-{nm}.log",
+                                    timeout=HTTPX_TIMEOUT)
+                made = True
+            except QuietRefused:            # the race: drop the quiet probes, ONE re-call
+                rc, probes, made = _recall_after(ctx.guard, "httpx", probes, lambda p: p.ip,
+                                                 name_args, f"httpx-{nm}.log", started,
+                                                 HTTPX_TIMEOUT, httpx_rows)
             except subprocess.TimeoutExpired:
+                rc, made = None, True
+            if not made:            # the race left nothing to ask for this name: no file, no call
+                continue
+            if rc is None:
                 return StageResult("failed", reason=timeout_reason(HTTPX_TIMEOUT), counts=counts)
             if rc != 0:
                 return StageResult("failed", reason=f"httpx exited {rc}", counts=counts)
@@ -1007,12 +1059,28 @@ def run(ctx: StageContext) -> StageResult:
                 # (NEXT 58 e). An -as call (today, R18, PASSB-3) keeps main's argv exactly (R2).
                 + ["-jle", job.out_b] + (["-stats", "-si", "30"] if split else []) + ["-nc"])
 
-    def call(args: list[str], log: str) -> int | None:
-        """The call's exit code, or None when the guard killed it at NUCLEI_TIMEOUT."""
+    def nuclei_rows(rows) -> None:
+        """624d1: the race's not-checked rows into the stage's counts (threads report under the lock)."""
+        if not rows:
+            return
+        with lock:
+            note_not_checked(counts, rows)
+            ctx.report_counts(dict(counts))
+
+    def call(args_of, items, log: str) -> tuple[int | None, list, bool]:
+        """One nuclei call over `items` (rc, items asked, made). 624d1: its own `except QuietRefused`
+        drops the quiet items and re-calls ONCE (`_recall_after`). A None rc is the guard's kill at
+        NUCLEI_TIMEOUT; `made` False means no call was made (the quiet race left nothing, or a second
+        refusal), never a timeout."""
+        started = time.monotonic()
         try:
-            return ctx.guard.call("nuclei", args, log, timeout=NUCLEI_TIMEOUT)
+            rc = ctx.guard.call("nuclei", args_of(items), log, timeout=NUCLEI_TIMEOUT)
+            return rc, items, True
+        except QuietRefused:                # the race: drop the quiet URLs, ONE re-call
+            return _recall_after(ctx.guard, "nuclei", items, _url_ip, args_of, log, started,
+                                 NUCLEI_TIMEOUT, nuclei_rows)
         except subprocess.TimeoutExpired:
-            return None
+            return None, items, True
 
     # a failing call is that job's verdict, not a stop order for the rest of the run: every job of
     # the device runs whatever the earlier ones did, a failed name's partial lines are still renamed
@@ -1100,6 +1168,10 @@ def run(ctx: StageContext) -> StageResult:
     def run_device(unit: list[_Job]) -> None:
         """One device's calls, one after another: every job's Pass A, then every job's Pass B."""
         failed = False
+        # MINOR-3 (624d1): under today a job whose Pass A was not run (the quiet race: no_time, quiet,
+        # quiet_refused) gets NO Pass B over the same unchecked URLs; on main a failed Pass A never got
+        # one either. Scale ends the whole device's turn below instead.
+        no_pass_b: set[int] = set()
         for job in unit:
             if abort.is_set():
                 return
@@ -1109,8 +1181,13 @@ def run(ctx: StageContext) -> StageResult:
             if not ask:                     # NEXT 440: every socket it asks was given up on: no call at all
                 continue
             start = _size(ctx.run_dir / job.log_a)
-            rc = call(pass_a_args(job, ask), job.log_a)
-            note_stops(job, ask, job.log_a, start, "A")
+            rc, asked, made = call(lambda items, job=job: pass_a_args(job, items), ask, job.log_a)
+            if not made:                    # 624d1: the quiet race ended this device's turn
+                if per_device:
+                    return
+                no_pass_b.add(id(job))      # MINOR-3: this job's Pass A was not made: no Pass B
+                continue
+            note_stops(job, asked, job.log_a, start, "A")
             if job.name is not None:
                 _rename_held(ctx.guard, ctx.run_dir / job.out_a, job.probes)
             read_total(job)
@@ -1126,6 +1203,8 @@ def run(ctx: StageContext) -> StageResult:
         for job in unit:
             if abort.is_set():
                 return
+            if id(job) in no_pass_b:        # MINOR-3: Pass A was not made for this job: no Pass B
+                continue
             if per_device and not fallback and id(job) not in pass_b and id(job) not in as_jobs:
                 continue
             ask = still_asked(job)
@@ -1136,8 +1215,12 @@ def run(ctx: StageContext) -> StageResult:
                 with lock:
                     ran_b_logs.append(job.log_b)
             start = _size(ctx.run_dir / job.log_b)
-            rc = call(pass_b_args(job, ask), job.log_b)
-            note_stops(job, ask, job.log_b, start, "B")
+            rc, asked, made = call(lambda items, job=job: pass_b_args(job, items), ask, job.log_b)
+            if not made:                    # 624d1: the quiet race ended this device's turn
+                if per_device:
+                    return
+                continue
+            note_stops(job, asked, job.log_b, start, "B")
             if job.name is not None:
                 _rename_held(ctx.guard, ctx.run_dir / job.out_b, job.probes)
             with lock:

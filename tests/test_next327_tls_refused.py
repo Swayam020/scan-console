@@ -13,6 +13,7 @@ import pytest
 
 from helpers import FakeGuard, make_ctx, make_scope, tool_infos
 from scanengine import pipeline
+from scanengine.guard import QuietRefused
 from scanengine.intensity import SCALE, Intensity
 from scanengine.stages import tls
 from test_stages import TESTSSL_JSON
@@ -185,13 +186,16 @@ def play(tmp_path, bodies, killed=(), log=True, retry_answers=(), kill_line="Tes
 DB, ALT, WEB = "192.0.2.5:3306", "192.0.2.6:7070", "192.0.2.7:443"
 
 
-def judge(tmp_path, bodies, **kw):
+def judge(tmp_path, bodies, wrap=None, **kw):
     versions(tmp_path, {"192.0.2.5": [(3306, "mysql", "MySQL")], "192.0.2.6": [(7070, "realserver", "")],
                         "192.0.2.7": [(443, "https", "nginx")]})
     (tmp_path / "versions.json").write_text((tmp_path / "versions.json").read_text().replace(
         '"service": "realserver", "product": "", "version": "", "scripts": {}',
         '"service": "realserver", "product": "", "version": "", "scripts": {"ssl-cert": "x"}'))
     guard, seen = play(tmp_path, bodies, **kw)
+    if wrap is not None:                     # 624d1: the race this test injects into the guard's handler
+        quiet = wrap(guard)
+        guard.quiet_set = lambda: frozenset(quiet)
     return tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=MASS, scope=SCOPE)), seen
 
 
@@ -470,3 +474,66 @@ def test_r3_a_name_target_beside_a_mass_call_counts_its_skip(tmp_path):
     assert single == [f"{CDN}:3306"] and result.counts["mode"] == "parallel"
     assert result.counts["checked"] == 2 and result.counts["failed"] == 0 and result.counts["skipped"] == 1
     assert result.counts["skip_reasons"] == [f"{CDN_IP}:3306 {NOT_TLS_REASON}"]
+
+
+# --- 624d1 (§4.3): the QuietRefused race at the retry and the name single (via _sequential) -------------------
+
+def test_the_retry_race_is_not_checked_quiet_and_never_a_failure(tmp_path):
+    """A mark lands between the stage's filter and the retry's vet: the retried target reads "not
+    checked" (why quiet), the stage goes on, and the retry is never counted as tried or failed."""
+    quiet: set = set()
+    tried: list[str] = []
+
+    def wrap(guard):
+        base = guard.handler
+        state = {"done": False}
+
+        def handler(tool, args, log):
+            if not state["done"] and tool == "testssl" and args[-1] == ALT:
+                state["done"] = True
+                tried.append(args[-1])
+                quiet.add("192.0.2.6")
+                raise QuietRefused("192.0.2.6: the device is quiet: no further checks")
+            return base(tool, args, log)
+        guard.handler = handler
+        return quiet
+
+    result, _seen = judge(tmp_path, {ALT: KILLED_ROWS}, killed={ALT}, wrap=wrap)
+    assert tried == [ALT]                                 # the batch timed out on it: one retry asked, refused
+    assert result.state == "done", result
+    assert "retried" not in result.counts and result.counts["failed"] == 0
+    assert {"item": "192.0.2.6", "why": "quiet"} in (result.counts.get("not_checked") or [])
+
+
+def test_a_name_singles_race_is_not_checked_quiet_and_the_mass_targets_go_on(tmp_path):
+    """The name target is one testssl of its own (_sequential): its gate refusal is "not checked"
+    (why quiet), never a retry, and the mass targets beside it are still checked."""
+    from test_stages import CDN, CDN_IP, TLS_SCOPE
+    (tmp_path / "versions.json").write_text(json.dumps({
+        "192.0.2.4": {"ports": [{"port": 443, "proto": "tcp", "service": "https", "product": "", "version": "",
+                                 "scripts": {"ssl-cert": "x"}, "cert_sha1": None}], "hostscripts": {}},
+        "192.0.2.7": {"ports": [{"port": 443, "proto": "tcp", "service": "https", "product": "", "version": "",
+                                 "scripts": {"ssl-cert": "x"}, "cert_sha1": None}], "hostscripts": {}},
+        CDN_IP: {"ports": [{"port": 3306, "proto": "tcp", "service": "mysql", "product": "MySQL", "version": "",
+                            "scripts": {}, "cert_sha1": None}], "hostscripts": {}}}))
+    quiet: set = set()
+    single: list[str] = []
+
+    def handler(tool, args, log):
+        if tool == "testssl-mass":
+            for line in Path(args[args.index("--file") + 1]).read_text().splitlines():
+                toks = line.split(" ")
+                (tmp_path / toks[toks.index("--jsonfile") + 1]).write_text(TESTSSL_JSON)
+            return 0
+        single.append(args[-1])
+        quiet.add(CDN_IP)
+        raise QuietRefused(f"{CDN_IP}: the device is quiet: no further checks")
+
+    guard = FakeGuard(tmp_path, handler=handler)
+    guard.quiet_set = lambda: frozenset(quiet)
+    result = tls.run(make_ctx(tmp_path, guard, scope=TLS_SCOPE, names=((CDN, (CDN_IP,)),),
+                              tools=tool_infos("testssl"), intensity=MASS))
+    assert single == [f"{CDN}:3306"] and result.state == "done", result
+    assert result.counts["checked"] == 2 and result.counts["failed"] == 0   # the two mass targets
+    assert "retried" not in result.counts
+    assert {"item": CDN_IP, "why": "quiet"} in (result.counts.get("not_checked") or [])

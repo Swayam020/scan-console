@@ -69,18 +69,21 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 from xml.etree.ElementTree import ParseError
 
 from scanengine import autofragile
 from scanengine.grammar import Refused
-from scanengine.guard import Stopped
+from scanengine.guard import QuietRefused, Stopped
 from scanengine.intensity import slots_of
 from scanengine.parsers import jsonl, parse_naabu, parse_nmap
 from scanengine.scope import Scope, ip_key, parse_ipv4
-from scanengine.stages import (StageContext, StageResult, confirmed_only, note_not_checked,
-                               timeout_reason, usable, without_quiet, without_quiet_read)
+from scanengine.stages import (NO_TIME, QUIET_REFUSED, RECALL_FLOOR, StageContext, StageResult,
+                               confirmed_only, no_time_rows, note_not_checked, recall_items,
+                               recall_left, recall_timeout, second_refusal_rows, timeout_reason,
+                               usable, without_quiet, without_quiet_read)
 
 NMAP_TOP_MAX = 1000          # the nmap grammar's --top-ports ceiling
 CAPPED = f"full range needs naabu; nmap scanned the top {NMAP_TOP_MAX}"
@@ -227,30 +230,128 @@ def _drop_quiet(ctx: StageContext, ips: list[str], quiet_rows: list | None,
     return kept
 
 
+def _recall_after(ctx: StageContext, tool: str, items: list[str], args_of, log: str, started: float,
+                  timeout: float, rows_sink, **call_kw):
+    """624d1's QuietRefused race (§4.3), after a list call's FIRST refusal: re-read the quiet set, drop
+    those items (rows to `rows_sink`) and call ONCE more; a second QuietRefused sends its items (quiet /
+    quiet_refused) and makes no third call. Under RECALL_FLOOR seconds left of the original's deadline the
+    re-call is not started (items why no_time). Returns (rc, items, made): `made` False means no call was
+    made at all. A TimeoutExpired propagates to the caller, as `guard.call` raises it."""
+    kept, rows = recall_items(ctx.guard, items)
+    rows_sink(rows)
+    if not kept:                              # the race left nothing to call (n4)
+        return None, [], False
+    left = recall_left(started, timeout)
+    if left < RECALL_FLOOR:
+        rows_sink(no_time_rows(kept))
+        return None, [], False
+    try:
+        rc = ctx.guard.call(tool, args_of(kept), log, timeout=recall_timeout(timeout, left),
+                            **call_kw)
+        return rc, kept, True
+    except QuietRefused:
+        rows_sink(second_refusal_rows(ctx.guard, kept))
+        return None, [], False
+
+
+def _race_failure(why: str) -> str:
+    """Review MUST-1 (624d1): the signature ports were not listed because the race left no re-call to
+    make (why no_time or quiet_refused). The caller's `_fail_closed` / `_note_fragile` runs on this
+    string exactly as it would on main's failed call: a no-call that is not "every item went quiet"
+    must never read as a clean pass."""
+    return f"failed: {FALLBACK_REASON} (quiet race: {why})"
+
+
+def _extra_after(ctx: StageContext, tool: str, ips: list[str], make_attempt, started: float,
+                 timeout: float, retry_key: str, rows_sink, refused_try: int = 0,
+                 first_failure: str | None = None):
+    """624d1's QuietRefused race, after an extra call's FIRST refusal: drop the quiet items and call
+    ONCE more through the extra call's own retry (`_one_retry`), never a third. Returns (failed,
+    counts, ips_used): `failed` as `_one_retry` says; `ips_used` is what the returned call covered.
+
+    Review MUST-1: ONLY an empty `kept` (every item went quiet, each with its row) returns None, so the
+    stage goes on. Under RECALL_FLOOR left or a second QuietRefused return a failure naming the
+    signature ports (`_race_failure`), so the caller falls back exactly as on main.
+    Review MUST-2: a refusal on the retry (`refused_try` 1) gets its one call and NO further retry
+    (main's two tries), and `first_failure` keeps the first try's failure in the counts; a refusal on
+    the first try (`refused_try` 0) may keep the Z3 retry."""
+    kept, rows = recall_items(ctx.guard, ips)
+    rows_sink(rows)
+    if not kept:                              # every item quiet, with its row: the only None
+        return None, {}, []
+    left = recall_left(started, timeout)
+    if left < RECALL_FLOOR:
+        rows_sink(no_time_rows(kept))
+        return _race_failure(NO_TIME), {}, []
+    try:
+        failed, counts = _one_retry(tool, make_attempt(kept), recall_timeout(timeout, left),
+                                    retry_key, retries=0 if refused_try else 1,
+                                    seed=first_failure if refused_try else None)
+        return failed, counts, kept
+    except QuietRefused:
+        rows_sink(second_refusal_rows(ctx.guard, kept))
+        return _race_failure(QUIET_REFUSED), {}, []
+
+
+def _rows_sink(quiet_rows: list | None):
+    """The stage's not-checked list when it gave one; rows drop when it did not."""
+    return (lambda rows: None) if quiet_rows is None else quiet_rows.extend
+
+
+def _nmap_top_args(capped: bool, top: str, hosts: list[str]) -> list[str]:
+    return ["-sT", "-Pn", "-n", "--top-ports",
+            str(NMAP_TOP_MAX) if capped else top, "--max-retries", "1",
+            "--stats-every", "30s", *hosts, "-oX", "ports.xml"]
+
+
+def _naabu_args(top: str, privileged: bool, hosts: list[str]) -> list[str]:
+    return ["-host", ",".join(hosts), "-top-ports", top,
+            "-s", "s" if privileged else "c",
+            "-json", "-silent", "-nc", "-o", "naabu.json"]
+
+
 def _nmap_only(ctx: StageContext, ips: list[str], top: str, extra: list[int], frag: list[str],
                own: list[int], quiet_rows: list | None = None) -> tuple[StageResult, str | None]:
     # "full" is naabu's word; the grammar's -p would take 1-65535, but an unprivileged nmap
     # connect scan of every port on a /24 is the 12 Nov stall many times over, so it is capped
     capped = top == "full"
+
+    sink = _rows_sink(quiet_rows)
+    args_of = partial(_nmap_top_args, capped, top)
+
+    started = time.monotonic()
     try:
-        rc = ctx.guard.call("nmap", ["-sT", "-Pn", "-n", "--top-ports",
-                                     str(NMAP_TOP_MAX) if capped else top, "--max-retries", "1",
-                                     "--stats-every", "30s", *ips, "-oX", "ports.xml"],
-                            "ports.log", timeout=NMAP_TIMEOUT, exclusive=True)   # runs alone
+        rc = ctx.guard.call("nmap", args_of(ips), "ports.log", timeout=NMAP_TIMEOUT,
+                            exclusive=True)                            # runs alone
+        scanned, made = ips, True
+    except QuietRefused:                        # the race: drop the quiet hosts, ONE re-call
+        try:
+            rc, scanned, made = _recall_after(ctx, "nmap", ips, args_of, "ports.log", started,
+                                              NMAP_TIMEOUT, sink, exclusive=True)
+        except subprocess.TimeoutExpired:      # the re-call's own share of the budget ran out
+            return StageResult("failed", reason=timeout_reason(NMAP_TIMEOUT)), None
     except subprocess.TimeoutExpired:
         return StageResult("failed", reason=timeout_reason(NMAP_TIMEOUT)), None
+    if not made:                     # 624d1: the race left no host to list; the stage goes on
+        # Review NIT-9: write no address at all, as main's quiet filter does (:137-144), never one as
+        # an empty list ("listed, nothing open"): nothing was listed for them.
+        result = _write({}, ctx.run_dir)
+        result.counts["scanner"] = "nmap"
+        if capped:
+            result.counts["capped"] = CAPPED
+        return result, None
     if rc != 0:
         return StageResult("failed", reason=f"nmap exited {rc}"), None
     # the extra list (AI1 + the signature ports, Z3): a second call for those ports alone, its own
     # XML merged in by derive. `full` here is capped at the top 1000, so it gets the call too.
     # DQ1: on the addresses the site does not list fragile; the site-fragile ones get their own
     # call with the profile's and the site's ports alone (none: no call)
-    rest_ips = _split(ips, frag)
+    rest_ips = _split(scanned, frag)
     unreadable: list = []
     rest = _drop_quiet(ctx, rest_ips, quiet_rows, unreadable)
-    outcome = _nmap_extra(ctx, rest, extra, FIRST) if extra and rest else None
+    outcome = _nmap_extra(ctx, rest, extra, FIRST, quiet_rows) if extra and rest else None
     frag = _drop_quiet(ctx, frag, quiet_rows)          # must-fix 4: each extra call re-reads
-    frag_outcome = _nmap_extra(ctx, frag, own, FRAG) if own and frag else None
+    frag_outcome = _nmap_extra(ctx, frag, own, FRAG, quiet_rows) if own and frag else None
     result = derive(ctx.run_dir)
     result.counts["scanner"] = "nmap"
     if capped:
@@ -272,20 +373,28 @@ def _note_extra(result: StageResult, outcome, spec: _Extra = FIRST) -> str | Non
     return said if isinstance(said, str) else None
 
 
-def _one_retry(tool: str, attempt, timeout: float,
-               retry_key: str = FIRST.retry) -> tuple[str | None, dict]:
+def _one_retry(tool: str, attempt, timeout: float, retry_key: str = FIRST.retry,
+               retries: int = 1, seed: str | None = None) -> tuple[str | None, dict]:
     """Run `attempt(n, timeout)` (one guarded call, its exit code), once more if it exits non-zero
     (Z3), given only what the first try left of `timeout`; with under RETRY_FLOOR left, no retry. A
     timeout is final, never retried. So the two tries together never run past one `timeout`.
-    (None on success or "failed: <why>", counts: retry_key = the first try's failure)."""
+    (None on success or "failed: <why>", counts: retry_key = the first try's failure).
+
+    624d1 MUST-2: a QuietRefused on a try is not caught here: it reaches the caller's own race clause,
+    which reads `tried` (the `(n, rc)` each returned try appended) to know which try was refused and
+    so keep the earlier failure. `retries` 0 makes a single call (the re-call after a refused retry);
+    `seed` carries the first try's failure from before the race, so it stays in the counts and a
+    successful re-call still names the retry."""
     started = _clock()
     try:
         rc = attempt(0, timeout)
     except subprocess.TimeoutExpired:
-        return f"failed: {timeout_reason(timeout)}", {}
+        return f"failed: {timeout_reason(timeout)}", ({retry_key: seed} if seed is not None else {})
     if rc == 0:
-        return None, {}
-    first = f"{tool} exited {rc}"
+        return None, ({retry_key: seed} if seed is not None else {})
+    first = f"{tool} exited {rc}" if seed is None else seed
+    if retries < 1:                           # MUST-2: a refused retry gets one call, no retry
+        return f"failed: {tool} exited {rc}", {retry_key: first}
     left = timeout - (_clock() - started)
     if left < RETRY_FLOOR:
         return f"failed: {first}; no retry, {max(0, int(left))} s of the ceiling left", {}
@@ -301,16 +410,30 @@ def _one_retry(tool: str, attempt, timeout: float,
 def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bool,
                      extra: list[int], frag: list[str], own: list[int],
                      quiet_rows: list | None = None) -> tuple[StageResult, str | None]:
+    sink = _rows_sink(quiet_rows)
+    args_of = partial(_naabu_args, top, privileged)
+
+    started = time.monotonic()
     try:
-        rc = ctx.guard.call("naabu", ["-host", ",".join(ips), "-top-ports", top,
-                                      "-s", "s" if privileged else "c",
-                                      "-json", "-silent", "-nc", "-o", "naabu.json"],
-                            "naabu.log", timeout=NAABU_TIMEOUT)
+        rc = ctx.guard.call("naabu", args_of(ips), "naabu.log", timeout=NAABU_TIMEOUT)
+        listed, made = ips, True
+    except QuietRefused:                        # the race: drop the quiet hosts, ONE re-call
+        try:
+            rc, listed, made = _recall_after(ctx, "naabu", ips, args_of, "naabu.log", started,
+                                             NAABU_TIMEOUT, sink)
+        except subprocess.TimeoutExpired:      # the re-call's own share of the budget ran out
+            return StageResult("failed", reason=timeout_reason(NAABU_TIMEOUT)), None
     except subprocess.TimeoutExpired:
         return StageResult("failed", reason=timeout_reason(NAABU_TIMEOUT)), None
+    if not made:                     # 624d1: the race left no host to list; the stage goes on
+        # Review NIT-9: write no address at all, as main's quiet filter does (:137-144), never one as
+        # an empty list ("listed, nothing open"): nothing was listed for them.
+        result = _write({}, ctx.run_dir)
+        result.counts["scanner"] = "naabu+nmap"
+        return result, None
     if rc != 0:
         return StageResult("failed", reason=f"naabu exited {rc}"), None
-    wanted = set(ips)
+    wanted = set(listed)
     # only the addresses naabu was given: anything else in its file is not ours to hand on
     found = {ip: ps for ip, ps in parse_naabu(ctx.run_dir / "naabu.json").items() if ip in wanted}
     unparsed = jsonl(ctx.run_dir / "naabu.json")[1]
@@ -318,15 +441,16 @@ def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bo
     # way (AI1, Z3); `full` lists every port already and extra_ports gives it none. DQ1: on the
     # addresses the site does not list fragile; the site-fragile ones get their own call with the
     # profile's and the site's ports alone (none: no call), merged the same way
-    rest_ips = _split(ips, frag)
+    rest_ips = _split(listed, frag)
     unreadable: list = []
     rest = _drop_quiet(ctx, rest_ips, quiet_rows, unreadable)
-    outcome = _naabu_extra(ctx, rest, extra, privileged, found) if extra and rest else None
+    outcome = (_naabu_extra(ctx, rest, extra, privileged, found, FIRST, quiet_rows)
+               if extra and rest else None)
     # no extra list (`full` with naabu): every port was listed on every host, so the today split
     # of the confirmation buys nothing and main's one call stays (review m2)
     split = frag if extra else []
     frag = _drop_quiet(ctx, frag, quiet_rows)          # must-fix 4: each extra call re-reads
-    frag_outcome = (_naabu_extra(ctx, frag, own, privileged, found, FRAG)
+    frag_outcome = (_naabu_extra(ctx, frag, own, privileged, found, FRAG, quiet_rows)
                     if own and frag else None)
     failed_groups: list[dict] = []
     quiet_hosts: list[str] = []
@@ -379,6 +503,13 @@ def _confirm_argv(ports: list[int], hosts: list[str], out: str) -> list[str]:
             "--stats-every", "30s", *sorted(hosts, key=ip_key), "-oX", out]
 
 
+def _confirm_port_list(ask: list[str], ports: list[int], found: dict[str, list[int]],
+                       grouped: bool) -> list[int]:
+    """One confirmation call's port list: the group's shared list, or (one slot, re-built for the hosts
+    the quiet filter kept) the union of the kept hosts' open ports."""
+    return ports if grouped else sorted({p for ip in ask for p in found[ip]})
+
+
 def _confirm_calls(ctx: StageContext, found: dict[str, list[int]],
                    frag: list[str] = ()) -> list[tuple[list[int], str, str, list[str]]]:
     """(ports, log name, xml name, hosts) per confirmation call. With one nmap slot (`today`) it is main's
@@ -410,6 +541,40 @@ def _confirm_calls(ctx: StageContext, found: dict[str, list[int]],
              sorted(groups[key], key=ip_key)) for n, key in enumerate(sorted(groups))]
 
 
+def _confirm_one(ctx: StageContext, n: int, raw, found: dict[str, list[int]], grouped: bool,
+                 quiet_rows: list, lock, quiet_hosts: list) -> int | None:
+    """One confirmation group's job: re-read the quiet set, leave quiet hosts out, rebuild the argv (one
+    slot: the union of the kept hosts' ports), make no call when none is left. 624d1: its own
+    `except QuietRefused` drops the hosts the race marked and calls once more. Rows and the left-out
+    hosts are recorded under the lock; None is the no-call marker."""
+    ports, log, xml, hosts = raw[n]
+    kept, rows = without_quiet(ctx.guard, sorted(hosts, key=ip_key))
+    dropped = sorted(set(hosts) - set(kept), key=ip_key)
+    with lock:
+        quiet_rows.extend(rows)
+        quiet_hosts.extend(dropped)
+    if not kept:                          # every host of this group is quiet: no call (n4)
+        return None
+
+    def args_of(ask):
+        return _confirm_argv(_confirm_port_list(ask, ports, found, grouped), ask, xml)
+
+    def add_rows(rows) -> None:
+        with lock:
+            quiet_rows.extend(rows)
+
+    started = time.monotonic()
+    try:
+        rc = ctx.guard.call("nmap", args_of(kept), log, timeout=NMAP_TIMEOUT)
+        asked, made = kept, True
+    except QuietRefused:                  # the race: drop the quiet hosts, ONE re-call
+        rc, asked, made = _recall_after(ctx, "nmap", kept, args_of, log, started, NMAP_TIMEOUT,
+                                        add_rows)
+    with lock:                            # a host the race dropped is not confirmed: keep naabu's ports
+        quiet_hosts.extend(sorted(set(kept) - set(asked), key=ip_key))
+    return rc if made else None
+
+
 def _confirm(ctx: StageContext, found: dict[str, list[int]], frag: list[str] = (),
              quiet_rows: list | None = None):
     """Run the confirmation calls (concurrently, as many as the nmap slots; the guard's budget
@@ -427,32 +592,16 @@ def _confirm(ctx: StageContext, found: dict[str, list[int]], frag: list[str] = (
     raw = _confirm_calls(ctx, found, frag)
     grouped = slots_of(ctx.intensity, "nmap") > 1
     lock = threading.Lock()
+    quiet_rows = quiet_rows if quiet_rows is not None else []   # the stage always passes its list
     quiet_hosts: list[str] = []
     failed_groups: list[dict] = []
     failed: set[int] = set()
     results: dict[int, int | None] = {}
 
-    def one(n: int):
-        """One group's job: re-read the set, leave quiet hosts out, rebuild the argv (one slot: the union
-        of the kept hosts' ports), make no call when none is left. Rows and the left-out hosts are
-        recorded under the lock; None is the no-call marker."""
-        nonlocal quiet_rows
-        ports, log, xml, hosts = raw[n]
-        kept, rows = without_quiet(ctx.guard, sorted(hosts, key=ip_key))
-        dropped = sorted(set(hosts) - set(kept), key=ip_key)
-        with lock:
-            if quiet_rows is not None:
-                quiet_rows += rows
-            quiet_hosts.extend(dropped)
-        if not kept:                          # every host of this group is quiet: no call (n4)
-            return None
-        if not grouped:                       # one call: the union of what is left
-            ports = sorted({p for ip in kept for p in found[ip]})
-        return ctx.guard.call("nmap", _confirm_argv(ports, kept, xml), log, timeout=NMAP_TIMEOUT)
-
     pool = ThreadPoolExecutor(max_workers=max(1, min(slots_of(ctx.intensity, "nmap"), len(raw))))
     try:
-        futures = {n: pool.submit(one, n) for n in range(len(raw))}
+        futures = {n: pool.submit(_confirm_one, ctx, n, raw, found, grouped, quiet_rows, lock,
+                                  quiet_hosts) for n in range(len(raw))}
         for n, future in futures.items():
             try:
                 results[n] = future.result()
@@ -488,21 +637,43 @@ def _confirm(ctx: StageContext, found: dict[str, list[int]], frag: list[str] = (
 
 
 def _naabu_extra(ctx: StageContext, ips: list[str], extra: list[int], privileged: bool,
-                 found: dict[str, list[int]], spec: _Extra = FIRST):
+                 found: dict[str, list[int]], spec: _Extra = FIRST,
+                 quiet_rows: list | None = None):
     """An extra call (FIRST, or DQ1's FRAG on the site-fragile hosts) over `ips`, retried once on
     a non-zero exit, merged into `found` in place (only the addresses this call was given); (what
-    run.counts should say about it, the first try's failure when it was retried)."""
-    wanted = set(ips)
-    def attempt(n: int, timeout: float) -> int:
-        if n:                                        # a retry starts from no file, not the failed one's
-            (ctx.run_dir / spec.json).unlink(missing_ok=True)
-        return ctx.guard.call("naabu", ["-host", ",".join(ips), "-p", ",".join(map(str, extra)),
-                                        "-s", "s" if privileged else "c",
-                                        "-json", "-silent", "-nc", "-o", spec.json], spec.log,
-                              timeout=timeout)
-    failed, counts = _one_retry("naabu", attempt, NAABU_TIMEOUT, spec.retry)
+    run.counts should say about it, the first try's failure when it was retried). A QuietRefused
+    drops the quiet hosts and calls once more (624d1), recording them "not checked"."""
+    def attempt_for(hosts):
+        def attempt(n: int, timeout: float) -> int:
+            if n:                                    # a retry starts from no file, not the failed one's
+                (ctx.run_dir / spec.json).unlink(missing_ok=True)
+            rc = ctx.guard.call("naabu", ["-host", ",".join(hosts), "-p", ",".join(map(str, extra)),
+                                          "-s", "s" if privileged else "c",
+                                          "-json", "-silent", "-nc", "-o", spec.json], spec.log,
+                                timeout=timeout)
+            tried.append((n, rc))         # returned: a later refusal reads which try it was
+            return rc
+        return attempt
+
+    def sink(rows):
+        if quiet_rows is not None:
+            quiet_rows.extend(rows)
+
+    started = time.monotonic()
+    tried: list = []
+    try:
+        failed, counts = _one_retry("naabu", attempt_for(ips), NAABU_TIMEOUT, spec.retry)
+        used = ips
+    except QuietRefused:                     # the race: drop the quiet hosts, ONE re-call
+        refused_try = len(tried)             # the try the race refused (0 or 1)
+        first_failure = f"naabu exited {tried[0][1]}" if refused_try else None
+        failed, counts, used = _extra_after(ctx, "naabu", ips, attempt_for, started, NAABU_TIMEOUT,
+                                            spec.retry, sink, refused_try, first_failure)
     if failed is not None:                           # the top-N result stands; the caller decides
         return failed, counts
+    if not used:                                     # no call: never claim it found nothing
+        return None
+    wanted = set(used)
     unparsed = jsonl(ctx.run_dir / spec.json)[1]
     if unparsed:                    # a torn line may have held a signature port: not listed, then
         return f"failed: {unparsed} unparsed line(s)", counts | {spec.unparsed: unparsed}
@@ -512,30 +683,51 @@ def _naabu_extra(ctx: StageContext, ips: list[str], extra: list[int], privileged
     return sum(len(ps) for ps in more.values()), counts    # open ports, on this run's addresses only
 
 
-def _nmap_extra(ctx: StageContext, ips: list[str], extra: list[int], spec: _Extra = FIRST):
+def _nmap_extra(ctx: StageContext, ips: list[str], extra: list[int], spec: _Extra = FIRST,
+                quiet_rows: list | None = None):
     """The same call for the no-naabu path (retried once on a non-zero exit), into spec.xml
     (ports-extra.xml, or DQ1's ports-extra-fragile.xml); derive merges the XMLs. (count or
-    "failed: ...", the first try's failure when retried)."""
+    "failed: ...", the first try's failure when retried). A QuietRefused drops the quiet hosts and
+    calls once more (624d1), recording them "not checked"."""
     def set_aside() -> None:
         # whatever a failed call wrote is set aside, never merged by derive
         if (ctx.run_dir / spec.xml).exists():
             (ctx.run_dir / spec.xml).replace(ctx.run_dir / spec.xml_failed)
 
-    def attempt(_n: int, timeout: float) -> int:
-        try:
-            rc = ctx.guard.call("nmap", ["-sT", "-Pn", "-n", "-p", ",".join(map(str, extra)),
-                                         "--max-retries", "1", "--stats-every", "30s",
-                                         *ips, "-oX", spec.xml], spec.xml_log,
-                                timeout=timeout, exclusive=True)  # alone, after the top-ports call
-        except subprocess.TimeoutExpired:
-            set_aside()
-            raise
-        if rc != 0:
-            set_aside()
-        return rc
-    failed, counts = _one_retry("nmap", attempt, NMAP_TIMEOUT, spec.retry)
+    def attempt_for(hosts):
+        def attempt(_n: int, timeout: float) -> int:
+            try:
+                rc = ctx.guard.call("nmap", ["-sT", "-Pn", "-n", "-p", ",".join(map(str, extra)),
+                                             "--max-retries", "1", "--stats-every", "30s",
+                                             *hosts, "-oX", spec.xml], spec.xml_log,
+                                    timeout=timeout, exclusive=True)  # alone, after the top-ports call
+            except subprocess.TimeoutExpired:
+                set_aside()
+                raise
+            if rc != 0:
+                set_aside()
+            tried.append((_n, rc))        # returned: a later refusal reads which try it was
+            return rc
+        return attempt
+
+    def sink(rows):
+        if quiet_rows is not None:
+            quiet_rows.extend(rows)
+
+    started = time.monotonic()
+    tried: list = []
+    try:
+        failed, counts = _one_retry("nmap", attempt_for(ips), NMAP_TIMEOUT, spec.retry)
+        used = ips
+    except QuietRefused:                     # the race: drop the quiet hosts, ONE re-call
+        refused_try = len(tried)             # the try the race refused (0 or 1)
+        first_failure = f"nmap exited {tried[0][1]}" if refused_try else None
+        failed, counts, used = _extra_after(ctx, "nmap", ips, attempt_for, started, NMAP_TIMEOUT,
+                                            spec.retry, sink, refused_try, first_failure)
     if failed is not None:                            # the top-1000 result stands; the caller decides
         return failed, counts
+    if not used:                                      # no call: never claim it found nothing
+        return None
     if not (ctx.run_dir / spec.xml).exists():         # nmap wrote nothing: it found nothing
         return 0, counts
     try:

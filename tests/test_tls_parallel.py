@@ -14,7 +14,7 @@ import pytest
 from helpers import FakeGuard, make_ctx, make_scope, tool_infos
 from scanengine.budget import FAMILY, Budget
 from scanengine.grammar import GRAMMARS, Ctx, mass_targets_path
-from scanengine.guard import Guard, _call_ips
+from scanengine.guard import Guard, QuietRefused, _call_ips
 from scanengine.intensity import SCALE, TODAY, Intensity
 from scanengine.stages import tls
 from test_stages import (CDN, CDN_IP, SCANPROBLEM_ONLY, TESTSSL_JSON, name_tls_ctx, play_testssl,
@@ -208,6 +208,28 @@ def test_an_existing_targets_file_is_never_overwritten(tmp_path):
     result = run_mass(tmp_path, guard, seen)
     assert guard.calls == [] and result.state == "failed" and "already exists" in result.reason
     assert (tmp_path / "tls" / "targets.txt").read_text() == "old\n"
+
+
+def test_a_refused_file_that_cannot_be_renamed_fails_the_stage(tmp_path, monkeypatch):
+    """624d1: the refused call's targets file is kept by a rename before the one re-call. A rename
+    that fails is fatal: the stage fails loudly, makes no re-call, and the one path is still there."""
+    three_targets(tmp_path)
+
+    def refuse(tool, args, log):
+        raise QuietRefused("192.0.2.5: the device is quiet: no further checks")
+
+    guard, seen = play_mass(tmp_path)
+    guard.handler = refuse
+
+    def cannot(src, dst):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(tls.os, "rename", cannot)
+    result = run_mass(tmp_path, guard, seen)
+    assert result.state == "failed"
+    assert "could not keep the refused testssl targets file" in result.reason
+    assert len(guard.calls) == 1                          # no re-call after the fatal
+    assert (tmp_path / "tls" / "targets.txt").is_file()   # the rename failed: it is still there
 
 
 def test_a_symlink_at_targets_txt_is_not_followed(tmp_path):

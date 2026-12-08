@@ -1,5 +1,6 @@
 """Stage interface. A stage reads earlier stages' files from the run folder, calls tools only
 through ctx.guard, writes its own files, and returns a StageResult."""
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -73,6 +74,48 @@ def _split_quiet(quiet, items, ip_of):
             seen.add(ip)
             rows.append({"item": ip, "why": QUIET})
     return kept, rows
+
+
+# NEXT 624d1 (§4.3, spec r3 n2): the QuietRefused race. A `QuietRefused` is a mark that landed after the stage's
+# filter and before the guard's vet. A list call gets ONE re-call without the quiet items; a one-target call is
+# "not checked". The re-call shares the original call's deadline, and under RECALL_FLOOR seconds left it is not
+# started. `quiet` is the 624b word; the other two are the spec's (§4.3).
+QUIET_REFUSED = "quiet_refused"
+NO_TIME = "no_time"
+RECALL_FLOOR = 60             # a re-call with less than this of the original's deadline left is not started
+
+
+def recall_items(guard, items, ip_of=lambda item: item):
+    """A list call's first QuietRefused: (kept, rows). Re-read the guard's set, drop the quiet items and
+    record each why quiet (an unreadable set drops every item: fail closed, never probe)."""
+    return without_quiet(guard, items, ip_of)
+
+
+def second_refusal_rows(guard, items, ip_of=lambda item: item):
+    """A list call's re-call refused again: one row per item naming an address — `quiet` for an item the
+    re-read set holds, `quiet_refused` for the rest (the race alone refused it). An unreadable set reads
+    every item quiet (fail closed)."""
+    kept, rows = without_quiet(guard, items, ip_of)
+    for item in kept:
+        ip = ip_of(item)
+        if ip:
+            rows.append({"item": ip, "why": QUIET_REFUSED})
+    return rows
+
+
+def no_time_rows(items, ip_of=lambda item: item):
+    """The rows for a list call's re-call that was not started: under RECALL_FLOOR of the original was left."""
+    return [{"item": ip, "why": NO_TIME} for item in items if (ip := ip_of(item))]
+
+
+def recall_left(started: float, timeout: float) -> float:
+    """What is left of a call's deadline now (`time.monotonic`, so a test can patch the clock)."""
+    return timeout - (time.monotonic() - started)
+
+
+def recall_timeout(normal: float, left: float) -> float:
+    """A re-call's timeout: never longer than the normal call, never past the original's deadline."""
+    return min(normal, left)
 
 
 def note_not_checked(counts: dict, rows) -> None:

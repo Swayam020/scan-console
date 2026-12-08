@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from helpers import NGINX_TEMPLATE, FakeGuard, make_ctx, make_scope, pass_tree, tool_infos, nuclei_pass_b
-from scanengine.guard import Stopped
+from scanengine.guard import QuietRefused, Stopped
 from scanengine.intensity import SCALE, TODAY, Intensity, resolve_intensity
 from scanengine.nuclei_pass_a import pass_a_template_paths
 from scanengine.stages import web
@@ -134,16 +134,36 @@ class Play:
                 self.now -= 1
 
 
-def run_web(tmp_path, play, names=(), intensity=SCALE, table=TABLE, tweak=None):
-    """`tweak(tree)` may change the fixture templates tree before the stage reads it."""
+def run_web(tmp_path, play, names=(), intensity=SCALE, table=TABLE, tweak=None, quiet=None):
+    """`tweak(tree)` may change the fixture templates tree before the stage reads it. `quiet`, a set,
+    is the guard's quiet set the play grows when its race lands (624d1)."""
     versions_json(tmp_path, table)
     guard = FakeGuard(tmp_path, handler=play)
+    if quiet is not None:
+        guard.quiet_set = lambda: frozenset(quiet)
     tree = pass_tree(tmp_path / "tpl")
     if tweak is not None:
         tweak(tree)
     ctx = make_ctx(tmp_path, guard, scope=SCOPE, names=names, profile={"nuclei": True},
                    tools=tool_infos("nuclei", "httpx"), intensity=intensity, templates_dir=tree)
     return guard, web.run(ctx)
+
+
+class RefuseOnce:
+    """624d1's race shape: the first `tool` call `match` accepts marks its address quiet and is refused
+    by the gate before any process; every later call is the wrapped play's. The mark lands between the
+    stage's filter and the vet, exactly as the guard's quiet gate sees it."""
+
+    def __init__(self, play, tool: str, ip: str, quiet: set, match=lambda args: True):
+        self.play, self.tool, self.ip, self.quiet, self.match = play, tool, ip, quiet, match
+        self.done = False
+
+    def __call__(self, tool, args, log):
+        if not self.done and tool == self.tool and self.match(args):
+            self.done = True
+            self.quiet.add(self.ip)
+            raise QuietRefused(f"{self.ip}: the device is quiet: no further checks")
+        return self.play(tool, args, log)
 
 
 def nuclei_calls(play):
@@ -692,3 +712,131 @@ def test_the_web_counts_record_the_template_filter(tmp_path):
     play = Play(tmp_path, tech_by_ip=TWO_TECH)
     _g, result = run_web_safety(tmp_path, play)
     assert result.counts["template_filter"] == outside_fetch.filter_id()
+
+
+# --- 624d1 (§4.3): the QuietRefused race at the web stage's httpx and nuclei sites, under today ----------------
+
+QUIET_IP = "192.0.2.7"
+
+
+def calls_with_log(guard, tool):
+    return [(args, log) for (t, args), log in zip(guard.calls, guard.logs) if t == tool]
+
+
+def test_today_httpx_plain_race_drops_the_quiet_url_and_recalls_once(tmp_path):
+    quiet: set = set()
+    play = RefuseOnce(Play(tmp_path), "httpx", QUIET_IP, quiet,
+                      match=lambda args: "-sni" not in args)
+    guard, result = run_web(tmp_path, play, names=((NAME, ("192.0.2.3", "192.0.2.4")),),
+                            intensity=TODAY, quiet=quiet)
+    plain = [args for args, _log in calls_with_log(guard, "httpx") if "-sni" not in args]
+    assert len(plain) == 2, plain                                     # ONE re-call
+    assert any(QUIET_IP in u for u in urls_of(plain[0]))
+    assert not any(QUIET_IP in u for u in urls_of(plain[1]))
+    assert result.state == "done", result
+    assert {"item": QUIET_IP, "why": "quiet"} in (result.counts.get("not_checked") or [])
+
+
+def test_today_nuclei_race_drops_the_quiet_url_and_recalls_once(tmp_path):
+    quiet: set = set()
+    play = RefuseOnce(Play(tmp_path), "nuclei", QUIET_IP, quiet,
+                      match=lambda args: any(QUIET_IP in str(a) for a in args))
+    guard, result = run_web(tmp_path, play, names=((NAME, ("192.0.2.3", "192.0.2.4")),),
+                            intensity=TODAY, quiet=quiet)
+    plain_a = [args for args, log in calls_with_log(guard, "nuclei")
+               if log == web.PASS_A_LOG and not nuclei_pass_b(args)]
+    assert len(plain_a) == 2, plain_a                                 # ONE re-call
+    assert any(QUIET_IP in u for u in urls_of(plain_a[0]))
+    assert not any(QUIET_IP in u for u in urls_of(plain_a[1]))
+    assert result.state == "done", result
+    assert {"item": QUIET_IP, "why": "quiet"} in (result.counts.get("not_checked") or [])
+
+
+# --- MINOR-3 (624d1): a today job whose Pass A was not run gets no Pass B ---------------------------
+
+class RefusePlainPassA(Play):
+    """The race at today's plain Pass A call: before the call runs it marks QUIET_IP quiet and takes
+    the clock past RECALL_FLOOR of the call's ceiling, so the re-call is not started (why no_time)."""
+
+    def __init__(self, run_dir, quiet, clock, **kw):
+        super().__init__(run_dir, **kw)
+        self.quiet, self.clock, self.refused = quiet, clock, False
+
+    def __call__(self, tool, args, log):
+        if not self.refused and tool == "nuclei" and log == web.PASS_A_LOG:
+            self.refused = True
+            self.quiet.add(QUIET_IP)
+            self.clock[0] += web.NUCLEI_TIMEOUT - 30    # under RECALL_FLOOR: no re-call
+            raise QuietRefused(f"{QUIET_IP}: the device is quiet: no further checks")
+        return super().__call__(tool, args, log)
+
+
+def test_today_a_job_whose_pass_a_was_not_run_gets_no_pass_b(tmp_path, monkeypatch):
+    """MINOR-3, review probe W2: the plain Pass A call's race leaves under 60 s of its ceiling, so no
+    re-call is made (its kept URLs read no_time) and, under today, that job's Pass B is not made
+    either (on main a failed Pass A never got one). The name job is unaffected: its Pass B runs."""
+    quiet: set = set()
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    play = RefusePlainPassA(tmp_path, quiet, clock)
+    guard, result = run_web(tmp_path, play, names=((NAME, ("192.0.2.3", "192.0.2.4")),),
+                            intensity=TODAY, quiet=quiet)
+    calls = calls_with_log(guard, "nuclei")
+    assert [log for _a, log in calls if log == web.PASS_A_LOG] == [web.PASS_A_LOG]   # no re-call
+    assert not [log for _a, log in calls if log == web.PASS_B_LOG]                    # no plain Pass B
+    assert f"web-pass-a-{NAME}.log" in [log for _a, log in calls]
+    assert f"web-pass-b-{NAME}.log" in [log for _a, log in calls]
+    rows = result.counts.get("not_checked") or []
+    assert {"item": "192.0.2.4", "why": "no_time"} in rows
+    assert {"item": QUIET_IP, "why": "quiet"} in rows
+    assert result.state == "done", result
+
+
+# --- MINOR-5 (624d1): the race at the httpx name-call site and at scale's nuclei Pass B ------------
+
+def test_httpx_name_call_race_drops_the_quiet_probe_and_recalls_once(tmp_path):
+    """MINOR-5: the race at the name call's own httpx site (today): the quiet address's probe is left
+    out of the ONE re-call and read not checked, and the stage goes on."""
+    quiet: set = set()
+    play = RefuseOnce(Play(tmp_path), "httpx", "192.0.2.3", quiet,
+                      match=lambda args: "-sni" in args)
+    guard, result = run_web(tmp_path, play, names=((NAME, ("192.0.2.3", "192.0.2.4")),),
+                            intensity=TODAY, quiet=quiet)
+    name = [args for args, log in calls_with_log(guard, "httpx") if "-sni" in args]
+    assert len(name) == 2, name                                       # ONE re-call
+    assert any(ip_of(u) == "192.0.2.3" for u in urls_of(name[0]))
+    assert not any(ip_of(u) == "192.0.2.3" for u in urls_of(name[1]))
+    assert {"item": "192.0.2.3", "why": "quiet"} in (result.counts.get("not_checked") or [])
+    assert result.state == "done", result
+
+
+class RefuseDevicePassB(Play):
+    """The race at one scale device's Pass B call: before it runs it marks the device quiet and
+    refuses it. Every URL that call asked names that address, so the re-read leaves nothing to
+    re-call and the device's turn ends."""
+
+    def __init__(self, run_dir, quiet, ip, **kw):
+        super().__init__(run_dir, **kw)
+        self.quiet, self.refuse_ip, self.refused = quiet, ip, False
+
+    def __call__(self, tool, args, log):
+        if (not self.refused and tool == "nuclei" and nuclei_pass_b(args)
+                and log == f"nuclei/{self.refuse_ip}-b.log"):
+            self.refused = True
+            self.quiet.add(self.refuse_ip)
+            raise QuietRefused(f"{self.refuse_ip}: the device is quiet: no further checks")
+        return super().__call__(tool, args, log)
+
+
+def test_scale_a_device_pass_b_race_ends_its_turn_and_the_other_device_runs(tmp_path):
+    """MINOR-5: under scale a device's Pass B race is one attempt, no re-call (every URL it asked
+    names the quiet address); the device is read not checked, and the other device's Pass B runs."""
+    quiet: set = set()
+    play = RefuseDevicePassB(tmp_path, quiet, "192.0.2.4")
+    guard, result = run_web(tmp_path, play, table=TWO_DEVICES, quiet=quiet)
+    calls = calls_with_log(guard, "nuclei")
+    b4 = [args for args, log in calls if log == "nuclei/192.0.2.4-b.log"]
+    assert len(b4) == 1, b4                                           # no re-call
+    assert "nuclei/192.0.2.7-b.log" in [log for _a, log in calls]    # the other device's Pass B
+    assert {"item": "192.0.2.4", "why": "quiet"} in (result.counts.get("not_checked") or [])
+    assert result.state == "done", result

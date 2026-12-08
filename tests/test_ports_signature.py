@@ -6,6 +6,7 @@ and the stage ends partial. Synthetic RFC 5737 addresses only."""
 import json
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,8 @@ import pytest
 from helpers import FakeGuard, make_ctx, nmap_xml, tool_infos, xhost, xport
 from scanengine import autofragile, common_ports, rules
 from scanengine.engagement import load_profiles
-from scanengine.intensity import SCALE
+from scanengine.guard import QuietRefused
+from scanengine.intensity import SCALE, TODAY
 from scanengine.stages import ports
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
@@ -468,3 +470,243 @@ def test_the_address_list_is_a_count_nobody_prints():
     stage table reads); its count stays. The run page's twin (views.counts_text, app.js) went with that page (NEXT 458a)."""
     from scanengine.run import COUNTS_NOT_SHOWN
     assert "auto_fragile_fallback" in COUNTS_NOT_SHOWN and "auto_fragile_fallback_count" not in COUNTS_NOT_SHOWN
+
+
+# --- 624d1 (§4.3): the QuietRefused race at the ports stage's own call sites --------------------------
+
+QUIET_WORDS = "the device is quiet: no further checks"
+
+
+def refuse_once(guard, ip: str, quiet: set, tool: str, log: str | None = None, match=None):
+    """The gate's race: the first `tool` call with that log (and `match(args)`) marks `ip` quiet, as a
+    mark landing between the stage's filter and the vet, and is refused before any process starts."""
+    base = guard.handler
+    state = {"done": False}
+
+    def handler(t, args, lg):
+        if (not state["done"] and t == tool and (log is None or lg == log)
+                and (match is None or match(args))):
+            state["done"] = True
+            quiet.add(ip)
+            raise QuietRefused(f"{ip}: {QUIET_WORDS}")
+        return base(t, args, lg)
+    guard.handler = handler
+    guard.quiet_set = lambda: frozenset(quiet)
+    return state
+
+
+def hosts_in(args):
+    """The addresses a call names, whether bare argv (nmap) or one comma-joined -host value (naabu)."""
+    return [h for a in args for h in a.split(",") if h.startswith("192.0.2.")]
+
+
+def not_checked(result):
+    return result.counts.get("not_checked") or []
+
+
+def test_a_naabu_top_ports_race_drops_the_quiet_host_and_recalls_once(tmp_path):
+    setup(tmp_path)
+    guard = naabu_guard(tmp_path, extra_plays=())
+    quiet: set = set()
+    refuse_once(guard, A, quiet, "naabu", log="naabu.log")
+    result = run(tmp_path, guard, PROFILES["full"])
+    top = [args for tool, args in guard.calls
+           if tool == "naabu" and args[args.index("-o") + 1] == "naabu.json"]
+    assert len(top) == 2, top                                      # ONE re-call
+    assert A in top[0][top[0].index("-host") + 1].split(",")
+    assert A not in top[1][top[1].index("-host") + 1].split(",")
+    assert result.state == "done", result
+    assert {"item": A, "why": "quiet"} in not_checked(result)
+
+
+def test_a_top_ports_race_that_quiets_every_host_makes_no_second_call(tmp_path):
+    """624d1 n4: when the re-read leaves nothing to call, the stage makes no second call; every
+    refused host is recorded not checked (why quiet) and the stage goes on."""
+    setup(tmp_path)
+    guard = naabu_guard(tmp_path, extra_plays=())
+    quiet: set = set()
+    base = guard.handler
+
+    def handler(tool, args, log):
+        if tool == "naabu" and log == "naabu.log":
+            quiet.update(hosts_in(args))
+            raise QuietRefused(f"{A}: {QUIET_WORDS}")
+        return base(tool, args, log)
+
+    guard.handler = handler
+    guard.quiet_set = lambda: frozenset(quiet)
+    result = run(tmp_path, guard, PROFILES["full"])
+
+    assert len(guard.calls) == 1, guard.calls                  # no re-call, no confirm, no extra
+    assert {r["item"] for r in not_checked(result)} == {A, B, C, D}
+    assert all(r["why"] == "quiet" for r in not_checked(result))
+    assert result.state == "done", result
+    # Review NIT-9: no address is written as an empty list ("listed, nothing open"); they are left
+    # out, exactly as main's quiet filter leaves its hosts out.
+    assert json.loads((tmp_path / "ports.json").read_text()) == {}
+
+
+def test_a_top_ports_re_call_that_times_out_fails_the_stage_and_never_escapes(tmp_path):
+    """624d1: the one re-call runs under the same timeout handling as the first call — its timeout
+    is the stage's "failed: timed out", not a TimeoutExpired escaping ports.run."""
+    setup(tmp_path)
+    guard = naabu_guard(tmp_path, extra_plays=())
+    quiet: set = set()
+    base = guard.handler
+    seen: list = []
+
+    def handler(tool, args, log):
+        if tool == "naabu" and log == "naabu.log":
+            seen.append(args)
+            if len(seen) == 1:
+                quiet.add(B)
+                raise QuietRefused(f"{B}: {QUIET_WORDS}")
+            raise subprocess.TimeoutExpired("naabu", 1)
+        return base(tool, args, log)
+
+    guard.handler = handler
+    guard.quiet_set = lambda: frozenset(quiet)
+    result = run(tmp_path, guard, PROFILES["full"])
+
+    assert len(seen) == 2, seen                            # the one re-call
+    assert result.state == "failed" and "timed out after" in result.reason, result
+
+
+def test_a_nmap_only_top_ports_race_drops_the_quiet_host_and_recalls_once(tmp_path):
+    setup(tmp_path)
+    guard = nmap_guard(tmp_path, extra_plays=(0,), extra_found=())
+    quiet: set = set()
+    refuse_once(guard, A, quiet, "nmap", log="ports.log")
+    result = run(tmp_path, guard, PROFILES["full"], naabu=False)
+    top = [args for tool, args in guard.calls
+           if tool == "nmap" and args[args.index("-oX") + 1] == "ports.xml"]
+    assert len(top) == 2, top                                      # ONE re-call
+    assert A in hosts_in(top[0]) and A not in hosts_in(top[1])
+    assert result.state == "done", result
+    assert {"item": A, "why": "quiet"} in not_checked(result)
+
+
+def test_a_confirm_race_drops_the_quiet_host_and_keeps_its_naabu_ports_unconfirmed(tmp_path):
+    setup(tmp_path)
+    guard = naabu_guard(tmp_path, extra_plays=(0,))
+    quiet: set = set()
+    refuse_once(guard, A, quiet, "nmap", log="ports.log")          # one nmap slot: today's confirm call
+    result = run(tmp_path, guard, PROFILES["quick"], intensity=TODAY)
+    confirms = [args for tool, args in guard.calls if tool == "nmap"]
+    assert len(confirms) == 2, confirms                            # ONE re-call
+    assert A in hosts_in(confirms[0]) and A not in hosts_in(confirms[1])
+    assert result.state in ("done", "partial"), result
+    assert {"item": A, "why": "quiet"} in not_checked(result)
+    table = json.loads((tmp_path / "ports.json").read_text())
+    assert table[A] and all(p.get("unconfirmed") for p in table[A])   # never read as confirmed
+
+
+@pytest.mark.parametrize("naabu", [True, False], ids=["naabu-extra", "nmap-extra"])
+def test_an_extra_call_race_drops_the_quiet_host_and_recalls_once(tmp_path, naabu):
+    setup(tmp_path)
+    guard = (naabu_guard(tmp_path, extra_plays=(0,), extra_found=[]) if naabu
+             else nmap_guard(tmp_path, extra_plays=(0,), extra_found=()))
+    log = "naabu-extra.log" if naabu else "ports-extra.log"
+    quiet: set = set()
+    refuse_once(guard, A, quiet, "naabu" if naabu else "nmap", log=log)
+    result = run(tmp_path, guard, PROFILES["quick"], naabu=naabu)
+    extra = extra_calls(guard)
+    assert len(extra) == 2, extra                                  # ONE re-call
+    assert A in hosts_in(extra[0]) and A not in hosts_in(extra[1])
+    assert result.state == "done", result
+    assert {"item": A, "why": "quiet"} in not_checked(result)
+
+
+# --- the review's MUST-1 / MUST-2 shapes: a no-call that is NOT "every host quiet" fails closed ------
+# Review MUST-1: only an empty kept list may return None. A no_time or a second refusal must reach
+# _fail_closed exactly as main's failed call does, so D (only port 80: no 22/445/3389) is auto-fragile.
+# Review MUST-2: a refusal on the Z3 retry gets its one re-call and NO further retry (main's two tries).
+
+def race_plays(guard, plays, quiet):
+    """Each extra call plays the next entry: an exit code, or ("quiet", ip) = mark ip quiet and raise
+    the gate's QuietRefused before any process. Every other call is the guard's own handler. Returns
+    the list, so a test can assert a play was never reached."""
+    base = guard.handler
+    plays = list(plays)
+
+    def handler(tool, args, log):
+        if log in ("naabu-extra.log", "ports-extra.log"):
+            play = plays.pop(0)
+            if isinstance(play, tuple):
+                quiet.add(play[1])
+                raise QuietRefused(f"{play[1]}: {QUIET_WORDS}")
+            return play
+        return base(tool, args, log)
+    guard.handler = handler
+    guard.quiet_set = lambda: frozenset(quiet)
+    return plays
+
+
+def fallback_ips(result):
+    return [f["ip"] for f in result.counts.get("auto_fragile_fallback") or []]
+
+
+def test_an_extra_race_with_no_time_still_fails_closed(tmp_path, monkeypatch):
+    """MUST-1 P1: the signature extra call is refused (A quiet) and the clock is past the re-call's
+    floor, so none is made. It must not read as a clean pass: D is auto-fragile and the kept hosts
+    read no_time."""
+    setup(tmp_path)
+    guard = naabu_guard(tmp_path)
+    quiet: set = set()
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    race_plays(guard, [("quiet", A)], quiet)
+    window = guard.handler
+
+    def handler(tool, args, log):
+        if log == "naabu-extra.log":
+            clock[0] += ports.NAABU_TIMEOUT - 30      # less than RECALL_FLOOR left: no re-call
+        return window(tool, args, log)
+    guard.handler = handler
+    result = run(tmp_path, guard, PROFILES["quick"])
+    assert result.state == "partial", result
+    assert D in fallback_ips(result)
+    assert any(r["item"] == D and r["why"] == "no_time" for r in not_checked(result))
+    assert len(extra_calls(guard)) == 1                # the refused call only, no re-call
+
+
+def test_an_extra_race_refused_twice_still_fails_closed(tmp_path):
+    """MUST-1 P2: the extra call is refused (A quiet), the one re-call refused (B quiet): one re-call,
+    no third, and D is still auto-fragile."""
+    setup(tmp_path)
+    guard = naabu_guard(tmp_path)
+    quiet: set = set()
+    race_plays(guard, [("quiet", A), ("quiet", B)], quiet)
+    result = run(tmp_path, guard, PROFILES["quick"])
+    assert result.state == "partial", result
+    assert D in fallback_ips(result)
+    assert len(extra_calls(guard)) == 2                # the call and ONE re-call, never a third
+    assert {"item": A, "why": "quiet"} in not_checked(result)
+    assert {"item": B, "why": "quiet"} in not_checked(result)
+
+
+def test_a_nmap_extra_race_refused_twice_still_fails_closed(tmp_path):
+    """MUST-1 P5: the no-naabu path has no separate confirmation, so A/B/C keep their top-ports
+    listings and only D (no signature port) is the fallback."""
+    setup(tmp_path)
+    guard = nmap_guard(tmp_path)
+    quiet: set = set()
+    race_plays(guard, [("quiet", A), ("quiet", B)], quiet)
+    result = run(tmp_path, guard, PROFILES["quick"], naabu=False)
+    assert result.state == "partial", result
+    assert fallback_ips(result) == [D]
+
+
+def test_an_extra_race_on_the_retry_gives_one_call_no_retry_and_the_first_failure(tmp_path):
+    """MUST-1 P3 + MUST-2 P4: try 0 exits 1, the retry is refused (A quiet). The one re-call runs once
+    and is never retried (main's two processes at most), its failure keeps try 0's failure in the
+    counts, and D is auto-fragile."""
+    setup(tmp_path)
+    guard = naabu_guard(tmp_path)
+    quiet: set = set()
+    race_plays(guard, [1, ("quiet", A), 1, 1], quiet)   # the 4th play must never be reached
+    result = run(tmp_path, guard, PROFILES["quick"])
+    extra = extra_calls(guard)
+    assert len(extra) == 3, extra                       # try 0, the refused retry, the ONE re-call
+    assert result.counts["extra_retry"] == "naabu exited 1"   # try 0's failure stays
+    assert result.state == "partial" and D in fallback_ips(result)
