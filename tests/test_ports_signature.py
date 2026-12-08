@@ -542,6 +542,32 @@ def test_a_top_ports_race_that_quiets_every_host_makes_no_second_call(tmp_path):
     assert result.state == "done", result
 
 
+def test_a_top_ports_re_call_that_times_out_fails_the_stage_and_never_escapes(tmp_path):
+    """624d1: the one re-call runs under the same timeout handling as the first call — its timeout
+    is the stage's "failed: timed out", not a TimeoutExpired escaping ports.run."""
+    setup(tmp_path)
+    guard = naabu_guard(tmp_path, extra_plays=())
+    quiet: set = set()
+    base = guard.handler
+    seen: list = []
+
+    def handler(tool, args, log):
+        if tool == "naabu" and log == "naabu.log":
+            seen.append(args)
+            if len(seen) == 1:
+                quiet.add(B)
+                raise QuietRefused(f"{B}: {QUIET_WORDS}")
+            raise subprocess.TimeoutExpired("naabu", 1)
+        return base(tool, args, log)
+
+    guard.handler = handler
+    guard.quiet_set = lambda: frozenset(quiet)
+    result = run(tmp_path, guard, PROFILES["full"])
+
+    assert len(seen) == 2, seen                            # the one re-call
+    assert result.state == "failed" and "timed out after" in result.reason, result
+
+
 def test_a_nmap_only_top_ports_race_drops_the_quiet_host_and_recalls_once(tmp_path):
     setup(tmp_path)
     guard = nmap_guard(tmp_path, extra_plays=(0,), extra_found=())
