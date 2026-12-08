@@ -825,6 +825,13 @@ def acted(record) -> bool:
     return isinstance(record, dict) and record.get("mode") == "on"
 
 
+def _signals_of(value) -> dict | None:
+    """A signals mapping of whole counts, else None (NIT-2: a junk field prints nothing and never raises)."""
+    if not isinstance(value, dict) or not all(type(v) is int for v in value.values()):
+        return None
+    return value
+
+
 def _no_answer(signals) -> bool:
     return any(signals.get(key) for key in ("no_answer", "slow", "lossy"))
 
@@ -867,14 +874,14 @@ def method_lines(record) -> list[str]:
         if row.get("action") == "slowed" and row.get("family") in CUT_FAMILIES:
             changes = row.get("changes")
             if (not isinstance(row.get("at"), str) or not isinstance(changes, dict)
-                    or not isinstance(row.get("signals"), dict)):
+                    or _signals_of(row.get("signals")) is None):
                 continue                              # NIT-5/NIT-2: never print an unchecked field
             for key, moved in changes.items():
                 if (isinstance(moved, list) and len(moved) == 2
                         and type(moved[0]) in (int, float) and type(moved[1]) in (int, float)):
                     out.append(_family_sentence(row, key, moved[0], moved[1]))
     hosts = [r for r in rows if r.get("action") == "host_slowed" and isinstance(r.get("ip"), str)
-             and isinstance(r.get("signals"), dict)]
+             and _signals_of(r.get("signals")) is not None]
     if hosts:
         n = len({r["ip"] for r in hosts})
         tally = Counter()
@@ -903,7 +910,9 @@ def gap_lines(record, name_of=None) -> list[str]:
     name_of = name_of or (lambda ip: ip)
     quiet = record.get("quiet") if isinstance(record.get("quiet"), dict) else {}
     out = []
-    for ip, entry in sorted((ip, e) for ip, e in quiet.items() if isinstance(e, dict) and e.get("cause") != "link"):
+    for ip, entry in sorted(((ip, e) for ip, e in quiet.items()
+                             if isinstance(e, dict) and e.get("cause") != "link"),
+                            key=lambda item: str(item[0])):
         if not _canon_ip(ip) or not isinstance(entry.get("stage"), str):
             continue                                  # only a canonical address and a checked stage print
         if isinstance(entry.get("via"), str) and _canon_ip(entry["via"]):

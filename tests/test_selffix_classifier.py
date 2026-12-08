@@ -792,7 +792,9 @@ def test_nit5_junk_types_are_never_printed():
                         "192.0.2.007": {"stage": "web", "cause": "device",
                                         "signals": {"no_answer": 2}},   # O29: non-canonical key
                         "192.0.2.13": {"stage": "web", "cause": "device",
-                                       "signals": {"no_answer": "a"}}},  # NIT-2: wrong value type
+                                       "signals": {"no_answer": "a"}},  # NIT-2: wrong value type
+                        7: {"stage": "web", "cause": "device",
+                            "signals": {"no_answer": 2}}},              # NIT-2: non-string key sorts
               "cut_short": ["192.0.2.12", "192.0.2.007", 7, None],       # O29c: non-canonical entry
               "actions": [
                   {"n": 1, "action": "slowed", "stage": "web", "family": "web", "at": 5,
@@ -805,7 +807,11 @@ def test_nit5_junk_types_are_never_printed():
                   {"n": 5, "action": "slowed", "stage": "web", "family": "web", "at": "now",
                    "signals": ["no_answer"], "changes": {"web_rps": [800, 400]}, "acted": True},
                   {"n": 6, "action": "host_slowed", "ip": "192.0.2.10", "signals": 7,
-                   "acted": True}]}
+                   "acted": True},
+                  {"n": 7, "action": "slowed", "stage": "web", "family": "web", "at": "now",
+                   "signals": {"no_answer": "1"}, "changes": {"web_rps": [800, 400]}, "acted": True},
+                  {"n": 8, "action": "host_slowed", "ip": "192.0.2.10",
+                   "signals": {"no_answer": [1]}, "acted": True}]}     # NIT-2: junk signal values
     assert selffix.method_lines(record) == []
     assert selffix.gap_lines(record) == [
         "192.0.2.12: not fully checked: the scan stopped testing it early."]
