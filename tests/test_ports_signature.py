@@ -6,6 +6,7 @@ and the stage ends partial. Synthetic RFC 5737 addresses only."""
 import json
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -611,3 +612,82 @@ def test_an_extra_call_race_drops_the_quiet_host_and_recalls_once(tmp_path, naab
     assert A in hosts_in(extra[0]) and A not in hosts_in(extra[1])
     assert result.state == "done", result
     assert {"item": A, "why": "quiet"} in not_checked(result)
+
+
+# --- the review's MUST-1 shapes: a no-call that is NOT "every host quiet" fails closed -------------
+# Review MUST-1: only an empty kept list may return None. A no_time or a second refusal must reach
+# _fail_closed exactly as main's failed call does, so D (only port 80: no 22/445/3389) is auto-fragile.
+
+def race_plays(guard, plays, quiet):
+    """Each extra call plays the next entry: an exit code, or ("quiet", ip) = mark ip quiet and raise
+    the gate's QuietRefused before any process. Every other call is the guard's own handler. Returns
+    the list, so a test can assert a play was never reached."""
+    base = guard.handler
+    plays = list(plays)
+
+    def handler(tool, args, log):
+        if log in ("naabu-extra.log", "ports-extra.log"):
+            play = plays.pop(0)
+            if isinstance(play, tuple):
+                quiet.add(play[1])
+                raise QuietRefused(f"{play[1]}: {QUIET_WORDS}")
+            return play
+        return base(tool, args, log)
+    guard.handler = handler
+    guard.quiet_set = lambda: frozenset(quiet)
+    return plays
+
+
+def fallback_ips(result):
+    return [f["ip"] for f in result.counts.get("auto_fragile_fallback") or []]
+
+
+def test_an_extra_race_with_no_time_still_fails_closed(tmp_path, monkeypatch):
+    """MUST-1 P1: the signature extra call is refused (A quiet) and the clock is past the re-call's
+    floor, so none is made. It must not read as a clean pass: D is auto-fragile and the kept hosts
+    read no_time."""
+    setup(tmp_path)
+    guard = naabu_guard(tmp_path)
+    quiet: set = set()
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    race_plays(guard, [("quiet", A)], quiet)
+    window = guard.handler
+
+    def handler(tool, args, log):
+        if log == "naabu-extra.log":
+            clock[0] += ports.NAABU_TIMEOUT - 30      # less than RECALL_FLOOR left: no re-call
+        return window(tool, args, log)
+    guard.handler = handler
+    result = run(tmp_path, guard, PROFILES["quick"])
+    assert result.state == "partial", result
+    assert D in fallback_ips(result)
+    assert any(r["item"] == D and r["why"] == "no_time" for r in not_checked(result))
+    assert len(extra_calls(guard)) == 1                # the refused call only, no re-call
+
+
+def test_an_extra_race_refused_twice_still_fails_closed(tmp_path):
+    """MUST-1 P2: the extra call is refused (A quiet), the one re-call refused (B quiet): one re-call,
+    no third, and D is still auto-fragile."""
+    setup(tmp_path)
+    guard = naabu_guard(tmp_path)
+    quiet: set = set()
+    race_plays(guard, [("quiet", A), ("quiet", B)], quiet)
+    result = run(tmp_path, guard, PROFILES["quick"])
+    assert result.state == "partial", result
+    assert D in fallback_ips(result)
+    assert len(extra_calls(guard)) == 2                # the call and ONE re-call, never a third
+    assert {"item": A, "why": "quiet"} in not_checked(result)
+    assert {"item": B, "why": "quiet"} in not_checked(result)
+
+
+def test_a_nmap_extra_race_refused_twice_still_fails_closed(tmp_path):
+    """MUST-1 P5: the no-naabu path has no separate confirmation, so A/B/C keep their top-ports
+    listings and only D (no signature port) is the fallback."""
+    setup(tmp_path)
+    guard = nmap_guard(tmp_path)
+    quiet: set = set()
+    race_plays(guard, [("quiet", A), ("quiet", B)], quiet)
+    result = run(tmp_path, guard, PROFILES["quick"], naabu=False)
+    assert result.state == "partial", result
+    assert fallback_ips(result) == [D]

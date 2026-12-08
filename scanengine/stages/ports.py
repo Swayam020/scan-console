@@ -80,10 +80,10 @@ from scanengine.guard import QuietRefused, Stopped
 from scanengine.intensity import slots_of
 from scanengine.parsers import jsonl, parse_naabu, parse_nmap
 from scanengine.scope import Scope, ip_key, parse_ipv4
-from scanengine.stages import (RECALL_FLOOR, StageContext, StageResult, confirmed_only, no_time_rows,
-                               note_not_checked, recall_items, recall_left, recall_timeout,
-                               second_refusal_rows, timeout_reason, usable, without_quiet,
-                               without_quiet_read)
+from scanengine.stages import (NO_TIME, QUIET_REFUSED, RECALL_FLOOR, StageContext, StageResult,
+                               confirmed_only, no_time_rows, note_not_checked, recall_items,
+                               recall_left, recall_timeout, second_refusal_rows, timeout_reason,
+                               usable, without_quiet, without_quiet_read)
 
 NMAP_TOP_MAX = 1000          # the nmap grammar's --top-ports ceiling
 CAPPED = f"full range needs naabu; nmap scanned the top {NMAP_TOP_MAX}"
@@ -254,27 +254,38 @@ def _recall_after(ctx: StageContext, tool: str, items: list[str], args_of, log: 
         return None, [], False
 
 
+def _race_failure(why: str) -> str:
+    """Review MUST-1 (624d1): the signature ports were not listed because the race left no re-call to
+    make (why no_time or quiet_refused). The caller's `_fail_closed` / `_note_fragile` runs on this
+    string exactly as it would on main's failed call: a no-call that is not "every item went quiet"
+    must never read as a clean pass."""
+    return f"failed: {FALLBACK_REASON} (quiet race: {why})"
+
+
 def _extra_after(ctx: StageContext, tool: str, ips: list[str], make_attempt, started: float,
                  timeout: float, retry_key: str, rows_sink):
     """624d1's QuietRefused race, after an extra call's FIRST refusal: drop the quiet items and call
     ONCE more through the extra call's own retry (`_one_retry`), never a third. Returns (failed,
-    counts, ips_used): `failed` as `_one_retry` says, or None when the race left nothing to call, so
-    the stage goes on; `ips_used` is what the returned call covered (empty = no call)."""
+    counts, ips_used): `failed` as `_one_retry` says; `ips_used` is what the returned call covered.
+
+    Review MUST-1: ONLY an empty `kept` (every item went quiet, each with its row) returns None, so the
+    stage goes on. Under RECALL_FLOOR left or a second QuietRefused return a failure naming the
+    signature ports (`_race_failure`), so the caller falls back exactly as on main."""
     kept, rows = recall_items(ctx.guard, ips)
     rows_sink(rows)
-    if not kept:
+    if not kept:                              # every item quiet, with its row: the only None
         return None, {}, []
     left = recall_left(started, timeout)
     if left < RECALL_FLOOR:
         rows_sink(no_time_rows(kept))
-        return None, {}, []
+        return _race_failure(NO_TIME), {}, []
     try:
         failed, counts = _one_retry(tool, make_attempt(kept), recall_timeout(timeout, left),
                                     retry_key)
         return failed, counts, kept
     except QuietRefused:
         rows_sink(second_refusal_rows(ctx.guard, kept))
-        return None, {}, []
+        return _race_failure(QUIET_REFUSED), {}, []
 
 
 def _rows_sink(quiet_rows: list | None):
