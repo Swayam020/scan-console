@@ -263,14 +263,18 @@ def _race_failure(why: str) -> str:
 
 
 def _extra_after(ctx: StageContext, tool: str, ips: list[str], make_attempt, started: float,
-                 timeout: float, retry_key: str, rows_sink):
+                 timeout: float, retry_key: str, rows_sink, refused_try: int = 0,
+                 first_failure: str | None = None):
     """624d1's QuietRefused race, after an extra call's FIRST refusal: drop the quiet items and call
     ONCE more through the extra call's own retry (`_one_retry`), never a third. Returns (failed,
     counts, ips_used): `failed` as `_one_retry` says; `ips_used` is what the returned call covered.
 
     Review MUST-1: ONLY an empty `kept` (every item went quiet, each with its row) returns None, so the
     stage goes on. Under RECALL_FLOOR left or a second QuietRefused return a failure naming the
-    signature ports (`_race_failure`), so the caller falls back exactly as on main."""
+    signature ports (`_race_failure`), so the caller falls back exactly as on main.
+    Review MUST-2: a refusal on the retry (`refused_try` 1) gets its one call and NO further retry
+    (main's two tries), and `first_failure` keeps the first try's failure in the counts; a refusal on
+    the first try (`refused_try` 0) may keep the Z3 retry."""
     kept, rows = recall_items(ctx.guard, ips)
     rows_sink(rows)
     if not kept:                              # every item quiet, with its row: the only None
@@ -281,7 +285,8 @@ def _extra_after(ctx: StageContext, tool: str, ips: list[str], make_attempt, sta
         return _race_failure(NO_TIME), {}, []
     try:
         failed, counts = _one_retry(tool, make_attempt(kept), recall_timeout(timeout, left),
-                                    retry_key)
+                                    retry_key, retries=0 if refused_try else 1,
+                                    seed=first_failure if refused_try else None)
         return failed, counts, kept
     except QuietRefused:
         rows_sink(second_refusal_rows(ctx.guard, kept))
@@ -366,20 +371,28 @@ def _note_extra(result: StageResult, outcome, spec: _Extra = FIRST) -> str | Non
     return said if isinstance(said, str) else None
 
 
-def _one_retry(tool: str, attempt, timeout: float,
-               retry_key: str = FIRST.retry) -> tuple[str | None, dict]:
+def _one_retry(tool: str, attempt, timeout: float, retry_key: str = FIRST.retry,
+               retries: int = 1, seed: str | None = None) -> tuple[str | None, dict]:
     """Run `attempt(n, timeout)` (one guarded call, its exit code), once more if it exits non-zero
     (Z3), given only what the first try left of `timeout`; with under RETRY_FLOOR left, no retry. A
     timeout is final, never retried. So the two tries together never run past one `timeout`.
-    (None on success or "failed: <why>", counts: retry_key = the first try's failure)."""
+    (None on success or "failed: <why>", counts: retry_key = the first try's failure).
+
+    624d1 MUST-2: a QuietRefused on a try is not caught here: it reaches the caller's own race clause,
+    which reads `tried` (the `(n, rc)` each returned try appended) to know which try was refused and
+    so keep the earlier failure. `retries` 0 makes a single call (the re-call after a refused retry);
+    `seed` carries the first try's failure from before the race, so it stays in the counts and a
+    successful re-call still names the retry."""
     started = _clock()
     try:
         rc = attempt(0, timeout)
     except subprocess.TimeoutExpired:
-        return f"failed: {timeout_reason(timeout)}", {}
+        return f"failed: {timeout_reason(timeout)}", ({retry_key: seed} if seed is not None else {})
     if rc == 0:
-        return None, {}
-    first = f"{tool} exited {rc}"
+        return None, ({retry_key: seed} if seed is not None else {})
+    first = f"{tool} exited {rc}" if seed is None else seed
+    if retries < 1:                           # MUST-2: a refused retry gets one call, no retry
+        return f"failed: {tool} exited {rc}", {retry_key: first}
     left = timeout - (_clock() - started)
     if left < RETRY_FLOOR:
         return f"failed: {first}; no retry, {max(0, int(left))} s of the ceiling left", {}
@@ -630,10 +643,12 @@ def _naabu_extra(ctx: StageContext, ips: list[str], extra: list[int], privileged
         def attempt(n: int, timeout: float) -> int:
             if n:                                    # a retry starts from no file, not the failed one's
                 (ctx.run_dir / spec.json).unlink(missing_ok=True)
-            return ctx.guard.call("naabu", ["-host", ",".join(hosts), "-p", ",".join(map(str, extra)),
-                                            "-s", "s" if privileged else "c",
-                                            "-json", "-silent", "-nc", "-o", spec.json], spec.log,
-                                  timeout=timeout)
+            rc = ctx.guard.call("naabu", ["-host", ",".join(hosts), "-p", ",".join(map(str, extra)),
+                                          "-s", "s" if privileged else "c",
+                                          "-json", "-silent", "-nc", "-o", spec.json], spec.log,
+                                timeout=timeout)
+            tried.append((n, rc))         # returned: a later refusal reads which try it was
+            return rc
         return attempt
 
     def sink(rows):
@@ -641,12 +656,15 @@ def _naabu_extra(ctx: StageContext, ips: list[str], extra: list[int], privileged
             quiet_rows.extend(rows)
 
     started = time.monotonic()
+    tried: list = []
     try:
         failed, counts = _one_retry("naabu", attempt_for(ips), NAABU_TIMEOUT, spec.retry)
         used = ips
     except QuietRefused:                     # the race: drop the quiet hosts, ONE re-call
+        refused_try = len(tried)             # the try the race refused (0 or 1)
+        first_failure = f"naabu exited {tried[0][1]}" if refused_try else None
         failed, counts, used = _extra_after(ctx, "naabu", ips, attempt_for, started, NAABU_TIMEOUT,
-                                            spec.retry, sink)
+                                            spec.retry, sink, refused_try, first_failure)
     if failed is not None:                           # the top-N result stands; the caller decides
         return failed, counts
     if not used:                                     # no call: never claim it found nothing
@@ -684,6 +702,7 @@ def _nmap_extra(ctx: StageContext, ips: list[str], extra: list[int], spec: _Extr
                 raise
             if rc != 0:
                 set_aside()
+            tried.append((_n, rc))        # returned: a later refusal reads which try it was
             return rc
         return attempt
 
@@ -692,12 +711,15 @@ def _nmap_extra(ctx: StageContext, ips: list[str], extra: list[int], spec: _Extr
             quiet_rows.extend(rows)
 
     started = time.monotonic()
+    tried: list = []
     try:
         failed, counts = _one_retry("nmap", attempt_for(ips), NMAP_TIMEOUT, spec.retry)
         used = ips
     except QuietRefused:                     # the race: drop the quiet hosts, ONE re-call
+        refused_try = len(tried)             # the try the race refused (0 or 1)
+        first_failure = f"nmap exited {tried[0][1]}" if refused_try else None
         failed, counts, used = _extra_after(ctx, "nmap", ips, attempt_for, started, NMAP_TIMEOUT,
-                                            spec.retry, sink)
+                                            spec.retry, sink, refused_try, first_failure)
     if failed is not None:                            # the top-1000 result stands; the caller decides
         return failed, counts
     if not used:                                      # no call: never claim it found nothing

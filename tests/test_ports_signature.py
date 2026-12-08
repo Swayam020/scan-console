@@ -614,9 +614,10 @@ def test_an_extra_call_race_drops_the_quiet_host_and_recalls_once(tmp_path, naab
     assert {"item": A, "why": "quiet"} in not_checked(result)
 
 
-# --- the review's MUST-1 shapes: a no-call that is NOT "every host quiet" fails closed -------------
+# --- the review's MUST-1 / MUST-2 shapes: a no-call that is NOT "every host quiet" fails closed ------
 # Review MUST-1: only an empty kept list may return None. A no_time or a second refusal must reach
 # _fail_closed exactly as main's failed call does, so D (only port 80: no 22/445/3389) is auto-fragile.
+# Review MUST-2: a refusal on the Z3 retry gets its one re-call and NO further retry (main's two tries).
 
 def race_plays(guard, plays, quiet):
     """Each extra call plays the next entry: an exit code, or ("quiet", ip) = mark ip quiet and raise
@@ -691,3 +692,18 @@ def test_a_nmap_extra_race_refused_twice_still_fails_closed(tmp_path):
     result = run(tmp_path, guard, PROFILES["quick"], naabu=False)
     assert result.state == "partial", result
     assert fallback_ips(result) == [D]
+
+
+def test_an_extra_race_on_the_retry_gives_one_call_no_retry_and_the_first_failure(tmp_path):
+    """MUST-1 P3 + MUST-2 P4: try 0 exits 1, the retry is refused (A quiet). The one re-call runs once
+    and is never retried (main's two processes at most), its failure keeps try 0's failure in the
+    counts, and D is auto-fragile."""
+    setup(tmp_path)
+    guard = naabu_guard(tmp_path)
+    quiet: set = set()
+    race_plays(guard, [1, ("quiet", A), 1, 1], quiet)   # the 4th play must never be reached
+    result = run(tmp_path, guard, PROFILES["quick"])
+    extra = extra_calls(guard)
+    assert len(extra) == 3, extra                       # try 0, the refused retry, the ONE re-call
+    assert result.counts["extra_retry"] == "naabu exited 1"   # try 0's failure stays
+    assert result.state == "partial" and D in fallback_ips(result)
