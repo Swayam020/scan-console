@@ -724,6 +724,10 @@ def _mass_call(ctx: StageContext, gctx, path: Path, items, parallel: int, tls_di
             try:                              # keep the refused call's own file, then free the one path
                 os.rename(path, tls_dir / f"targets-refused-{refused[0]}.txt")
             except OSError as exc:
+                # Review MINOR-4 [J]: the brief would have this round's items read "not checked" and the
+                # stage go on, but a failed rename is kept as a stage failure (fail closed): the refused
+                # file could not be kept and the one vetted path is not known free. The pen accepted
+                # this deviation in writing; no re-call is made.
                 return None, False, [], None, f"could not keep the refused testssl targets file: {exc}"
         if recalled:                          # a second QuietRefused: not checked, stage goes on, no third
             if quiet_rows is not None:
