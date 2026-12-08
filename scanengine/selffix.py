@@ -439,7 +439,7 @@ class Classifier:
         is recorded once and acts on nothing. None is "unknown", never a clean call (MINOR-1): a call whose
         log could not be read whole is never marked clean, so it cannot reset the device's streak."""
         if path is None:
-            return ""
+            return None                               # MUST-1: the pre-read's log_path raised; not "no log"
         try:
             data, truncated = _read_regular_since(Path(path), size if type(size) is int else 0, READ_CAP)
         except (OSError, TypeError):

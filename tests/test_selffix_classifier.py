@@ -1030,3 +1030,20 @@ def test_an_httpx_call_without_an_exit_code_reads_no_output(tmp_path):
                                "port": 80, "status_code": 429}) + "\n")
     b.feed("httpx", ["-u", "http://192.0.2.10:80", "-o", "httpx.json"], rc=None)
     assert b.finish()["actions"] == []
+
+
+# --- MUST-1: a call whose log path is None is unknown, never clean ---------------------------------------------
+
+@pytest.mark.parametrize("tool,args", [
+    ("nuclei", ["-u", "http://192.0.2.10:80", "-json"]),
+    ("nmap", ["192.0.2.10"]),
+])
+def test_a_call_whose_log_path_is_none_never_resets_the_streak(tmp_path, tool, args):
+    """MUST-1: path is None when the pre-read's log_path raised (Observer.call). That is a failed read,
+    not "no log", so the call is unknown and the two give-ups around it still reach quiet."""
+    b = Bench(tmp_path)
+
+    def no_path(bench, _):
+        bench.model.after(tool, args, None, None, 0, None)
+
+    assert _two_giveups_around(b, no_path) == ["host_slowed", "host_slowed", "quiet"]
