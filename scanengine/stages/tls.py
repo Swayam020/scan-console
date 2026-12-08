@@ -66,14 +66,18 @@ import math
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 
 from scanengine.grammar import (TESTSSL_LINE_TOKEN, TESTSSL_MASS_MAX_WAIT, TESTSSL_STARTTLS, Ctx,
                                 mass_line, mass_targets_path)
+from scanengine.guard import QuietRefused
 from scanengine.parsers import parse_httpx, parse_testssl
 from scanengine.scope import ip_key
-from scanengine.stages import (QUIET, StageContext, StageResult, confirmed_only, note_not_checked,
-                              quiet_snapshot, unusable_reason, usable, without_quiet)
+from scanengine.stages import (QUIET, RECALL_FLOOR, StageContext, StageResult, confirmed_only,
+                              no_time_rows, note_not_checked, quiet_snapshot, recall_items,
+                              recall_left, recall_timeout, second_refusal_rows, unusable_reason,
+                              usable, without_quiet)
 
 CHECKS = ("--protocols", "--vulnerable")
 TARGET_TIMEOUT = 300        # seconds per target; the guard kills the group past it
@@ -606,6 +610,10 @@ def _sequential(ctx: StageContext, start, issues: dict, errors: dict,
         try:
             rc = ctx.guard.call("testssl", _single_argv(stem, ip, port, proto, name),
                                 f"{stem}.log", timeout=TARGET_TIMEOUT)
+        except QuietRefused:                # the race: a one-target call is not checked, never a retry
+            if quiet_rows is not None:
+                quiet_rows.append({"item": ip, "why": QUIET})
+            continue
         except subprocess.TimeoutExpired:
             failed += 1
             continue
@@ -640,15 +648,21 @@ def _run_sequential(ctx: StageContext, todo, quiet_rows: list | None = None) -> 
     return _finish(ctx, todo, issues, checked, failed + failed_now, skipped + skipped_now, errors, skip_reasons)
 
 
-def _retry(ctx: StageContext, target, issues: dict) -> bool:
+def _retry(ctx: StageContext, target, issues: dict, quiet_rows: list | None = None):
     """A target the batch ran out of time on, given the one testssl it never had: its own call, its
     own timeout, and `<stem>.retry.json`, because the mass pass left <stem>.json and <stem>.log
-    behind and testssl refuses to overwrite either. True when that second call answered."""
+    behind and testssl refuses to overwrite either. True when that second call answered, False when
+    it did not, and QUIET when the quiet gate refused it (a one-target call: not checked, never a
+    failure): the row is recorded here."""
     ip, port, proto, name = target
     stem = f"{_stem(ip, port, name)}.retry"
     try:
         rc = ctx.guard.call("testssl", _single_argv(stem, ip, port, proto, name), f"{stem}.log",
                             timeout=TARGET_TIMEOUT)
+    except QuietRefused:                    # the race: one target, so "not checked", no second call
+        if quiet_rows is not None:
+            quiet_rows.append({"item": ip, "why": QUIET})
+        return QUIET
     except subprocess.TimeoutExpired:
         return False
     if not isinstance(rc, int) or rc >= 240:
@@ -674,6 +688,60 @@ def _sha256(path: Path) -> str | None:
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError:
         return None
+
+
+def _mass_call(ctx: StageContext, gctx, path: Path, items, parallel: int, tls_dir: Path,
+               quiet_rows: list | None, refused: list[int]):
+    """One round's testssl-mass call, with 624d1's QuietRefused race clause (§4.3): on the gate's refusal
+    rename the refused call's own file to `tls/targets-refused-<k>.txt` first (`_write_targets_file` is
+    O_EXCL, so the re-call needs the path free; `<k>` is unique per refused call), re-read the quiet set,
+    drop those items and call ONCE more. A second QuietRefused records its items "not checked" and the
+    round goes on with no call (never a third). Under RECALL_FLOOR seconds left of the original's deadline
+    the re-call is not started, its items "not checked" (why no_time).
+    Returns (rc, budget_out, called, written, fatal): `called` is what the returned call covered (empty
+    when no call was made); `written` is that call's file sha (None with `called` empty); `fatal` is the
+    reason the stage must fail loudly (a rename or write that did not hold), else None."""
+    timeout = mass_timeout(len(items), parallel)
+    started = time.monotonic()
+    recalled = False
+    while True:
+        text = "".join(mass_line(f"{ip}:{port}", proto, gctx) + "\n"
+                       for ip, port, proto, _name in items)
+        try:
+            _write_targets_file(path, text)
+        except FileExistsError:
+            return None, False, [], None, "tls/targets.txt already exists; not overwritten"
+        written = hashlib.sha256(text.encode("ascii")).hexdigest()
+        try:
+            rc = ctx.guard.call("testssl-mass",
+                                ["--quiet", "--file", str(path), "--mode", "parallel"],
+                                MASS_LOG, timeout=timeout)
+            return rc, False, items, written, None
+        except subprocess.TimeoutExpired:
+            return None, True, items, written, None
+        except QuietRefused:
+            refused[0] += 1
+            try:                              # keep the refused call's own file, then free the one path
+                os.rename(path, tls_dir / f"targets-refused-{refused[0]}.txt")
+            except OSError as exc:
+                return None, False, [], None, f"could not keep the refused testssl targets file: {exc}"
+        if recalled:                          # a second QuietRefused: not checked, stage goes on, no third
+            if quiet_rows is not None:
+                quiet_rows += second_refusal_rows(ctx.guard, items, lambda t: t[0])
+            return None, False, [], None, None
+        kept, rows = recall_items(ctx.guard, items, lambda t: t[0])
+        if quiet_rows is not None:
+            quiet_rows += rows
+        if not kept:                          # the race left nothing to call (n4)
+            return None, False, [], None, None
+        left = recall_left(started, timeout)
+        if left < RECALL_FLOOR:
+            if quiet_rows is not None:
+                quiet_rows += no_time_rows(kept, lambda t: t[0])
+            return None, False, [], None, None
+        items = kept
+        timeout = recall_timeout(mass_timeout(len(kept), parallel), left)
+        recalled = True
 
 
 def _run_mass(ctx: StageContext, todo, parallel: int, named=(),
@@ -713,6 +781,7 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=(),
             if crowded else None
     judged: list[tuple[tuple, bool]] = []     # (target, its batch ran out of the guard's budget)
     mass_rounds = 0
+    refused = [0]                             # 624d1: <k> is unique per refused call (spec r3 n2)
     for k, rnd in enumerate(rounds, 1):
         rnd = _quiet_round(ctx, rnd, quiet_rows)
         if len(rnd) < 2:                      # a lone target: the sequential path, a testssl to itself
@@ -723,25 +792,17 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=(),
             skipped += n_skipped
             continue
         mass_rounds += 1
-        text = "".join(mass_line(f"{ip}:{port}", proto, gctx) + "\n"
-                       for ip, port, proto, _name in rnd)
-        try:
-            _write_targets_file(path, text)
-        except FileExistsError:
-            return StageResult("failed", reason="tls/targets.txt already exists; not overwritten",
-                               counts=extra)
-        written = hashlib.sha256(text.encode("ascii")).hexdigest()
-        if mass_rounds == 1:
+        rc, budget_out, called, written, fatal = _mass_call(
+            ctx, gctx, path, rnd, parallel, tls_dir, quiet_rows, refused)
+        if fatal is not None:
+            return StageResult("failed", reason=fatal, counts=extra)
+        if mass_rounds == 1 and written is not None:
             extra["targets_file_sha256"] = written
-        rc, budget_out = None, False
-        try:
-            rc = ctx.guard.call("testssl-mass",
-                                ["--quiet", "--file", str(path), "--mode", "parallel"],
-                                MASS_LOG, timeout=mass_timeout(len(rnd), parallel))
-        except subprocess.TimeoutExpired:
-            budget_out = True    # the guard killed the group; each target is judged below
+        if not called:           # the race left nothing to call, or a second refusal ended the round
+            continue
+        if budget_out:
             extra["batch_budget_exhausted"] = True
-            spent = f"batch budget of {mass_timeout(len(rnd), parallel)} s exhausted"
+            spent = f"batch budget of {mass_timeout(len(called), parallel)} s exhausted"
             note = f"{note}; {spent}" if note else spent
         if isinstance(rc, int):  # the parent's own exit code, named as the sequential path does
             extra["mass_exit"] = max(rc, extra.get("mass_exit", rc))
@@ -755,7 +816,7 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=(),
                       "skipped": skipped, "targets_file_sha256_observed": observed} | extra
             return StageResult("failed", reason="tls/targets.txt changed during the testssl call "
                                "(sha256 tripwire); results not trusted", counts=counts)
-        judged += [(t, budget_out) for t in rnd]
+        judged += [(t, budget_out) for t in called]
         if scale:                # free the one path the guard accepts for the next round's file
             os.rename(path, tls_dir / f"targets-round-{k}.txt")
     # The run's name targets, one testssl at a time: their results are the run's own, whatever the
@@ -805,8 +866,11 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=(),
             if quiet_rows is not None:
                 quiet_rows.append({"item": target[0], "why": QUIET})
             continue
+        outcome = _retry(ctx, target, issues, quiet_rows)
+        if outcome == QUIET:                          # the race on the retry: not checked, never a failure
+            continue
         retried += 1                                  # ONCE, and one testssl at a time
-        if _retry(ctx, target, issues):
+        if outcome:
             checked += 1
             recovered += 1
         else:
