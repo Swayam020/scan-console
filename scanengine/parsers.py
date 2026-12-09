@@ -599,6 +599,80 @@ def parse_testssl(path: Path) -> list[dict]:
     return rows
 
 
+# SPEC 353-S2 v2: the certificate testssl --server-defaults read, in parsers._cert's shape, so certs.apply reads it as it reads
+# nmap's. Only the server's default certificate: the bare ids, or " <hostCert#1>" when testssl saw several. Closed forms only,
+# from testssl.sh 3.2.5: dates "%F %H:%M" in UTC (determine_dates_certificate); key "<RSA|EC|DSA|DH> <n> bits" (with " (Odd)"
+# past 4096), "EdDSA Ed25519"/"EdDSA Ed448" (no size); self-signed when cert_caIssuers is "selfsigned" (issuer = subject), never
+# from cert_chain_of_trust, whose "(self signed CA in chain)" is a private root. Anything else reads as not checked: "" or None.
+# No name-mismatch field: an IP target never matches a certificate's names. Never an issue row (parse_testssl skips cert_*).
+CERT_FIELDS = ("not_before", "not_after", "key_type", "key_bits", "self_signed")
+TESTSSL_CERT_IDS = {"cert_notBefore": "not_before", "cert_notAfter": "not_after", "cert_keySize": "key",
+                    "cert_caIssuers": "issuer"}
+TESTSSL_HOSTCERT_1 = " <hostCert#1>"
+_TESTSSL_DATE = re.compile(r"(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})")
+_TESTSSL_KEY = re.compile(r"(RSA|EC|DSA|DH) (\S+) bits( \(Odd\))?")
+TESTSSL_KEY_TYPES = {"RSA": "rsa", "EC": "ec", "DSA": "dsa", "DH": "dh"}
+# testssl writes "EdDSA Ed25519" (cert_key_algo is set to "Ed25519"); the spec wrote "ED25519": both, exactly
+TESTSSL_EDDSA = {"EdDSA Ed25519": "ed25519", "EdDSA Ed448": "ed448", "EdDSA ED25519": "ed25519", "EdDSA ED448": "ed448"}
+
+
+def _bits(raw: str) -> int | None:
+    return int(raw) if _CERT_BITS.fullmatch(raw) and int(raw) <= 65536 else None
+
+
+def _testssl_date(value: str | None) -> str | None:
+    m = _TESTSSL_DATE.fullmatch(value) if isinstance(value, str) else None
+    return _cert_date(f"{m.group(1)}T{m.group(2)}:00Z") if m else None
+
+
+def _testssl_key(value: str | None) -> tuple[str, int | None]:
+    if isinstance(value, str) and value in TESTSSL_EDDSA:
+        return TESTSSL_EDDSA[value], None
+    m = _TESTSSL_KEY.fullmatch(value) if isinstance(value, str) else None
+    return (TESTSSL_KEY_TYPES[m.group(1)], _bits(m.group(2))) if m else ("", None)
+
+
+def _testssl_cert_values(data: list) -> dict[str, str | None]:
+    """{field: its one finding} for hostCert#1's rows; a field given twice with two values (or a non-string) is None."""
+    seen: dict[str, list] = {}
+    for row in data:
+        rid = row.get("id") if isinstance(row, dict) else None
+        if not isinstance(rid, str):
+            continue
+        field = TESTSSL_CERT_IDS.get(rid.removesuffix(TESTSSL_HOSTCERT_1))
+        if field is not None:
+            finding = row.get("finding")
+            seen.setdefault(field, []).append(finding if isinstance(finding, str) else None)
+    return {f: v[0] if len(set(v)) == 1 else None for f, v in seen.items()}
+
+
+def parse_testssl_cert(path: Path) -> dict | None:
+    """testssl.sh --jsonfile -> the default certificate as parsers._cert's dict, or None when the file holds no certificate
+    row (missing, torn, not a list, or no --server-defaults on that call)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return None
+    values = _testssl_cert_values(data) if isinstance(data, list) else {}
+    if not values:
+        return None
+    key_type, key_bits = _testssl_key(values.get("key"))
+    return {"not_before": _testssl_date(values.get("not_before")), "not_after": _testssl_date(values.get("not_after")),
+            "key_type": key_type, "key_bits": key_bits, "self_signed": values.get("issuer") == "selfsigned"}
+
+
+def clean_cert(c) -> dict | None:
+    """A cert object read back from a file (tls.json "certs"), re-checked: exactly parsers._cert's five keys, else None;
+    each value bounded as _cert bounds it, anything else read as not checked (None, "" or False), never kept raw."""
+    if not isinstance(c, dict) or set(c) != set(CERT_FIELDS):
+        return None
+    ktype, bits = c["key_type"], c["key_bits"]
+    return {"not_before": _cert_date(c["not_before"]), "not_after": _cert_date(c["not_after"]),
+            "key_type": ktype if isinstance(ktype, str) and ktype in CERT_KEY_TYPES else "",
+            "key_bits": bits if type(bits) is int and 0 < bits <= 65536 else None,
+            "self_signed": c["self_signed"] is True}
+
+
 SSH_ALGORITHM_KINDS = ("kex", "key", "enc", "mac")
 # NEXT 401: the host-key fingerprints ssh-audit -j already prints (public hashes of the server's public keys, no new probe):
 # the SHA256 ones only, as "<key type> SHA256:<base64>", bounded; samehost reads them to see one machine on two addresses

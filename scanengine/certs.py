@@ -2,6 +2,8 @@
 https web service (parsers._tls_object keeps six strings and two flags; inventory puts it on the device's `http` row); step 2
 (pen 353-DESIGN-3D, option A), the ssl-cert table nmap's -sV default scripts write on every TLS port it sees (parsers._cert:
 dates, key type and bits, self-signed; inventory `certs`, never for a fragile address). No probe, no argv change, 0 s.
+SPEC 353-S2: where neither read a whole certificate, the tls stage's testssl --server-defaults read (tls.json "certs", same
+shape) is appended after nmap's rows and fills only what they left empty (_cert_rows / _merged).
 
 Pen rulings: one finding per kind per (device + URL). `expired` = a low finding (it joins the plan; its rule has no "kev", so it
 is never a Fix first item). `expiring in < 30 days`, `self-signed`, `name mismatch` are info and annex only: NOT findings, so
@@ -160,17 +162,41 @@ def _key_read(c: dict) -> tuple[str, int | None] | None:
     return None
 
 
+def cert_read(c) -> bool:
+    """SPEC 353-S2 (R2-4): certs holds this certificate whole: a readable end date and a key it can judge (_key_read). The
+    tls stage's gap test, so "gap" means exactly "certs would print not checked"."""
+    return isinstance(c, dict) and _epoch(c.get("not_after")) is not None and _key_read(c) is not None
+
+
+def _merged(held: dict, later: dict) -> dict:
+    """SPEC 353-S2 (R2-2, R2-3): a later row of the same (address, port) fills only what the held one left empty. A date
+    that is None or "" takes the later row's; the key (type and bits, one field: a type from one certificate and a size from
+    another would be a false statement) when the held one cannot be judged and the later one can; self_signed only when the
+    held one is not a bool (nmap's True/False counts as read). A new dict: the device's own row is never changed."""
+    out = dict(held)
+    for k in ("not_before", "not_after"):
+        if out.get(k) in (None, "") and later.get(k) not in (None, ""):
+            out[k] = later[k]
+    if _key_read(out) is None and _key_read(later) is not None:
+        out["key_type"], out["key_bits"] = later.get("key_type"), later.get("key_bits")
+    if not isinstance(out.get("self_signed"), bool) and isinstance(later.get("self_signed"), bool):
+        out["self_signed"] = later["self_signed"]
+    return out
+
+
 def _cert_rows(d: dict) -> dict[tuple[str, int], dict]:
-    """The device's nmap ssl-cert rows (inventory `certs`), one per (address, port), only for an address of this device and a
-    real port number: anything else is dropped, never printed."""
+    """The device's cert rows (inventory `certs`: nmap's ssl-cert rows, then the tls stage's testssl reads, SPEC 353-S2), one
+    per (address, port), merged in list order field by field (_merged: the ONE merge site), only for an address of this
+    device and a real port number: anything else is dropped, never printed."""
     ips = {ip for ip in d.get("ips") if isinstance(ip, str)} if isinstance(d.get("ips"), list) else set()
-    out = {}
+    out: dict[tuple[str, int], dict] = {}
     for r in d.get("certs") if isinstance(d.get("certs"), list) else []:
         if not isinstance(r, dict) or not isinstance(r.get("cert"), dict):
             continue
         ip, port = r.get("ip"), r.get("port")
         if ip in ips and type(port) is int and 0 < port < 65536:
-            out.setdefault((ip, port), r["cert"])
+            held = out.get((ip, port))
+            out[(ip, port)] = dict(r["cert"]) if held is None else _merged(held, r["cert"])
     return dict(sorted(out.items()))
 
 
