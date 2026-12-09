@@ -650,7 +650,7 @@ TODAY_CONFIRMS = {
         (confirm_argv([80, 3389, 11434], [C, D], "ports-fragile.xml"), "ports-fragile.log"),
         (confirm_argv([22, 445, 6443, 9100, 10250, 11434, 30080, 31000], [A, B], "ports-k8s.xml"), "ports-k8s.log")],
     "no-site-fragile": [
-        (confirm_argv([80, 443], [D, E], "ports.xml"), "ports.log"),
+        (confirm_argv([80, 443, 502], [D, E], "ports.xml"), "ports.log"),          # D: 502 by the first call
         (confirm_argv([22, 445, 3389, 6443, 9100, 10250, 11434, 30080, 30090, 31000], [A, B, C], "ports-k8s.xml"),
          "ports-k8s.log")]}
 
