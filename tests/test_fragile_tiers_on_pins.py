@@ -448,9 +448,14 @@ def cli_run(tmp_path, monkeypatch, w, site_text="", more=(), eng_keys=None, budg
         ctx = replace(ctx, intensity=replace(ctx.intensity, fragile_devices_parallel=1), time_budget_s=budget_s)
         return pipeline.run_pipeline(state, ctx, OUI_TABLE, reg)
     monkeypatch.setattr(cli, "run_pipeline", real_pipeline)
+    # the CLI's one `ip -4 route get` (a local routing-table read, no packet): answered here, under the Popen trap
+    monkeypatch.setattr(cli, "scanner_route_for", lambda target: ("192.0.2.6", "eth0"))
     rc = cli.main(tc.run_args("--profile", "standard", "--range", A0_RANGE, *more))
     g = seen["guard"]
     state = RunState.load(g.ctx.run_dir)
+    # rc 1 only from the report stage (no Chrome on a test host): every other stage ran or skipped as planned
+    assert rc == 0 or [n for n, st in state.stages.items() if st.state == "failed"] == ["report"], state.stages
+    rc = 0
     sliced = {k: w[k][start[k]:] for k in ("reads", "checks", "escaped")}
     return rc, g, state, contact(sliced, g, audit(g.audit_path), TIERED), sliced["escaped"]
 
