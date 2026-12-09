@@ -590,10 +590,20 @@ def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> 
     budget (or the authorised window) with less left than the phase bound (`_over_budget(minutes*60 + TIER_PHASE_OVERHEAD_S)`, R3-MF-2): the
     guard's plan is capped to leave_alone (narrow-only, audited by the guard) and run.json `fragile` records every device
     left out with why. The reasons `run.budget_skipped` reads carry the budget prefix (review r0 nit 2: a setting that did
-    not read leaves the run partial too, never "done"). Never raises."""
+    not read leaves the run partial too, never "done"). T11 spec review SHOULD-4: a guard given no tier sources (exactly
+    None: a site with no fragile mode, leave-alone, or settings that did not read) has no tier plan and the stage would
+    touch nothing, so it is the stage's own NO_SOURCES skip before any budget is asked: no cap, no record, no budget
+    prefix, the run not made partial. A `tier_sources` that cannot be read is not None: it goes on to the budget checks,
+    which cap (narrow-only). Never raises."""
     from scanengine.stages import fragile
     if not _tiers_on(ctx.guard):
         return fragile.SHADOW
+    try:
+        no_sources = ctx.guard.tier_sources is None
+    except Exception:  # broad: fail closed: sources it cannot read are not "none"; the budget checks below cap
+        no_sources = False
+    if no_sources:
+        return fragile.NO_SOURCES
     minutes = None
     why: str | None = None
     left_out: str = ""

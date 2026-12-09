@@ -119,6 +119,61 @@ def test_no_tier_sources_is_the_recorded_skip(tmp_path, monkeypatch):
     assert "no tier sources" in st.reason and doors(tmp_path) == []
 
 
+@pytest.mark.parametrize("budget_s, site, window", [
+    pytest.param(415, None, None, id="site-time-budget-short"),           # 415.5 s needed
+    pytest.param(10_000, None, 300.0, id="authorised-window-nearer"),
+    pytest.param(None, SimpleNamespace(fragile=SimpleNamespace(budget_minutes="5")), None, id="budget-setting-unread"),
+    pytest.param(1, None, None, id="nothing-left")])
+def test_no_tier_sources_skips_before_any_budget_check(tmp_path, monkeypatch, budget_s, site, window):
+    """T11 spec review SHOULD-4: a guard with no tier sources (a site with no fragile mode, or leave-alone) gets the stage's
+    own no-sources skip before the gate asks any budget: no cap, no left-out record, no budget prefix, so the run is not
+    made partial and the report cover names nothing, for a stage that would touch nothing anyway."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
+    g = make_guard(tmp_path, tier=False)
+    if window is not None:
+        monkeypatch.setattr(g, "window_left", lambda: window)
+    capped = []
+    monkeypatch.setattr(g, "cap_tiers", lambda max_tier: capped.append(max_tier))
+    state, _ = run(tmp_path, g, budget_s=budget_s, site=site)
+    st = state.stages["fragile"]
+    assert (st.state, st.reason) == ("skipped", fragile.NO_SOURCES)
+    assert "fragile" not in budget_skipped(state) and left_out_labels(state.stages) == []
+    assert state.state == "done" and state.fragile is None and capped == []
+    assert doors(tmp_path) == [] and state.stages["wazuh"].state == "done"
+
+
+def test_tier_sources_that_cannot_be_read_are_not_none_and_the_budget_still_caps(tmp_path, monkeypatch):
+    """SHOULD-4's early skip is for sources that are exactly None; a guard whose `tier_sources` raises is not known to
+    have none, so the gate goes on to the budget checks: a short budget caps the plan to leave_alone and the run is
+    partial, as before the fix (fail closed: narrow, never the quiet skip)."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
+    g = make_guard(tmp_path)
+    real = type(g)
+    ts = g.tier_sources
+    state_box = {"raise": False}
+
+    class Odd(real):
+        @property
+        def tier_sources(self):
+            if state_box["raise"]:
+                raise RuntimeError("sources bug")
+            return ts
+
+        @tier_sources.setter
+        def tier_sources(self, value):
+            pass
+    g.__class__ = Odd
+
+    def ssh_arms(ctx):                          # the plan is built at the hand-off; the read breaks after it
+        state_box["raise"] = True
+        return StageResult("done")
+    state, seen = run(tmp_path, g, budget_s=415, ssh_stage=ssh_arms)
+    st = state.stages["fragile"]
+    assert st.state == "skipped" and st.reason.startswith("time budget:") and "fragile" not in seen
+    assert "fragile" in budget_skipped(state) and state.state == "partial"
+    assert [x["max_tier"] for x in audit(tmp_path) if x.get("result") == "CAPPED"] == ["leave_alone"]
+
+
 def test_a_stop_before_the_stage_marks_it_stopped_and_touches_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
     g = make_guard(tmp_path)
