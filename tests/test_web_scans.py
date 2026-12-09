@@ -463,8 +463,8 @@ def test_get_disables_the_stages_outside_the_selected_profile(tmp_path, monkeypa
     resp = client.get("/scans/new", params={"site": SITE})
     assert resp.status_code == 200
     boxes = stage_boxes(resp.text)
-    shown = set(web_scans.STAGE_ORDER) - {"fragile"}      # MF-2: no fragile stage while the tiers are off
-    assert set(boxes) == shown
+    shown = set(web_scans.STAGE_ORDER)                   # T11: the tiers are on, so the fragile box is offered too
+    assert set(boxes) == shown and "fragile" in disabled(boxes)     # quick does not run it
     quick = web_scans._profile_stages("quick")
     assert disabled(boxes) == shown - set(quick)
     assert all("checked" in boxes[s] for s in quick)
@@ -486,9 +486,9 @@ def test_get_with_a_profile_shows_that_profiles_stages(tmp_path, monkeypatch):
     boxes = stage_boxes(resp.text)
     standard = web_scans._profile_stages("standard")
     ticked = web_scans._default_stages("standard")
-    assert "fragile" not in standard and "fragile" not in ticked   # MF-2: the profile's fragile stage is not offered
+    assert "fragile" in standard and "fragile" in ticked   # T11: the profile's fragile stage is offered and ticked
     assert "winreg" in standard and "winreg" not in ticked   # the default is never a credentialed ask
-    assert disabled(boxes) == set(web_scans.STAGE_ORDER) - {"fragile"} - set(standard)
+    assert disabled(boxes) == set(web_scans.STAGE_ORDER) - set(standard)
     assert all("checked" in boxes[s] for s in ticked)
     assert "checked" not in boxes["winreg"]               # offered, just not ticked
     assert "disabled" not in boxes["winreg"]
@@ -550,7 +550,7 @@ def test_get_with_a_profile_the_engagement_does_not_approve_opens_on_its_first(t
     resp = client.get("/scans/new", params={"site": SITE, "profile": "full"})
     assert resp.status_code == 200
     assert "full" not in option_values(resp.text)
-    assert disabled(stage_boxes(resp.text)) == (set(web_scans.STAGE_ORDER) - {"fragile"}
+    assert disabled(stage_boxes(resp.text)) == (set(web_scans.STAGE_ORDER)       # T11: fragile is offered too
                                                 - set(web_scans._profile_stages("quick")))
 
 

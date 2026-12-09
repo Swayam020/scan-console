@@ -224,9 +224,11 @@ def test_run_refuses_an_unknown_stage_before_the_engagement(site, tmp_path, caps
     assert not (tmp_path / "runs").exists()
 
 
-def test_the_unknown_stage_line_offers_only_the_stages_shown_while_tiers_are_off(site, tmp_path, capsys):
+def test_the_unknown_stage_line_offers_only_the_stages_shown_while_tiers_are_off(site, tmp_path, monkeypatch, capsys):
     """NEXT 343 T8 review r1 n2: the `choose from` list is the stages a run may choose now, so it does not name
-    `fragile` while the tiers are off (choosing it would be refused a few lines below)."""
+    `fragile` while the tiers are off (choosing it would be refused a few lines below). T11: patched off."""
+    from scanengine import tiers
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     assert cli.main(run_args("--stages", "discover,ghost")) == 2
     err = capsys.readouterr().err
     shown_now = ", ".join(s for s in cli.STAGE_ORDER if s != "fragile")
