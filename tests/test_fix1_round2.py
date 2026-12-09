@@ -54,21 +54,27 @@ def test_an_hp_nic_with_80_and_902_under_quick_keeps_printer_maker(tmp_path, mon
     assert "without the extra-call ports 902" in found[IP]["why"]
 
 
+@pytest.mark.parametrize("k8s", [False, True], ids=["no-k8s", "k8s"])
 @pytest.mark.parametrize("extras", [(), (23456,)], ids=["no-site-extras", "site-extra"])
 @pytest.mark.parametrize("naabu", [True, False], ids=["naabu", "nmap"])
 @pytest.mark.parametrize("name", ["quick", "standard", "full"])
-def test_what_classify_strips_is_every_port_the_extra_calls_send(tmp_path, monkeypatch, name, naabu, extras):
-    tp.setup(tmp_path)
-    guard = tp.world_guard(tmp_path)
+def test_what_classify_strips_is_every_port_the_extra_calls_send(tmp_path, monkeypatch, name, naabu, extras, k8s):
+    """347: every port the extra calls send is stripped (sent <= strip), and anything stripped beyond what was sent is
+    a NodePort (strip - sent <= 30000-32767): the range is stripped wherever the NodePort call can run, called or not."""
+    tp.setup(tmp_path, live=tp.K8S_LIVE if k8s else None)
+    guard = tp.k8s_guard(tmp_path) if k8s else tp.world_guard(tmp_path)
     tools = tool_infos("nmap", "naabu") if naabu else tool_infos("nmap")
+    extras = (*extras, 6443) if k8s else extras        # quick lists 6443 only as a site extra
     ctx = make_ctx(tmp_path, guard, profile=PROFILES[name], tools=tools, scope=tp.FRAG_SCOPE, ports_extra=extras)
     ports.run(ctx)
     sent = {p for _, args in guard.calls
-            if any(f in args for f in (*tp.FIRST_FILES, *tp.FRAG_FILES)) for p in tp.listed(args)}
+            if any(f in args for f in (*tp.FIRST_FILES, *tp.FRAG_FILES, tp.NODEPORT_FILE)) for p in tp.listed(args)}
     seen = spy_classify(monkeypatch)
     _, why = pipeline._classified(ctx, {})
     assert why is None
-    assert set(seen["extra_only"]) == sent
+    strip = set(seen["extra_only"])
+    assert sent <= strip and strip - sent <= tp.NODEPORTS
+    assert (tp.NODEPORTS <= sent) == (k8s and naabu and name != "full")      # the call ran exactly there
     if name == "full" and naabu:
         assert sent == set() and list(seen["extra_only"]) == []
 

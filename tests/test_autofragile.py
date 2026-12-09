@@ -649,3 +649,48 @@ def test_or_why_full_without_naabu_broken_keeps_only_the_site_ports(tmp_path):
     got, why = autofragile.extra_ports_or_why(PROFILES["full"], (8888,), corrupt_copy(tmp_path).parent,
                                               None, False)
     assert got == [8888] and why
+
+
+# --- 347: classify_strip_ports: the extra calls' list, plus the NodePort range where that call can run ----------
+
+NODEPORTS = set(range(30000, 32768))
+
+
+@pytest.mark.parametrize("name,naabu,ranged", [("quick", True, True), ("standard", True, True),
+                                               ("quick", False, False), ("standard", False, False),
+                                               ("full", False, False), ("full", True, None)],
+                         ids=["quick-naabu", "standard-naabu", "quick-nmap", "standard-nmap", "full-nmap",
+                              "full-naabu"])
+def test_classify_strip_ports_adds_the_nodeport_range_only_where_the_call_can_run(name, naabu, ranged):
+    """The NodePort call runs on the naabu path only and never for `full` with naabu (no extra list): the strip set is
+    extra_ports there, and the range only joins where the call can happen (MF-3: `full` + naabu strips nothing)."""
+    got = autofragile.classify_strip_ports(PROFILES[name], (8888,), RULES, naabu)
+    base = extra_ports(PROFILES[name], (8888,), RULES, naabu)
+    if ranged is None:
+        assert got == base == []
+    elif ranged:
+        assert got[:len(base)] == base and set(got) - set(base) == NODEPORTS and len(got) == len(set(got))
+    else:
+        assert got == base and not set(got) & NODEPORTS
+
+
+def test_classify_strip_ports_raises_on_a_broken_ruleset(tmp_path):
+    with pytest.raises(AutoFragileError):
+        autofragile.classify_strip_ports(PROFILES["standard"], (), load(corrupt_copy(tmp_path)), True)
+
+
+def test_the_nodeport_constants_are_the_k8s_defaults():
+    assert autofragile.NODEPORT_RANGE == (30000, 32767) and autofragile.K8S_TRIGGER == (6443, 10250)
+
+
+@pytest.mark.parametrize("ports", [[443, 6443, 30080], [443, 30080]], ids=["with-6443", "nodeport-only"])
+def test_an_unknown_maker_card_with_a_nodeport_stays_marked(tmp_path, ports):
+    """347 T5 (S3): an unknown-maker card that answers the NodePort call is still judged without it: the strip set
+    holds the range, so embedded-unknown-maker's ports_only sees {443} and marks it."""
+    write_run(tmp_path, [{"ip": "192.0.2.10", "mac": UNLISTED_MAC, "family": "unix-like"}], {"192.0.2.10": ports})
+    only = autofragile.classify_strip_ports(PROFILES["standard"], (), RULES, True)
+    got = classify(tmp_path, OUI, SCOPE, RULES, extra_only=only).get("192.0.2.10")
+    assert got is not None and got["signature"] == "embedded-unknown-maker"
+    # `full` with naabu: every 30000-32767 port came from the top-N listing, so nothing is stripped (MF-3)
+    full = autofragile.classify_strip_ports(PROFILES["full"], (), RULES, True)
+    assert classify(tmp_path, OUI, SCOPE, RULES, extra_only=full).get("192.0.2.10") is None

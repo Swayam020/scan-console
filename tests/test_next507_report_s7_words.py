@@ -7,6 +7,8 @@ address as a new arrival. Every pointer resolves to text that is actually render
 import re
 from html import unescape
 
+import pytest
+
 import test_report_context as t
 from scanengine.report import build_context, count_word, render_annex, render_main
 from scanengine.run import StageState
@@ -214,6 +216,7 @@ def test_every_count_the_engine_writes_has_a_client_label_or_is_deliberately_hid
     for key in ("targets live tcp arp_only via_names arp_scan ping hosts with_open open_ports scanner naabu_mode capped "
                 "unparsed extra_ports extra_retry extra_unparsed extra_ports_fragile extra_fragile_retry "
                 "extra_fragile_unparsed failed_groups signature_ports auto_fragile_count auto_fragile_s "
+                "nodeport_ports nodeport_hosts nodeport_retry nodeport_unparsed "
                 "auto_fragile_fallback_count probed fragile_skipped unconfirmed_skipped failed failed_hosts cleanup_failed "
                 "derive_failed versions_not_exact fingerprinted urls confirmed httpx_rows_dropped name_targets "
                 "name_services findings checks nuclei_lines_dropped carried scanned carry_note shared full_web pass_a_rule "
@@ -261,3 +264,17 @@ def test_unmapped_technology_names_go_through_client_words(tmp_path):
     body = text(gaps_section(render(tmp_path, web=web)))
     assert "Zope: 1" in body
     assert "the web check: 2" in body and "nuclei: 2" not in body
+
+
+@pytest.mark.parametrize("key,value,cell", [
+    ("nodeport_ports", 3, "3 Kubernetes NodePorts found open"),
+    ("nodeport_ports", "not checked: needs naabu", "Kubernetes NodePort found open: not checked"),
+    ("nodeport_ports", "not checked: quiet set unreadable", "Kubernetes NodePort found open: not checked"),
+    ("nodeport_ports", "failed: NodePorts not listed (quiet race: no_time)", "Kubernetes NodePort found open: failed"),
+    ("nodeport_hosts", 2, "2 devices given the Kubernetes NodePort check"),
+    ("nodeport_retry", "naabu exited 1", "Kubernetes NodePort check first failure: recorded (Appendix J)"),
+    ("nodeport_unparsed", 1, "1 Kubernetes NodePort line not parsed")])
+def test_the_nodeport_counts_read_in_client_words(key, value, cell):
+    """347 (MF-11, r2 should): the four counts have client labels; a coverage gap prints "not checked"."""
+    from scanengine.report import count_cell
+    assert count_cell(key, value, "ports") == cell
