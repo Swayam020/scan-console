@@ -798,6 +798,69 @@ def test_a_site_with_no_analyst_block_gets_no_analyst_check_at_all(site, tmp_pat
     assert failing(checks) == []
 
 
+# --- the endpoint's answer to response_format, when the doctor was already allowed to probe -----
+
+def test_an_endpoint_that_accepts_response_format_says_so_on_the_analyst_line(tmp_path):
+    """ANALYST-400: one line on the analyst check, from the probe the CLI builds only under
+    `--probe`. Bought by the same permission as `/models`, never a call of its own."""
+    lab = make_site(tmp_path / "sites", "analyst", analyst=analyst_block())
+    checks = check_site(lab, now=NOW, selected=STANDARD, tools_infos=inventory(),
+                        analyst_probe=answering([{"id": "lab/model"}]),
+                        analyst_format_probe=answering(True), **provisioned(tmp_path))
+    got = one(checks, "analyst")
+    assert got.ok is True and got.blocking is False
+    assert "accepts response_format" in got.detail
+
+
+def test_a_400_to_response_format_is_a_pass_with_a_note_not_a_gap(tmp_path):
+    """The Spark model's 400 (grammar library missing) costs the analyst its strict JSON and
+    nothing else: the client falls back to plain JSON in text, so the doctor says so and carries
+    on. Not a failure, not a blocking row, not a pre-run gap."""
+    lab = make_site(tmp_path / "sites", "analyst", analyst=analyst_block())
+    checks = check_site(lab, now=NOW, selected=STANDARD, tools_infos=inventory(),
+                        analyst_probe=answering([]),
+                        analyst_format_probe=answering(False), **provisioned(tmp_path))
+    got = one(checks, "analyst")
+    assert (got.ok, got.blocking) == (True, False)
+    assert "refuses response_format: the analyst will fall back to plain JSON" in got.detail
+    assert blocking(checks) == [] and gap_lines(checks) == []
+
+
+def test_without_the_format_probe_the_analyst_line_does_not_mention_response_format(tmp_path):
+    """No `--probe` means no call and no word: the check is the `/models` one it was before."""
+    lab = make_site(tmp_path / "sites", "analyst", analyst=analyst_block())
+    checks = check_site(lab, now=NOW, selected=STANDARD, tools_infos=inventory(),
+                        analyst_probe=answering([{"id": "lab/model"}]),
+                        **provisioned(tmp_path))
+    assert "response_format" not in one(checks, "analyst").detail
+
+
+def test_an_unsupported_models_route_is_not_followed_by_the_format_probe(tmp_path):
+    """The format probe rides on an endpoint that answered `/models`; one that refused the route
+    has answered already, and the check keeps that sentence alone."""
+    def not_owed():
+        raise AssertionError("the doctor asked response_format of an endpoint that did not list")
+    lab = make_site(tmp_path / "sites", "analyst", analyst=analyst_block())
+    checks = check_site(lab, now=NOW, selected=STANDARD, tools_infos=inventory(),
+                        analyst_probe=raiser(ValueError("the model endpoint answered HTTP 404")),
+                        analyst_format_probe=not_owed, **provisioned(tmp_path))
+    got = one(checks, "analyst")
+    assert got.ok is True and "response_format" not in got.detail
+
+
+def test_a_format_probe_that_failed_is_said_and_annotates(tmp_path):
+    """A probe that did not answer is not a verdict either way: the analyst line keeps the
+    `/models` answer and says the other question went unasked."""
+    lab = make_site(tmp_path / "sites", "analyst", analyst=analyst_block())
+    checks = check_site(lab, now=NOW, selected=STANDARD, tools_infos=inventory(),
+                        analyst_probe=answering([{"id": "lab/model"}]),
+                        analyst_format_probe=raiser(ValueError("HTTP 500")),
+                        **provisioned(tmp_path))
+    got = one(checks, "analyst")
+    assert got.ok is True and got.blocking is False
+    assert "response_format not checked: HTTP 500" in got.detail
+
+
 # --- the site's own folder: the descriptor, the approval, the scope, the exceptions -------------
 
 def test_a_complete_site_reports_no_site_level_gap(site, tmp_path):

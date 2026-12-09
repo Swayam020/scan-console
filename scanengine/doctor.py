@@ -117,6 +117,10 @@ ANALYST_MODELS = "{url}: {n} models offered"
 # and will not list its models has still answered, which is an ok and not a gap.
 MODELS_UNSUPPORTED = "endpoint answered, `/models` unsupported"
 UNSUPPORTED_ANSWERS = ("HTTP 404", "HTTP 405")
+# ANALYST-400: one line on whether the endpoint takes strict JSON. A refusal is a pass — `ask`
+# retries once without it and the prompt already asks for JSON in text — so it reads as a note.
+ANALYST_FORMAT_OK = "accepts response_format"
+ANALYST_FORMAT_REFUSED = "refuses response_format: the analyst will fall back to plain JSON"
 ANALYST_FIX = "check {site} analyst: url against the model endpoint"
 # The site's own folder: the descriptor, the approvals, the scope, the exceptions. Each of the first
 # three says something a run either refuses on or silently works around, so each line names the one
@@ -442,7 +446,21 @@ def _siem_check(site: Site, siem_agents) -> Check | None:
     return Check("siem", True, detail, "", False)
 
 
-def _analyst_check(site: Site, analyst_probe) -> Check | None:
+def _format_note(analyst_format_probe) -> str:
+    """The one line on whether the endpoint accepts `response_format`, and none when the caller
+    injected no probe (the CLI builds one only under `--probe`). A 400 is the refusal `ask` falls
+    back from, a pass with a note (`scanengine/analyst_prompt.py`: `ask`, `probe_response_format`);
+    a probe that did not answer says so beside the `/models` answer rather than turning it."""
+    if analyst_format_probe is None:
+        return ""
+    try:
+        accepts = analyst_format_probe()
+    except Exception as exc:  # broad: whatever the format probe raises becomes a note, not a row
+        return f"; response_format not checked: {exc}"
+    return f"; {ANALYST_FORMAT_OK if accepts else ANALYST_FORMAT_REFUSED}"
+
+
+def _analyst_check(site: Site, analyst_probe, analyst_format_probe=None) -> Check | None:
     """The site's own model endpoint, asked what models it has (`GET <url>/models`) and only when a
     probe was injected. A site with no `analyst:` block (`scanengine/site.py:403-413`) has no
     endpoint to have asked about, so it makes no check at all: silence, where an ok would read as a
@@ -454,7 +472,12 @@ def _analyst_check(site: Site, analyst_probe) -> Check | None:
     answered and either refused the route — a 404 or a 405, the wording
     `scanengine/analyst_prompt.py:79` gives an HTTP answer — or listed nothing has still answered,
     which is an ok. One that did not answer is the sense the pipeline already uses for it — the run
-    loses its notes and nothing else — so it annotates, carrying the endpoint's own reason along."""
+    loses its notes and nothing else — so it annotates, carrying the endpoint's own reason along.
+
+    `analyst_format_probe`, when the caller injected one (the CLI builds it under `--probe` and
+    only then), adds the one line ANALYST-400 asks for: whether the endpoint accepts strict JSON.
+    It is asked only after `/models` answered, so an endpoint that is not there costs one call, not
+    two; a 400 there is a pass with a note, since `ask` falls back and the run still gets notes."""
     if site.analyst is None or analyst_probe is None:
         return None
     url = site.analyst.url
@@ -466,9 +489,10 @@ def _analyst_check(site: Site, analyst_probe) -> Check | None:
         return Check("analyst", False, f"{ANALYST_ADVISORY}: {exc}",
                      ANALYST_FIX.format(site=site.dir / "site.yml"), False)
     models = list(answer or [])
+    note = _format_note(analyst_format_probe)
     if not models:
-        return Check("analyst", True, f"{url}: {MODELS_UNSUPPORTED}", "", False)
-    return Check("analyst", True, ANALYST_MODELS.format(url=url, n=len(models)), "", False)
+        return Check("analyst", True, f"{url}: {MODELS_UNSUPPORTED}{note}", "", False)
+    return Check("analyst", True, ANALYST_MODELS.format(url=url, n=len(models)) + note, "", False)
 
 
 def _env_age(d, now: datetime) -> float | None:
@@ -647,7 +671,7 @@ def _exception_checks(exceptions) -> list[Check]:
 
 def check_site(site: Site, *, now: datetime, selected, tools_infos: dict | None = None,
                oui_path=None, kb_meta=None, siem_agents=None, analyst_probe=None,
-               descriptor=None, exceptions=None, host=None) -> list[Check]:
+               analyst_format_probe=None, descriptor=None, exceptions=None, host=None) -> list[Check]:
     """Every check for this site on this host, in the order a reader fixes them: the tools a stage
     calls, then raw sockets, then the knowledge a run leans on, then the two probes, then this site's
     own folder — the descriptor, the approvals, the scope files, the exceptions, in that order,
@@ -666,7 +690,8 @@ def check_site(site: Site, *, now: datetime, selected, tools_infos: dict | None 
     acknowledgement gets one `authorisation` row judged against this host's network now, in place of
     the bare no-engagement row (D-24a); not given, no host is asked and the rows are today's."""
     infos = tools_infos if tools_infos is not None else tools.inventory(probe=True)
-    probes = [c for c in (_siem_check(site, siem_agents), _analyst_check(site, analyst_probe))
+    probes = [c for c in (_siem_check(site, siem_agents),
+                          _analyst_check(site, analyst_probe, analyst_format_probe))
               if c is not None]
     approvals = _engagement_checks(site, now)
     ack = _authorisation_check(site, now, host) if host is not None else None

@@ -165,3 +165,107 @@ def test_a_redirect_from_the_model_endpoint_is_refused_as_an_analyst_error(monke
         error=analyst_prompt.Redirected(analyst_prompt.REDIRECT_REFUSED)))
     with pytest.raises(AnalystError, match="the model endpoint redirected; refused"):
         ask(CFG, [], post=analyst_prompt._post)
+
+
+# --- a 400 to response_format: retry once without it (ANALYST-400) ------------------------------
+
+def _http_error(url, code):
+    return urllib.error.HTTPError(url, code, "error", None, None)
+
+
+class SequencedPost:
+    """Answers each call from `answers`, a list of payloads or exceptions, in order."""
+
+    def __init__(self, *answers):
+        self.calls, self.answers = [], list(answers)
+
+    def __call__(self, url, body, headers, timeout):
+        self.calls.append((url, body, headers, timeout))
+        answer = self.answers[len(self.calls) - 1]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def test_a_400_to_response_format_is_retried_once_without_it():
+    """The Spark model refuses `response_format` (its grammar library is missing) with HTTP 400;
+    the prompt already asks for JSON in text, so the same body minus that key is sent once more."""
+    url = f"{CFG.url}/chat/completions"
+    post = SequencedPost(_http_error(url, 400),
+                         {"choices": [{"message": {"content": '{"summary": []}'}}]})
+    assert ask(CFG, [{"role": "user", "content": "x"}], post=post) == '{"summary": []}'
+    assert len(post.calls) == 2
+    first, second = post.calls
+    assert first[1]["response_format"] == {"type": "json_object"}
+    assert "response_format" not in second[1]
+    assert second[0] == first[0] == url                     # the same endpoint, never another
+    assert second[2] == first[2]                            # the key rides as it did
+    assert second[3] == first[3]
+
+
+def test_the_first_body_is_not_mutated_by_the_retry():
+    url = f"{CFG.url}/chat/completions"
+    post = SequencedPost(_http_error(url, 400),
+                         {"choices": [{"message": {"content": '{"summary": []}'}}]})
+    ask(CFG, [], post=post)
+    assert post.calls[0][1]["response_format"] == {"type": "json_object"}
+
+
+def test_a_second_400_names_http_400_and_makes_no_third_call():
+    url = f"{CFG.url}/chat/completions"
+    post = SequencedPost(_http_error(url, 400), _http_error(url, 400))
+    with pytest.raises(AnalystError, match="HTTP 400"):
+        ask(CFG, [], post=post)
+    assert len(post.calls) == 2
+    assert "response_format" not in post.calls[1][1]
+
+
+@pytest.mark.parametrize("code", [401, 500])
+def test_any_other_http_error_is_not_retried(code):
+    url = f"{CFG.url}/chat/completions"
+    post = SequencedPost(_http_error(url, code))
+    with pytest.raises(AnalystError, match=f"HTTP {code}"):
+        ask(CFG, [], post=post)
+    assert len(post.calls) == 1
+
+
+def test_a_redirect_on_the_retry_is_refused_and_makes_no_third_call():
+    url = f"{CFG.url}/chat/completions"
+    post = SequencedPost(_http_error(url, 400),
+                         analyst_prompt.Redirected(analyst_prompt.REDIRECT_REFUSED))
+    with pytest.raises(AnalystError, match="redirected"):
+        ask(CFG, [], post=post)
+    assert len(post.calls) == 2
+
+
+# --- the doctor's one-line response_format probe (ANALYST-400) ----------------------------------
+
+def test_the_probe_asks_once_with_a_one_token_body_and_answers_that_it_is_accepted():
+    post = SequencedPost({"choices": [{"message": {"content": "{"}}]})
+    assert analyst_prompt.probe_response_format(CFG, post=post) is True
+    url, body, headers, _ = post.calls[0]
+    assert url == f"{CFG.url}/chat/completions"
+    assert body["model"] == CFG.model and body["max_tokens"] == 1
+    assert body["response_format"] == {"type": "json_object"}
+    assert "Authorization" not in headers
+
+
+def test_the_probe_reads_the_key_from_its_file(tmp_path):
+    key = tmp_path / "key"
+    key.write_text("s3cret\n")
+    post = SequencedPost({"choices": []})
+    analyst_prompt.probe_response_format(
+        AnalystConfig(url=CFG.url, model=CFG.model, api_key_file=key), post=post)
+    assert post.calls[0][2]["Authorization"] == "Bearer s3cret"
+
+
+def test_a_400_to_the_probe_means_the_endpoint_refuses_response_format():
+    post = SequencedPost(_http_error(f"{CFG.url}/chat/completions", 400))
+    assert analyst_prompt.probe_response_format(CFG, post=post) is False
+    assert len(post.calls) == 1
+
+
+def test_another_http_answer_from_the_probe_is_not_a_verdict():
+    post = SequencedPost(_http_error(f"{CFG.url}/chat/completions", 500))
+    with pytest.raises(urllib.error.HTTPError):
+        analyst_prompt.probe_response_format(CFG, post=post)

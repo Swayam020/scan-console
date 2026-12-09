@@ -207,7 +207,7 @@ from scanengine.grammar import Ctx
 from scanengine.guard import (MODES as FRAGILE_MODES, TIERPLAN, Guard, HvSources, ListenSetup, TierSources, tiers_on,
                               scrub_nuclei_jsonl)
 from scanengine.text import plural
-from scanengine import hostnet, samehost, sitecover, sitekey
+from scanengine import analyst_prompt, hostnet, samehost, sitecover, sitekey
 from scanengine.intensity import (DEFAULT_INTENSITY, resolve_intensity, tls_parallel_source)
 from scanengine.intensity import (approval_intensity as approval_intensity,
                                   speed_summary as speed_summary)
@@ -1912,6 +1912,16 @@ def _analyst_models(site: Site) -> list:
         raise ValueError(f"the model endpoint answered HTTP {exc.code}") from exc
 
 
+def _analyst_response_format(site: Site) -> bool:
+    """Whether the site's own model endpoint accepts `response_format` (ANALYST-400): the third of
+    the questions `--probe` pays for, asked as the analyst client's own one-token POST
+    (`scanengine/analyst_prompt.py`: `probe_response_format`), so the doctor asks nothing the run
+    would not and reads the key the same way. True, or False for the 400 the client falls back
+    from; anything else raises, and the doctor's line says it went unasked."""
+    cfg = cast(AnalystConfig, site.analyst)
+    return analyst_prompt.probe_response_format(cfg)
+
+
 def cmd_doctor(args) -> int:
     """`scan doctor` (spec §8d step 2): what this host cannot do and what this site's folder lacks,
     said before a run costs it twenty minutes. It writes only what a person tells it to write —
@@ -1948,6 +1958,7 @@ def cmd_doctor(args) -> int:
     # so for_site returns its Wazuh connector there
     siem_agents = (lambda: cast(siem.Siem, siem.for_site(site)).agents()) if args.probe else None
     analyst_probe = (lambda: _analyst_models(site)) if args.probe else None
+    analyst_format_probe = (lambda: _analyst_response_format(site)) if args.probe else None
     # Everything the doctor is asked to date or to call is handed over, never looked up beside it:
     # the inventory this run would use, the KB store the vulns step would read, this site's
     # descriptor, and this site's `exceptions.yml` problems — the lines the run reader prints, from
@@ -1958,7 +1969,8 @@ def cmd_doctor(args) -> int:
     # `scan update-oui` writes.
     checks = doctor.check_site(site, now=now, selected=selected,
                                tools_infos=tools.inventory(probe=True), kb_meta=_kb_rows(),
-                               siem_agents=siem_agents, analyst_probe=analyst_probe, descriptor=d,
+                               siem_agents=siem_agents, analyst_probe=analyst_probe,
+                               analyst_format_probe=analyst_format_probe, descriptor=d,
                                exceptions=site_exceptions.problem_lines(site.dir),
                                # this host's `ip -4` answers, asked only of a site holding an
                                # acknowledgement: its row is judged as a free run would be (D-24a)

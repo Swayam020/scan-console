@@ -19,6 +19,7 @@ SYSTEM_PROMPT = (Path(__file__).resolve().parent / "templates" / "analyst-system
     encoding="utf-8")
 TIMEOUT = 1500                 # a reasoning model on a full /24 with M5 facts takes 10+ minutes
 MAX_TOKENS = 64000             # reasoning + answer; 32 000 cut off the first M5-sized run (13 Nov)
+PROBE_TIMEOUT = 30             # the doctor's one-token question, not a scan's answer
 
 
 def build_messages(pack: dict) -> list[dict]:
@@ -60,23 +61,52 @@ def _post(url: str, body: dict, headers: dict, timeout: int) -> dict:
         return json.loads(response.read())
 
 
-def ask(cfg: AnalystConfig, messages: list[dict], post=_post, timeout: int = TIMEOUT) -> str:
-    """The model's answer text, with any reasoning before `</think>` removed."""
+def _headers(cfg: AnalystConfig) -> dict:
+    """The request headers: the key, if this site has one, read per call and sent only as a header
+    to the URL the site named."""
     headers = {"Content-Type": "application/json"}
     if cfg.api_key_file:
         try:
             headers["Authorization"] = f"Bearer {cfg.api_key_file.read_text(encoding='utf-8').strip()}"
         except OSError as exc:
             raise AnalystError(f"cannot read the analyst key file ({exc.strerror})") from exc
-    body = {"model": cfg.model, "temperature": 0.2, "max_tokens": MAX_TOKENS, "messages": messages,
+    return headers
+
+
+def _request_body(cfg: AnalystConfig, messages: list[dict], max_tokens: int) -> dict:
+    """The chat-completions body `ask` sends, and the probe's one-token body too, so the doctor asks
+    about the shape a run really sends."""
+    return {"model": cfg.model, "temperature": 0.2, "max_tokens": max_tokens, "messages": messages,
             "response_format": {"type": "json_object"},
             "chat_template_kwargs": {"enable_thinking": True}}
+
+
+def ask(cfg: AnalystConfig, messages: list[dict], post=_post, timeout: int = TIMEOUT) -> str:
+    """The model's answer text, with any reasoning before `</think>` removed.
+
+    A 400 to the body carrying `response_format` is retried once without it: some endpoints refuse
+    strict JSON because their grammar library is missing (the Spark model, ANALYST-400), and the
+    prompt already asks for JSON in text. Any other code, and a 400 on the retry, are an
+    AnalystError as before."""
+    headers = _headers(cfg)
+    body = _request_body(cfg, messages, MAX_TOKENS)
+    url = f"{cfg.url}/chat/completions"
     try:
-        data = post(f"{cfg.url}/chat/completions", body, headers, timeout)
+        data = post(url, body, headers, timeout)
     except Redirected as exc:                             # never follow: the key stays at cfg.url
         raise AnalystError(str(exc)) from exc
     except urllib.error.HTTPError as exc:
-        raise AnalystError(f"the model did not answer: HTTP {exc.code}") from exc
+        if exc.code != 400 or "response_format" not in body:
+            raise AnalystError(f"the model did not answer: HTTP {exc.code}") from exc
+        fallback = {key: value for key, value in body.items() if key != "response_format"}
+        try:
+            data = post(url, fallback, headers, timeout)   # the same endpoint, key and post
+        except Redirected as retry_exc:                    # never follow, on the retry either
+            raise AnalystError(str(retry_exc)) from retry_exc
+        except urllib.error.HTTPError as retry_exc:
+            raise AnalystError(f"the model did not answer: HTTP {retry_exc.code}") from retry_exc
+        except (urllib.error.URLError, OSError, ValueError) as retry_exc:   # TimeoutError is an OSError
+            raise AnalystError(f"the model did not answer at {cfg.url}: {retry_exc}") from retry_exc
     except (urllib.error.URLError, OSError, ValueError) as exc:   # TimeoutError is an OSError
         raise AnalystError(f"the model did not answer at {cfg.url}: {exc}") from exc
     try:
@@ -87,3 +117,19 @@ def ask(cfg: AnalystConfig, messages: list[dict], post=_post, timeout: int = TIM
     if choice.get("finish_reason") == "length":
         raise AnalystError(f"the answer was cut off at the {MAX_TOKENS}-token limit")
     return content.split("</think>")[-1].strip()
+
+
+def probe_response_format(cfg: AnalystConfig, post=_post, timeout: int = PROBE_TIMEOUT) -> bool:
+    """Whether this endpoint accepts `response_format` (ANALYST-400): one token-sized chat
+    completion through the same opener, headers and body builder as `ask`. True when the endpoint
+    answered; False when it answered HTTP 400, the refusal `ask` falls back from. Any other failure
+    raises, for the caller's own sentence — a probe that did not answer is not a verdict either way.
+    """
+    messages = [{"role": "user", "content": "answer with {}"}]
+    try:
+        post(f"{cfg.url}/chat/completions", _request_body(cfg, messages, 1), _headers(cfg), timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 400:
+            return False
+        raise
+    return True
