@@ -74,9 +74,33 @@ def test_the_list_is_general_and_carries_no_port_seen_only_on_one_network():
 @pytest.mark.parametrize("port, group", [(1514, "siem"), (1515, "siem"), (55000, "siem"), (8220, "siem"), (9997, "siem"),
                                          (9300, "data"), (27017, "data"), (6379, "data"), (9092, "data"),
                                          (2375, "containers"), (6443, "containers"), (10250, "containers"),
-                                         (8834, "management"), (9443, "management"), (8501, "ai"), (19530, "ai")])
+                                         (8834, "management"), (9443, "management"), (8501, "ai"), (19530, "ai"),
+                                         (33060, "data"), (1716, "management"), (7680, "management"),
+                                         (9993, "management")])                     # item 340
 def test_the_list_holds_the_common_defaults_of_several_vendors(port, group):
     assert next(e.group for e in common_ports.COMMON_PORTS if e.port == port) == group
+
+
+# item 340: each added port's source names its product's documented default
+ADDED_340 = [(33060, "MySQL"), (1716, "KDE Connect"), (7680, "Delivery Optimization"), (9993, "ZeroTier")]
+
+
+@pytest.mark.parametrize("port, product", ADDED_340)
+def test_item_340_each_added_port_names_its_products_documented_default(port, product):
+    e = next(e for e in common_ports.COMMON_PORTS if e.port == port)
+    assert product in e.source and str(port) in e.source and product in e.service and e.nmap_freq == 0.0
+
+
+@pytest.mark.parametrize("port", [8890, 5040])
+def test_a_port_no_product_documents_as_its_default_is_not_listed(port):
+    """8890: one office host only. 5040 (Windows CDPSvc): no product document names it its default (item 340)."""
+    assert port not in COMMON
+
+
+@pytest.mark.parametrize("path", ["scanengine/stages/ports.py", "config/profiles.yml"])
+def test_the_count_the_docs_state_is_the_lists_length(path):
+    text = (CONFIG.parent / path).read_text()
+    assert f" {len(common_ports.COMMON_PORTS)} documented" in text and len(common_ports.COMMON_PORTS) == 42
 
 
 # --- the profile -------------------------------------------------------------------------------------------------------
@@ -152,3 +176,33 @@ def test_the_estimate_bills_the_common_ports_on_every_live_host():
     now = len(autofragile.extra_ports(PROFILES["standard"], (), RULESET, True))
     assert now == today + len(COMMON)
     assert estimate.estimate("ports", {**base, "extra": now}, TODAY) > estimate.estimate("ports", {**base, "extra": today}, TODAY)
+
+
+# --- item 340: the likely-roles labels a newly listed port can take away (labels only) ---------------------------------
+
+def _likely(ports, vendor, macs):
+    from scanengine import likely_roles
+    table, errors = likely_roles.load(CONFIG / "likely-roles.yml")
+    assert errors == []
+    d = {"id": "192.0.2.50", "ips": ["192.0.2.50"], "macs": list(macs), "vendor": vendor, "role": "unknown", "fragile": False,
+         "ports": [{"port": p, "proto": "tcp"} for p in ports]}
+    likely_roles.assign([d], table, judged=True)
+    return (d.get("role_likely") or {}).get("rule")
+
+
+VMWARE = ((), "VMware, Inc.", ("00:50:56:11:22:33",), "vmware-guest")
+PRIVATE_MAC = ((49152,), "Private MAC (randomized)", ("da:11:22:33:44:55",), "personal-private-mac")
+
+
+@pytest.mark.parametrize("port", [p for p, _ in ADDED_340])
+@pytest.mark.parametrize("ports, vendor, macs, rule", [VMWARE, PRIVATE_MAC], ids=["vmware-guest", "personal-private-mac"])
+def test_item_340_a_newly_listed_port_that_answers_takes_the_ports_only_label_away(ports, vendor, macs, rule, port):
+    """Spec 340 (v2 MF-3): standard now lists the port, so a device where it answers no longer fits the row's ports_only.
+    A label only: role, fragile set and probe plan never read it (tests/test_next270_likely_roles.py)."""
+    assert port in COMMON
+    assert _likely(ports, vendor, macs) == rule
+    assert _likely([*ports, port], vendor, macs) != rule
+
+
+def test_item_340_pc_maker_keeps_its_label_with_7680_listed():
+    assert 7680 in COMMON and _likely([445, 7680], "Dell Inc.", ("00:11:22:33:44:55",)) == "pc-maker"
