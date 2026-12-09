@@ -306,6 +306,16 @@ def _refused(line: str) -> int:
     return 2
 
 
+def _write_start_record(run_dir: Path) -> None:
+    """csec F8: engine.start (`scanengine.startrecord`), so the console can tell this engine from a process that later
+    holds its pid. Any failure writes no record (the console then reads argv only, as before) and never stops the run."""
+    try:
+        startrecord.write_record(run_dir / "engine.start", os.getpid())
+    except (OSError, ValueError) as exc:
+        print(f"scan: no engine.start written ({exc}); the console tells this engine by its command line only",
+              file=sys.stderr)
+
+
 def _site_lock(site_runs: Path):
     """The site lock every command that writes run data holds (M7b, D6): shared, so two readers of
     one site still overlap each other as they always did and only a purge, which locks the site
@@ -420,16 +430,6 @@ def unconfirmed_stops(root: Path) -> list[str]:
 
 
 NO_PRINT_AT_START = f"{report.NO_CHROME}: this run's report stage will fail to print the PDF report"
-
-
-def _write_start_record(run_dir: Path) -> None:
-    """csec F8: engine.start (`scanengine.startrecord`), so the console can tell this engine from a process that later
-    holds its pid. Any failure writes no record (the console then reads argv only, as before) and never stops the run."""
-    try:
-        startrecord.write_record(run_dir / "engine.start", os.getpid())
-    except (OSError, ValueError) as exc:
-        print(f"scan: no engine.start written ({exc}); the console tells this engine by its command line only",
-              file=sys.stderr)
 
 
 def cmd_run(args) -> int:
