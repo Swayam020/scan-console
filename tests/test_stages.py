@@ -613,7 +613,7 @@ def test_web_runs_two_nuclei_passes_and_records_per_pass_counts(tmp_path):
     assert result.state == "done"
     assert result.counts["urls"] == 1
     assert result.counts["findings"] == 2
-    assert result.counts["pass_a_rule"] == "A-recommended/v11"   # NEXT 346/416: v9 -> v11
+    assert result.counts["pass_a_rule"] == "A-recommended/v13"   # NEXT 346/416: v9 -> v11; 564b: -> v13
     assert result.counts["pass_a_templates_selected"] == 9
     assert result.counts["pass_a_missing"] == 55        # 63 allowlisted, 8 held by this tree
     assert result.counts["pass_a_total_requests"] == 230
