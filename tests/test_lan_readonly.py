@@ -407,3 +407,133 @@ def test_33_nit1_the_refusal_pages_own_headers_win_over_a_callers():
     got = {k.decode().lower(): v.decode() for k, v in sent[0]["headers"]}
     assert sent[0]["status"] == 401 and got["cache-control"] == "no-store" and got["www-authenticate"] == security.AUTH_REALM
     assert got["content-type"].startswith("text/html") and "default-src 'none'" in got["content-security-policy"]
+
+
+# --- csec-f1 (security-review F1 + F11): no console response may be framed -------------------------------------------------
+# A hostile page could iframe /ui or /scans/new and clickjack Start/Stop (frame.js reads the token inside the frame). Every http
+# response of both instances, including the middlewares' own refusals, static files and errors, refuses framing twice over.
+
+def _framing_refused(resp) -> bool:
+    """Exactly one X-Frame-Options, DENY, and some Content-Security-Policy header with the directive frame-ancestors 'none'."""
+    directives = {" ".join(d.lower().split()) for v in resp.headers.get_list("content-security-policy")
+                  for policy in v.split(",") for d in policy.split(";")}
+    return resp.headers.get_list("x-frame-options") == ["DENY"] and "frame-ancestors 'none'" in directives
+
+
+def _with_report(tmp_path):
+    (tmp_path / "runs" / SITE / RUN_ID / "report.html").write_text("<!doctype html><p>Lab Org report</p>", encoding="utf-8")
+
+
+@pytest.mark.parametrize("method,path,headers,code", [
+    ("GET", "/ui", {}, 200),
+    ("GET", f"/scans/new?site={SITE}&profile=quick", {}, 200),
+    ("GET", "/static/ui/frame.js", {}, 200),
+    ("GET", f"/runs/{SITE}/{RUN_ID}/report", {}, 200),
+    ("GET", "/", {}, 303),
+    ("GET", "/no-such-page", {"accept": "text/html"}, 404),
+    ("GET", "/ui", {"host": "evil.example:8765"}, 400),                                        # LocalOnly bad host
+    ("POST", "/ui/scan", {"origin": "http://evil.example"}, 403),                               # LocalOnly cross-origin
+    ("POST", "/ui/scan", {}, 403),                                                              # check_token, no token
+])
+def test_csec_f1_every_loopback_response_refuses_to_be_framed(tmp_path, method, path, headers, code):
+    _app, client = loopback_client(tmp_path)
+    _with_report(tmp_path)
+    resp = client.request(method, path, headers=headers, follow_redirects=False)
+    assert resp.status_code == code and _framing_refused(resp), (path, resp.status_code, resp.headers)
+
+
+@pytest.mark.parametrize("method,path,headers,code", [
+    ("GET", "/ui", auth_header(PASSWORD), 200),
+    ("GET", f"/runs/{SITE}/{RUN_ID}/report", auth_header(PASSWORD), 200),
+    ("GET", "/static/ui/frame.js", auth_header(PASSWORD), 200),
+    ("GET", "/", auth_header(PASSWORD), 303),                                                    # ReadOnlyLan's redirect
+    ("GET", "/ui", {}, 401),                                                                     # BasicPassword, plain line
+    ("GET", "/ui", {"accept": "text/html"}, 401),                                                # BasicPassword, the page
+    ("POST", "/ui/scan", {**auth_header(PASSWORD), "accept": "text/html"}, 403),                 # ReadOnlyLan, the page
+    ("POST", "/ui/scan", auth_header(PASSWORD), 403),                                            # ReadOnlyLan, plain line
+    ("GET", f"/scans/new?site={SITE}", auth_header(PASSWORD), 404),                              # ReadOnlyLan allow-list
+    ("GET", "/ui", {**auth_header(PASSWORD), "host": "127.0.0.1:8765"}, 400),                    # LocalOnly on LAN
+])
+def test_csec_f1_every_lan_response_refuses_to_be_framed(tmp_path, method, path, headers, code):
+    _app, client = lan_client(tmp_path)
+    _with_report(tmp_path)
+    resp = client.request(method, path, headers=headers, follow_redirects=False)
+    assert resp.status_code == code and _framing_refused(resp), (path, resp.status_code, resp.headers)
+
+
+def test_csec_f1_the_refusal_pages_own_policy_is_kept_whole_and_not_doubled(tmp_path):
+    """The 401/403 page already says frame-ancestors 'none' in its own policy: that header stays exactly as it was, alone."""
+    _app, client = lan_client(tmp_path)
+    resp = client.get("/ui", headers={"accept": "text/html"})
+    assert resp.status_code == 401 and _framing_refused(resp)
+    assert resp.headers.get_list("content-security-policy") == [security._REFUSAL_HEADERS["Content-Security-Policy"]]
+
+
+def test_csec_f1_an_unhandled_error_still_refuses_to_be_framed(tmp_path):
+    """The frame refusal sits outside Starlette's own error handler, so even the bare 500 carries it."""
+    app, _client = loopback_client(tmp_path)
+
+    @app.get("/csec-f1-boom")
+    def boom():
+        raise RuntimeError("boom")
+
+    resp = TestClient(app, base_url="http://127.0.0.1:8765", raise_server_exceptions=False).get("/csec-f1-boom")
+    assert resp.status_code == 500 and _framing_refused(resp)
+
+
+def _drive(middleware_app, scope):
+    import asyncio
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {"type": "http.request", "body": b""}
+
+    asyncio.run(middleware_app(scope, receive, send))
+    return sent, send
+
+
+def _inner(headers):
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": list(headers)})
+        await send({"type": "http.response.body", "body": b"x"})
+    return app
+
+
+@pytest.mark.parametrize("given,kept_csp", [
+    ([(b"x-frame-options", b"SAMEORIGIN")], []),                                                 # never two, never weaker
+    ([(b"X-Frame-Options", b"ALLOW-FROM http://evil.example")], []),
+    ([(b"content-security-policy", b"frame-ancestors 'self'")], [b"frame-ancestors 'self'"]),     # kept, refusal added beside it
+    ([(b"content-security-policy", b"frame-ancestors 'none' http://evil.example")],
+     [b"frame-ancestors 'none' http://evil.example"]),                                           # not exactly 'none': added
+    ([(b"content-security-policy", b"default-src 'none'")], [b"default-src 'none'"]),
+    ([(b"content-security-policy", b"frame-ancestors \xff'none'")], [b"frame-ancestors \xff'none'"]),  # unparsable: added
+])
+def test_csec_f1_the_middleware_adds_its_refusal_and_never_weakens_one(given, kept_csp):
+    sent, _send = _drive(security.FrameRefusal(_inner(given)), {"type": "http", "method": "GET", "path": "/", "headers": []})
+    headers = sent[0]["headers"]
+    assert [v for k, v in headers if k.lower() == b"x-frame-options"] == [b"DENY"]
+    assert [v for k, v in headers if k.lower() == b"content-security-policy"] == kept_csp + [b"frame-ancestors 'none'"]
+    assert sent[1] == {"type": "http.response.body", "body": b"x"}
+
+
+def test_csec_f1_the_middleware_leaves_an_exact_refusal_alone():
+    given = [(b"content-security-policy", b"default-src 'none'; FRAME-ANCESTORS  'NONE'")]
+    sent, _send = _drive(security.FrameRefusal(_inner(given)), {"type": "http", "method": "GET", "path": "/", "headers": []})
+    assert sent[0]["headers"] == given + [(b"x-frame-options", b"DENY")]
+
+
+@pytest.mark.parametrize("scope_type", ["websocket", "lifespan"])
+def test_csec_f1_the_middleware_passes_other_scopes_untouched(scope_type):
+    seen = {}
+    messages = [{"type": "websocket.accept", "headers": [(b"x-a", b"b")]}, {"type": "websocket.close", "code": 1000}]
+
+    async def app(scope, receive, send):
+        seen["send"] = send
+        for m in messages:
+            await send(m)
+
+    sent, send = _drive(security.FrameRefusal(app), {"type": scope_type})
+    assert sent == messages and seen["send"] is send                   # the server's own send, not a wrapper
