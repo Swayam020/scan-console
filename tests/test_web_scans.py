@@ -965,7 +965,7 @@ def test_an_appended_entry_is_what_the_guard_reads_and_keeps_the_acknowledgement
     listed = site.scope().deny if kind == "deny" else site.scope().fragile
     assert ipaddress.IPv4Network("198.51.100.7/32") in listed
     assert check_ack(load_acknowledgement(site), site, network) == []
-    lines = web_scans._preview(site, "198.51.100.0/29")["lines"]
+    lines = web_scans._preview(site, "198.51.100.0/28")["lines"]      # .7 is a host of the /28
     word = "excluded, scope.deny: " if kind == "deny" else "ports only, fragile: "
     assert any(line.startswith(word) and "198.51.100.7" in line for line in lines), lines
     page = client.get(resp.headers["location"]).text

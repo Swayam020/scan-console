@@ -45,13 +45,15 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Protocol, cast
+from typing import Callable, Literal, Protocol, TypeVar, cast
 
 from app import quickstart_launch
 from app.quickstart_launch import QUICKSTART_DIR, QuickstartLauncher, build_argv, call_paths, launch
 from scanengine.auditlog import append as audit_append
 from scanengine.run import RUN_ID_RE, RunState, now_iso, private_mkdir, run_id_ok
 from scanengine.site import NAME_RE
+
+_T = TypeVar("_T")   # what `while_site_idle`'s edit returns
 
 LOG = logging.getLogger("scan-console.manager")
 
@@ -1140,6 +1142,23 @@ class ScanManager:
             threading.Thread(target=self._watch, daemon=True,
                              args=(req.site, run_id, proc, log_path)).start()
             return (req.site, run_id)
+
+    def while_site_idle(self, site: str, edit: Callable[[], _T]) -> _T:
+        """Run `edit`, a change to `site`'s own files (P5 G3: an append to its scope.deny or scope.fragile),
+        under the one lock and the slot lock, so no start of either kind (nor another console's) can
+        begin meanwhile and two edits never interleave. Refused, nothing run, with `RunInProgress` while
+        a scan of this site runs or starts, or one whose site is not known yet (a quickstart call before
+        its run folder: it may be this site's), or while this console's stop of such a run still
+        finishes; another console holding the slot lock is `SlotBusy`, a RunInProgress too. A running
+        scan keeps the lists it started with (cmd_run reads the scope once), so the edit waits for it."""
+        with self._lock, self._slot_flock():
+            run = self._running_locked()
+            if run is not None and run["site"] in (site, None):
+                raise RunInProgress(run["site"], run["run_id"], run["here"] is True)
+            stopping = self._stop_running
+            if stopping is not None and stopping.get("site") in (site, None):
+                raise StopFinishing(stopping["site"], stopping["run_id"])
+            return edit()
 
     @staticmethod
     def _stop_unmarked(proc) -> bool:

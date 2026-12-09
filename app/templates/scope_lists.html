@@ -1,0 +1,31 @@
+{# P5 G3: the site's scope.deny and scope.fragile as the guard reads them now (app/web_scopelists.py
+   `panel`), and a form that only ADDS to one of them, offered only where adding is allowed; elsewhere
+   the reason it is not. Removing an entry widens what is scanned: that is a hand edit of the file. #}
+{% from "base.html" import token_field %}
+<section class="panel step scope-lists">
+  <h2>Never scan, and ports only</h2>
+  {% if scope_lists.note %}<p class="notice notice-warn">{{ scope_lists.note }}</p>{% endif %}
+  {% if scope_lists.error %}
+  <p class="help">{{ scope_lists.error }}</p>
+  {% else %}
+  {% for l in scope_lists.lists %}
+  <div class="input">
+    <p><strong>{{ l.file }}</strong> ({{ "never scanned" if l.kind == "deny" else "fragile: ports only" }}):
+      {% if l.count %}{{ l.shown | join(", ") }}{% if l.more %} … and {{ l.more }} more{% endif %}{% else %}empty{% endif %}</p>
+    {% if l.refusal %}
+    <p class="help">Adding here is not offered: {{ l.refusal }}.</p>
+    {% else %}
+    <form method="post" action="/sites/{{ site.name | urlencode }}/scope-lists" class="filters">
+      {{ token_field() }}
+      <input type="hidden" name="kind" value="{{ l.kind }}">
+      <label>Add to {{ l.file }}
+        <input name="entries" autocomplete="off" placeholder="198.51.100.7, 198.51.100.0/28"></label>
+      <button class="secondary" type="submit">Add</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endfor %}
+  <p class="help">Addresses or networks (IPv4), separated by commas or spaces, at most 64 at a time.
+    Entries are only added; to remove one, edit the file by hand.</p>
+  {% endif %}
+</section>
