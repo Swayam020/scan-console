@@ -78,7 +78,7 @@ from scanengine import autofragile
 from scanengine.grammar import Refused
 from scanengine.guard import QuietRefused, Stopped
 from scanengine.intensity import slots_of
-from scanengine.parsers import jsonl, parse_naabu, parse_nmap
+from scanengine.parsers import jsonl, nmap_problem, parse_naabu, parse_nmap
 from scanengine.scope import Scope, ip_key, parse_ipv4
 from scanengine.stages import (NO_TIME, QUIET_REFUSED, RECALL_FLOOR, StageContext, StageResult,
                                confirmed_only, no_time_rows, note_not_checked, recall_items,
@@ -728,8 +728,10 @@ def _nmap_extra(ctx: StageContext, ips: list[str], extra: list[int], spec: _Extr
         return failed, counts
     if not used:                                      # no call: never claim it found nothing
         return None
-    if not (ctx.run_dir / spec.xml).exists():         # nmap wrote nothing: it found nothing
-        return 0, counts
+    if not (ctx.run_dir / spec.xml).exists():
+        # SFH-9D ST7 (NEXT 231, as discover reads it): nmap writes -oX even when it finds nothing, so a 0 exit with no
+        # file is a failed call, never "found 0"; the caller falls back (no retry is added)
+        return f"failed: {nmap_problem(ctx.run_dir / spec.xml)}", counts
     try:
         parsed = parse_nmap(ctx.run_dir / spec.xml)
     except ParseError:              # a 0 exit and no readable XML: never merged, the call failed

@@ -582,3 +582,25 @@ def test_sfh9d_unreadable_tls_evidence_reads_not_tls_as_no_handshake(tmp_path, w
     assert calls == [target]
     assert (result.counts["failed"], result.counts["skipped"]) == (1, 0), result.counts
     assert result.counts["errors"] == {NO_HANDSHAKE: 1}
+
+
+@pytest.mark.parametrize("which", ["versions", "httpx"], ids=["versions-json", "httpx-json"])
+def test_sfh9d_mass_unreadable_tls_evidence_fails_every_not_tls_port_and_adds_no_retry(tmp_path, which):
+    """SFH-9D ST6, the mass path: the batch answers "not a TLS server" for every target and the TLS evidence turns
+    unreadable during the batch. Every non-STARTTLS target is FAILED NO_HANDSHAKE, never SKIPPED "did not offer TLS",
+    and gets NO retry (the seen-as-TLS retry would add testssl calls the run made none of before); a STARTTLS target is
+    skipped as before (its skip never read the evidence)."""
+    seen_as_tls_run(tmp_path)
+    guard, seen = play(tmp_path, {t: _rows(not_tls(t)) for t in ALL5})
+    real = guard.handler
+
+    def breaking(tool, args, logname):
+        rc = real(tool, args, logname)
+        if tool == "testssl-mass":
+            _goes_bad_during_the_call(tmp_path, which)
+        return rc
+    guard.handler = breaking
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=MASS, scope=SCOPE))
+    assert seen["retries"] == [] and "retried" not in result.counts
+    assert result.counts["failed"] == 5 and result.counts["errors"] == {NO_HANDSHAKE: 5}, result.counts
+    assert sorted(result.counts["skip_reasons"]) == sorted(f"{t} {NOT_TLS_REASON}" for t in (STARTTLS, STARTTLS_CERT))

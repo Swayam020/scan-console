@@ -322,6 +322,8 @@ def timed_guard(tmp_path, clock, plays, naabu=True):
         clock.now += took
         if play == "timeout":
             raise subprocess.TimeoutExpired(tool, 1)
+        if play == 0 and "-oX" in args:      # SFH-9D ST7: a real nmap writes its -oX file even when it finds nothing
+            (tmp_path / args[args.index("-oX") + 1]).write_text(xml_for([]))
         return play
     return FakeGuard(tmp_path, handler=handler)
 

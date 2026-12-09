@@ -356,33 +356,40 @@ def early_exit(path: Path, target: str, killed: set[str] | None) -> str | None:
 NO_HANDSHAKE = "testssl found no TLS handshake on this service"
 
 
-def seen_as_tls(ctx: StageContext) -> frozenset[tuple[str, int]]:
+def seen_as_tls(ctx: StageContext) -> frozenset[tuple[str, int]] | None:
     """(ip, port) where nmap or httpx saw TLS: nmap's evidence exactly as targets() reads it (_tls_evidence: an ssl-cert
-    script result, a service named https or ssl...), or an https row from httpx. Empty for a file that is missing or
-    unreadable."""
+    script result, a service named https or ssl...), or an https row from httpx. A missing file is no evidence (as
+    targets() reads it); None when a file that is there cannot be read or versions.json is not a JSON object (SFH-9D
+    ST6: evidence it cannot read is not evidence of no TLS; not_tls_is_skip reads None as seen)."""
     out: set[tuple[str, int]] = set()
-    try:
-        data = json.loads((ctx.run_dir / "versions.json").read_text())
-    except (OSError, ValueError):
-        data = {}
+    vpath = ctx.run_dir / "versions.json"
+    data: object = {}
+    if vpath.exists():
+        try:
+            data = json.loads(vpath.read_text())
+        except (OSError, ValueError, RecursionError):
+            return None
+        if not isinstance(data, dict):
+            return None
     for ip, host in (data.items() if isinstance(data, dict) else ()):
         for p in (host.get("ports") if isinstance(host, dict) else None) or []:
             if (isinstance(p, dict) and isinstance(p.get("port"), int) and isinstance(p.get("service", ""), str)
                     and isinstance(p.get("scripts", {}), dict) and _tls_evidence(p)):
                 out.add((ip, p["port"]))
     try:
-        rows = parse_httpx(ctx.run_dir / "httpx.json")
+        rows = parse_httpx(ctx.run_dir / "httpx.json")     # a missing file is no rows (httpx wrote nothing)
     except (OSError, ValueError):
-        rows = []
+        return None
     out.update((r["ip"], r["port"]) for r in rows if r.get("scheme") == "https")
     return frozenset(out)
 
 
-def not_tls_is_skip(target, seen: frozenset[tuple[str, int]]) -> bool:
+def not_tls_is_skip(target, seen: frozenset[tuple[str, int]] | None) -> bool:
     """For testssl's "not a TLS server" answer: True (skipped, NOT_TLS, no retry) for a STARTTLS target or a port nmap and
-    httpx never saw TLS on; False (failed, NO_HANDSHAKE) for a port they did."""
+    httpx never saw TLS on; False (failed, NO_HANDSHAKE) for a port they did, and for any non-STARTTLS port when the
+    evidence could not be read (`seen` None, SFH-9D ST6: fail to the failed reading; no probe is added)."""
     ip, port, proto, _name = target
-    return proto is not None or (ip, port) not in seen
+    return proto is not None or (seen is not None and (ip, port) not in seen)
 
 
 def interrupted_testssl_json(path: Path) -> bool:
@@ -600,7 +607,8 @@ def _sequential(ctx: StageContext, start, issues: dict, errors: dict,
     failed, skipped). A target that runs out of time here already had a call to itself, so it is not
     retried; nor is one that answered "not a TLS server" (NEXT 327 r2: read as the mass path reads it)."""
     checked = failed = skipped = 0
-    seen = None
+    seen: frozenset[tuple[str, int]] | None = None
+    seen_read = False                        # SFH-9D ST6: None is "unreadable" now, so it is no "not read yet" mark
     for ip, port, proto, name in start:
         if _quiet_now(ctx, ip):              # NEXT 624b: a mark that landed after the stage's read
             if quiet_rows is not None:
@@ -618,7 +626,8 @@ def _sequential(ctx: StageContext, start, issues: dict, errors: dict,
             failed += 1
             continue
         if rc == 245 and early_exit(ctx.run_dir / f"{stem}.json", f"{ip}:{port}", set()) == "not_tls":
-            seen = seen_as_tls(ctx) if seen is None else seen      # ERR_CLUELESS with testssl's own not-TLS row
+            if not seen_read:                                       # ERR_CLUELESS with testssl's own not-TLS row
+                seen, seen_read = seen_as_tls(ctx), True
             if not_tls_is_skip((ip, port, proto, name), seen):
                 skipped += 1
                 skip_reasons.append(f"{ip}:{port} {NOT_TLS}")
@@ -854,6 +863,10 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=(),
             if how == "not_tls" and not_tls_is_skip((ip, port, proto, name), seen):
                 skipped += 1                         # nothing to retry: the service answered, without TLS
                 skip_reasons.append(f"{ip}:{port} {NOT_TLS}")
+                continue
+            if how == "not_tls" and seen is None:    # SFH-9D ST6: evidence unreadable: failed, and no retry is added
+                failed += 1
+                _bump(errors, NO_HANDSHAKE)
                 continue
             timed_out.append(((ip, port, proto, name), NO_HANDSHAKE if how == "not_tls"     # seen as TLS: r2
                               else MASS_CONNECT if how == "connect" else MASS_TIMEOUT))

@@ -251,6 +251,7 @@ def test_the_record_has_tier_why_steps_run_and_skipped(g, wire):
         assert d["tier"] == g.tier_of(d["ips"][0])
         assert all(set(r) == {"step", "target", "reason"} for r in d["steps_skipped"])
     assert counts[fragile.RECORD]["budget_minutes"] == fragile.DEFAULT_BUDGET_MIN
+    assert "error" not in counts[fragile.RECORD]                     # SFH-9D ST2: a record read at the end says no error
     pan = dev(counts, PAN)
     assert pan["steps_run"] == ["light reads", "baseline", "templates", "final check"]      # T10's names, first-run order
     assert [s["step"] for s in pan["step_log"]][-3:] == ["baseline", "templates", "final check"]
@@ -347,6 +348,7 @@ def test_a_budget_setting_it_cannot_read_caps_everything_and_skips(g, wire, monk
     assert (result.state, result.reason) == ("skipped", fragile.BAD_BUDGET)
     assert [c[0] for c in calls] == ["cap_tiers"] and calls[0][1] == "leave_alone"
     assert all(d["tier"] == "leave_alone" for d in g.tier_record()["devices"])
+    assert "cap_failed" not in result.counts                          # SFH-9D ST1: a cap that worked records no failure
 
 
 class CapBroke(RuntimeError):
