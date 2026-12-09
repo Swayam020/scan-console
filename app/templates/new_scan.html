@@ -147,6 +147,32 @@
       (a page load: what you typed here is not kept); choosing another profile above without it keeps
       these boxes, and the start refuses a stage that profile does not run.{% endif %}</p>
     {% endif %}
+    {% if estimate %}
+    {# P5 G1: the engine's own figures (scanengine/prestart.form_estimate), for what this page holds: the
+       boxes above are read when the page loads, so a changed box shows here after the form is posted or reloaded. #}
+    <div class="estimate">
+      <p><strong>Estimated time</strong></p>
+      {% if estimate.unknown %}
+      <p class="help">{{ estimate.unknown }}</p>
+      {% else %}
+      <ul class="help">
+        {% if estimate.discover %}<li>Finding devices ({{ estimate.targets }} address{{ "" if estimate.targets == 1 else "es" }}): about {{ estimate.discover }}.</li>{% endif %}
+        {% if estimate.ports %}<li>Ports: {{ estimate.ports }}.</li>{% endif %}
+        {% for stage, text in estimate.later %}<li>{{ stage }}: about {{ text }} if every address answered and had open ports.</li>{% endfor %}
+      </ul>
+      {% if estimate.no_estimate %}<p class="help">No estimate for: {{ estimate.no_estimate | join(", ") }}.</p>{% endif %}
+      {% if estimate.budget %}<p class="help">{{ estimate.budget }}</p>{% endif %}
+      <p class="help">These come from the scanner's own time model, not limits: how long a scan takes depends on how many
+        devices answer, which is not known before it runs.{% if estimate.names_added %} They count the range only; each
+        hostname adds to them.{% endif %}</p>
+      {% endif %}
+      <p><strong>Speed this scan would run at</strong> (read-only)</p>
+      <ul class="help">
+        {% for label, value in estimate.rates %}<li>{{ label }}: {{ value }}</li>{% endfor %}
+      </ul>
+      {% if estimate.notes %}<ul class="help">{% for n in estimate.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
+    </div>
+    {% endif %}
     {% if show_baseline %}
     <label class="check"><input type="checkbox" name="baseline" value="on"
       {% if values.baseline %}checked{% endif %}> Log the window to the triage baseline</label>

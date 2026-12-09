@@ -27,7 +27,11 @@ from fastapi.testclient import TestClient
 from app import web_scans
 from app.main import create_app
 from app.manager import ScanRequest
-from scanengine import oui, hostscope
+import pytest
+
+from scanengine import estimate, oui, hostscope, prestart
+from scanengine.cli import build_parser
+from scanengine.intensity import Intensity, resolve_intensity
 from scanengine import tools
 from scanengine.doctor import INSTALL          # the doctor's own fix line, the words the page must show
 from scanengine.engagement import Credentialed, new_engagement
@@ -879,3 +883,212 @@ def test_a_start_while_a_failed_stops_tool_lives_shows_that_sentence(tmp_path, m
     finally:
         os.killpg(tool.pid, signal.SIGKILL)
         tool.wait(timeout=30)
+
+
+# ---- P5 G1: the builder produces the run the CLI would run ------------------------------------------------------
+EID_ALL = "2026-12-lab-all"            # every profile, and the credentialed clause winreg needs
+PROFILE_NAMES = ("quick", "standard", "full")
+
+
+def all_profiles_app(tmp_path, monkeypatch, *, analyst=False):
+    """build() plus an approval of all three profiles whose clause carries smb-registry (so a ticked winreg is an
+    ask the engagement covers), and optionally a site with an analyst block (so the analyst box is offered)."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    sites = tmp_path / "sites"
+    if analyst:
+        cfg = yaml.safe_load((sites / SITE / "site.yml").read_text())
+        cfg["analyst"] = {"url": "http://192.0.2.9:8080", "model": "m"}
+        (sites / SITE / "site.yml").write_text(yaml.safe_dump(cfg))
+    write_engagement(sites, EID_ALL, profiles=PROFILE_NAMES, hosts=(HOST, "www.example.com"), start=NOW - timedelta(hours=1),
+                     end=NOW + timedelta(hours=1),
+                     credentialed=Credentialed(hosts=("192.0.2.2/32",), methods=("smb-registry",)))
+    return app, launcher, client
+
+
+def engine_namespace(argv: list[str]):
+    """The CLI's own parse of the words after `python -m scanengine.cli`."""
+    return build_parser().parse_args(argv[3:])
+
+
+def typed(profile, stages, *, hosts=(), baseline=True, analyst=True, full_web=False, allow_gaps=False, run_id):
+    """The `scan run` line an operator would type for the same choices."""
+    line = ["run", "--site", SITE, "--engagement", EID_ALL, "--range", RANGE, "--profile", profile,
+            "--stages", ",".join(stages), "--run-id", run_id]
+    for name in hosts:
+        line += ["--target", name]
+    for on, opt in ((baseline, "--no-baseline"), (analyst, "--no-analyst"), (full_web, "--full-web"),
+                    (allow_gaps, "--allow-gaps")):
+        if (on and opt == "--full-web") or (on and opt == "--allow-gaps") or (not on and opt in ("--no-baseline", "--no-analyst")):
+            line.append(opt)
+    return line
+
+
+def stage_cases():
+    """Per profile: every stage the profile offers toggled off on its own, and all on."""
+    out = []
+    for profile in PROFILE_NAMES:
+        offered = web_scans._profile_stages(profile)
+        out.append((profile, offered))
+        out += [(profile, [s for s in offered if s != off]) for off in offered if len(offered) > 1]
+    return out
+
+
+@pytest.mark.parametrize("profile,stages", stage_cases(), ids=lambda v: v if isinstance(v, str) else ",".join(v))
+def test_the_builder_posts_the_run_the_cli_parses_the_same(tmp_path, monkeypatch, profile, stages):
+    """THE GATE: for each profile and each stage toggled off (and all on) the argv the manager builds parses, with the
+    CLI's own parser, to the namespace the hand-written `scan run` line parses to."""
+    app, launcher, client = all_profiles_app(tmp_path, monkeypatch)
+    resp = post(client, app, engagement=EID_ALL, profile=profile, stages=stages)
+    assert resp.status_code == 303
+    argv = launcher.argvs[0]
+    run_id = flag(argv, "--run-id")
+    assert engine_namespace(argv) == build_parser().parse_args(typed(profile, stages, run_id=run_id))
+
+
+@pytest.mark.parametrize("opts", [
+    {}, {"baseline": False}, {"analyst": False}, {"full_web": True}, {"allow_gaps": True},
+    {"hosts": (HOST,)}, {"hosts": (HOST, "www.example.com")},
+    {"baseline": False, "analyst": False, "full_web": True, "allow_gaps": True, "hosts": (HOST,)}],
+    ids=lambda o: ",".join(sorted(o)) or "defaults")
+@pytest.mark.parametrize("profile", PROFILE_NAMES)
+def test_the_builders_options_parse_the_same_as_the_typed_flags(tmp_path, monkeypatch, profile, opts):
+    """baseline, analyst, full web, allow-gaps and hostnames: on and off, on a site that offers the analyst box."""
+    app, launcher, client = all_profiles_app(tmp_path, monkeypatch, analyst=True)
+    stages = web_scans._profile_stages(profile)[:2]
+    form = {"hosts": ",".join(opts["hosts"]) if "hosts" in opts else None,
+            "baseline": "on" if opts.get("baseline", True) else None,
+            "analyst": "on" if opts.get("analyst", True) else None,
+            "full_web": "on" if opts.get("full_web") else None,
+            "allow_gaps": "on" if opts.get("allow_gaps") else None}
+    resp = post(client, app, engagement=EID_ALL, profile=profile, stages=stages, **form)
+    assert resp.status_code == 303
+    argv = launcher.argvs[0]
+    run_id = flag(argv, "--run-id")
+    typed_line = typed(profile, stages, run_id=run_id, **opts)
+    assert engine_namespace(argv) == build_parser().parse_args(typed_line)
+    assert engine_namespace(argv).no_analyst is (not opts.get("analyst", True))     # the box really reached the flag
+
+
+def test_a_ticked_winreg_without_the_clause_is_refused_where_the_cli_refuses_it(tmp_path, monkeypatch):
+    """The one combination the form cannot post: standard with every stage on for an approval with no credentialed
+    clause. The form refuses with the engine's sentence and starts nothing (the CLI exits 2 on the same words)."""
+    app, launcher, client = all_profiles_app(tmp_path, monkeypatch)
+    resp = post(client, app, engagement=EID, profile="standard", stages=web_scans._profile_stages("standard"))
+    assert resp.status_code == 400 and launcher.argvs == []
+    assert "has no credentialed clause with smb-registry; the winreg stage cannot run" in unescape(resp.text)
+
+
+@pytest.mark.parametrize("tiers", [False, True])
+def test_a_fragile_box_posts_only_while_the_tiers_are_on(tmp_path, monkeypatch, tiers):
+    """Tiers off: the form does not offer fragile and a stale post drops it (the CLI drops a profile's own fragile).
+    Tiers on: it is offered and reaches --stages exactly as typed."""
+    monkeypatch.setattr(web_scans, "_tiers_on", lambda: tiers)
+    app, launcher, client = all_profiles_app(tmp_path, monkeypatch)
+    resp = post(client, app, engagement=EID_ALL, profile="standard", stages=["ports", "fragile"])
+    assert resp.status_code == 303
+    expected = ["ports", "fragile"] if tiers else ["ports"]
+    assert engine_namespace(launcher.argvs[0]) == build_parser().parse_args(
+        typed("standard", expected, run_id=flag(launcher.argvs[0], "--run-id")))
+
+
+# ---- P5 G1: estimated time and effective rates -----------------------------------------------------------------
+SCALE_SITE = Intensity(preset="scale")
+
+
+def run_estimate(targets, stages, *, site=SCALE_SITE, eng=None, profile="standard", naabu=True, budget_s=None):
+    return prestart.form_estimate(targets, stages, site_intensity=site, engagement_intensity=eng, profile_name=profile,
+                                  ports_extra=(), site_rules=None, naabu=naabu, budget_s=budget_s)
+
+
+def test_form_estimate_is_the_engines_own_figure_under_the_runs_resolved_intensity():
+    eng = Intensity(preset="today")                      # an approval that caps the site's scale preset
+    resolved, notes = resolve_intensity(SCALE_SITE, eng)
+    got = run_estimate(6, ["discover", "ports", "versions", "web", "tls", "smb", "wazuh"], eng=eng)
+    assert got["discover"] == estimate.duration_text(estimate.estimate("discover", {"targets": 6}, resolved))
+    assert resolved.preset == "today" and resolved != resolve_intensity(SCALE_SITE)[0]    # the cap is in the figures
+    assert got["ports"] == prestart.words(prestart.ports_bound([("0.0.0.0/0", None, 6)], deny=[], intensity=SCALE_SITE,
+                                          ports_extra=(), site_rules=None, naabu=True, engagement_intensity=eng))
+    assert [s for s, _ in got["later"]] == ["versions", "web", "tls"]
+    assert got["no_estimate"] == ["smb", "wazuh"]            # no model: said so, never a number
+    assert got["notes"] == notes and notes
+    assert dict(got["rates"]) == {"Web requests per second": resolved.web_rps, "Web requests at once": resolved.web_concurrency,
+                                  "TLS checks at once": resolved.tls_parallel, "Port-scan packets per second": resolved.port_rate}
+
+
+def test_form_estimate_later_stage_is_the_models_figure_with_every_address_answering():
+    resolved, _ = resolve_intensity(SCALE_SITE)
+    counts = {"with_open": 6, "nuclei": True, "web_split": False}
+    got = dict(run_estimate(6, ["versions", "web", "tls"])["later"])
+    assert got == {s: estimate.duration_text(estimate.estimate(s, counts, resolved)) for s in ("versions", "web", "tls")}
+
+
+@pytest.mark.parametrize("targets,stages", [(None, ["discover", "ports"]), (0, ["ports"]), (1, ["discover"])])
+def test_form_estimate_with_no_count_or_no_address_never_raises_and_claims_nothing_false(targets, stages):
+    got = run_estimate(targets, stages)
+    assert got["known"] is (targets is not None)
+    if targets is None:
+        assert got["discover"] is None and got["ports"] is None and got["later"] == []
+    assert dict(got["rates"])["Web requests per second"] > 0          # the rates are known without a range
+
+
+def test_form_estimate_an_unticked_stage_has_no_figure_and_the_budget_sentence_follows_the_site():
+    got = run_estimate(6, ["web"], budget_s=60)
+    assert got["discover"] is None and got["ports"] is None and [s for s, _ in got["later"]] == ["web"]
+    assert "time budget of 1 min" in got["budget"]
+    assert run_estimate(6, ["web"])["budget"] == ""
+
+
+def test_the_later_stage_list_is_the_pipelines():
+    assert prestart.LATER_STAGES == tuple(ENGINE_STAGE_ORDER[ENGINE_STAGE_ORDER.index("ports") + 1:])
+
+
+def test_get_shows_the_estimate_and_the_rates_the_engine_computes(tmp_path, monkeypatch):
+    app, _, client = build(tmp_path, monkeypatch)
+    monkeypatch.setattr("app.web_scans.tools.find", lambda name, search=None: "/opt/naabu")
+    html = unescape(client.get("/scans/new", params={"site": SITE, "profile": "standard"}).text)
+    site = load_site(SITE, tmp_path / "sites")
+    resolved, _ = resolve_intensity(site.intensity)
+    targets = len(site.scope().hosts(RANGE, exclude=set(), links=web_scans.attached_links()))
+    assert f"Finding devices ({targets} addresses): about " \
+           f"{estimate.duration_text(estimate.estimate('discover', {'targets': targets}, resolved))}" in html
+    assert "for each device found" in html and "if all" in html
+    assert "if every address answered and had open ports" in html
+    assert "No estimate for: smb, login, ssh, wazuh." in html
+    assert f"Web requests per second: {resolved.web_rps}" in html and f"Port-scan packets per second: {resolved.port_rate}" in html
+    assert "read-only" in html and "not limits" in html
+
+
+def test_a_posted_range_and_profile_move_the_estimate(tmp_path, monkeypatch):
+    """A refused POST re-renders the figures for what was posted: a wider range is a bigger discover figure."""
+    app, _, client = build(tmp_path, monkeypatch)
+    write_engagement(tmp_path / "sites", EID_WIDE, ranges=(WIDE_RANGE,), start=NOW - timedelta(hours=1),
+                     end=NOW + timedelta(hours=1))
+    small = unescape(post(client, app, profile="quick", stages=["bogus"]).text)
+    wide = unescape(post(client, app, engagement=EID_WIDE, range=WIDE_RANGE, profile="quick", stages=["bogus"]).text)
+    assert "Finding devices" not in small          # the stage was not ticked: no discover figure on a refused form
+    wide2 = unescape(post(client, app, engagement=EID_WIDE, range=WIDE_RANGE, profile="quick",
+                          stages=["discover", "bogus"]).text)
+    assert "Finding devices (253 addresses)" in wide2    # /24 less the denied .250
+    assert "Estimated time" in wide
+
+
+@pytest.mark.parametrize("engagement,rng,why", [
+    (EID_HOSTS_ONLY, "", "No range, so the estimated time is not known"),
+    (EID, "192.0.2.0/33", "this range cannot be counted"),
+    (EID, "203.0.113.0/29", "this range cannot be counted")])
+def test_no_range_or_an_uncountable_one_says_the_estimate_is_not_known(tmp_path, monkeypatch, engagement, rng, why):
+    app, _, client = build(tmp_path, monkeypatch)
+    write_engagement(tmp_path / "sites", EID_HOSTS_ONLY, ranges=(), hosts=(HOST,), start=NOW - timedelta(hours=1),
+                     end=NOW + timedelta(hours=1))
+    resp = post(client, app, engagement=engagement, range=rng, hosts=HOST if not rng else None, stages=["discover", "bogus"])
+    assert resp.status_code == 400
+    page = unescape(resp.text)
+    assert why in page and "Finding devices" not in page
+    assert "Web requests per second" in page          # the rates are still shown
+
+
+def test_the_estimate_text_has_no_path_exception_or_extra_address(tmp_path, monkeypatch):
+    app, _, client = build(tmp_path, monkeypatch)
+    html = unescape(client.get("/scans/new", params={"site": SITE}).text)
+    section = html[html.index("Estimated time"):html.index("Log the window") if "Log the window" in html else None]
+    assert str(tmp_path) not in section and "Traceback" not in section and "/opt/" not in section

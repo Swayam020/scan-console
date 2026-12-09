@@ -287,6 +287,47 @@ def _preview(site: Site, range_text: str) -> dict:
     return {"text": text, "lines": lines}
 
 
+NO_ESTIMATE_RANGE = ("No range, so the estimated time is not known: the figures count a range's addresses, and a hostname "
+                     "is resolved only when the run starts.")
+NO_ESTIMATE_READ = "The estimated time is not known: this range cannot be counted (see the line under the range)."
+
+
+def _target_count(site: Site, range_text: str) -> int | None:
+    """The address count `_preview` prints for the range (this machine and link edges out), None when it cannot be
+    counted (no range, not a CIDR, outside the scope, an unreadable scope or address list): never raised."""
+    try:
+        net = ipaddress.IPv4Network(range_text)
+        return len(site.scope().hosts(str(net), exclude=local_ips(), links=attached_links()))
+    except (ValueError, OSError):
+        return None
+
+
+def _estimate_panel(site: Site | None, values: dict) -> dict | None:
+    """The page's estimated time and effective rates for what the form holds now (P5 G1), from the engine's own
+    functions (`prestart.form_estimate`: estimate.py's models under the run's resolved intensity, `resolve_intensity(site,
+    engagement)` as `scan run` calls it). None without a site or an engagement that loads. `unknown` is the one fixed
+    sentence for a range that cannot be counted or a profile that cannot be read: no raw error text, never a 500."""
+    if site is None or not values.get("engagement") or not values.get("profile"):
+        return None
+    from scanengine import prestart                      # not at the top: it reads the estimate models, which read the guard
+    try:
+        eng = load_engagement(site, values["engagement"])
+    except (EngagementError, UnicodeDecodeError, OSError):
+        return None
+    targets = _target_count(site, values["range"]) if values["range"] else None
+    try:
+        panel = prestart.form_estimate(
+            targets, values["stages"], site_intensity=site.intensity, engagement_intensity=eng.intensity,
+            profile_name=values["profile"], ports_extra=site.ports_extra(), site_rules=site.rules_file(),
+            naabu=tools.find("naabu") is not None, config_dir=PROFILES_FILE.parent, budget_s=site.time_budget_s)
+    except (ValueError, OSError, KeyError) as exc:
+        LOG.warning("estimate for site %r could not be made: %s", site.name, exc)
+        return None
+    panel["unknown"] = None if panel["known"] else (NO_ESTIMATE_RANGE if not values["range"] else NO_ESTIMATE_READ)
+    panel["names_added"] = bool(values.get("hosts"))
+    return panel
+
+
 # The probed tool inventory, read **once per console process**: the gate has to know what a run of
 # this host could start, and the only way to know is to run each found tool's fixed version argv
 # (`scanengine/tools.py`: `inventory`, side by side, each probe capped at 10 s and an identity probe
@@ -378,6 +419,7 @@ def _render(request: Request, status_code: int, *, site_name: str, site: Site | 
         "preview": _preview(site, values["range"])
                    if site is not None and values["range"] else None,
         "values": values,
+        "estimate": _estimate_panel(site, values),
         "show_baseline": site is not None and site.baseline_file is not None,
         # the analyst box only for a site that has one; a site without one skips the stage anyway
         "show_analyst": site is not None and site.analyst is not None,
