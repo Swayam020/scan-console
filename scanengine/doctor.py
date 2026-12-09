@@ -502,7 +502,7 @@ def _analyst_check(site: Site, analyst_probe, analyst_format_probe=None) -> Chec
         return Check("analyst", True, said, "", False)
     try:
         accepts = analyst_format_probe()
-    except Exception as exc:  # broad, and closed: whatever the run's own POST raised is a gap
+    except Exception as exc:  # broad: closed, whatever the run's own POST raised is a gap
         return Check("analyst", False,
                      f"{ANALYST_ADVISORY}: {url}/chat/completions: {_format_failure(exc)}",
                      ANALYST_FIX.format(site=site.dir / "site.yml"), False)
