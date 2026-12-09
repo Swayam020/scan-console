@@ -193,6 +193,55 @@ class LocalOnly:
         await self.app(scope, receive, send)
 
 
+# csec-f1 (security-review F1 + F11): no response of either instance may be framed, or a hostile page could iframe /ui or
+# /scans/new and clickjack Start/Stop (the page's own token rides inside the frame). Both headers, for old and new browsers.
+FRAME_OPTIONS = (b"x-frame-options", b"DENY")
+FRAME_POLICY = (b"content-security-policy", b"frame-ancestors 'none'")
+
+
+class FrameRefusal:
+    """ASGI middleware: every http response leaves with `X-Frame-Options: DENY` (any other value the app set is dropped, so
+    there is exactly one) and a policy that forbids framing. A policy already on the response is never changed: unless one
+    of them says exactly `frame-ancestors 'none'`, a second Content-Security-Policy header is added (a browser enforces
+    every policy it gets). Anything it cannot read counts as not refusing. Other scope types pass through untouched.
+    create_app puts it outside the whole stack, Starlette's 500 handler included."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope: dict, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_unframeable(message: dict) -> None:
+            if message["type"] == "http.response.start":
+                message = {**message, "headers": _unframeable(message.get("headers") or [])}
+            await send(message)
+
+        await self.app(scope, receive, send_unframeable)
+
+
+def _unframeable(headers) -> list:
+    kept = [(name, value) for name, value in headers if name.lower() != FRAME_OPTIONS[0]]
+    if not any(name.lower() == FRAME_POLICY[0] and _refuses_framing(value) for name, value in kept):
+        kept.append(FRAME_POLICY)
+    kept.append(FRAME_OPTIONS)
+    return kept
+
+
+def _refuses_framing(policy: bytes) -> bool:
+    """Whether one policy header holds the exact directive `frame-ancestors 'none'` (case and spacing aside). A value that
+    is not ASCII, or a list of policies (a comma), is not read: it counts as not refusing, and the refusal is added."""
+    try:
+        text = policy.decode("ascii").lower()
+    except UnicodeDecodeError:
+        return False
+    if "," in text:
+        return False
+    return any(directive.split() == ["frame-ancestors", "'none'"] for directive in text.split(";"))
+
+
 class BasicPassword:
     """HTTP Basic, shared password. Missing, unreadable or wrong → 401. The username is ignored."""
 
