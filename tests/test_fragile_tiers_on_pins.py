@@ -8,6 +8,7 @@ wire and subprocess layer the T7b tests fake is faked (lightwire.read and .check
 probe), each call recorded, and any socket connect or process start that gets past those fakes fails the test.
 Assertions are on the calls that reached each tiered address (the fake wire, the guard's `_run` argv) and on the guard's
 audit log, never only on run.json `fragile`. Documentation addresses only."""
+import ipaddress
 import json
 import os
 import socket
@@ -145,10 +146,44 @@ def audit(path):
     return [json.loads(x) for x in Path(path).read_text().splitlines()] if Path(path).exists() else []
 
 
+def _hits(text: str, ip: str) -> bool:
+    """Whether one value names `ip`: equal to it, a URL on it (with or without port or path), an ip:port target on it,
+    or a network (CIDR) that holds it."""
+    if text == ip or text.startswith(f"{ip}:") or text.endswith(f"//{ip}") or f"//{ip}:" in text or f"//{ip}/" in text:
+        return True
+    if "/" not in text:
+        return False
+    try:
+        return ipaddress.ip_address(ip) in ipaddress.ip_network(text, strict=False)
+    except ValueError:
+        return False
+
+
+def _mentions(value, ip) -> bool:
+    """Whether any value inside `value` (lists, tuples, sets, dict keys and values, scalars) names `ip`. A value of a
+    shape it does not know counts as naming it (fail closed: the pin goes red, never quiet)."""
+    if value is None or type(value) in (bool, int, float):
+        return False
+    if type(value) is str:
+        return _hits(value, ip)
+    if type(value) in (list, tuple, set, frozenset):
+        return any(_mentions(v, ip) for v in value)
+    if type(value) is dict:
+        return any(_mentions(k, ip) or _mentions(v, ip) for k, v in value.items())
+    return True
+
+
 def _names(line, ip) -> bool:
-    """Whether an audit line's call names `ip`: an argument equal to it, or a URL or ip:port target on it."""
-    args = [str(a) for a in (line.get("args") or [])] + [str(line.get("ip", ""))]
-    return any(a == ip or f"//{ip}:" in a or a.startswith(f"{ip}:") for a in args)
+    """Whether an audit line names `ip` in ANY of its fields (args, ip, targets (guard `call`), device and ips (the
+    health and plan lines), names, or a field added later), each a list or a scalar: not a fixed list of fields, so a
+    line that puts the address somewhere new is still seen (safety review r1 nit 1, probe M5: `device: [CAM]`)."""
+    return _mentions(line, ip)
+
+
+def run_targets(g, among) -> list:
+    """For each process the guard started (g.runs, in order), the set of `among` addresses its argv names. A run whose
+    target is only in a list file (testssl-mass --file, nuclei -l) names none: an empty set, which no pin accepts."""
+    return [{ip for ip in among if _mentions(list(r["argv"]), ip)} for r in g.runs]
 
 
 def allowed_on(lines, ip) -> list:
@@ -179,6 +214,43 @@ def record(state, ip):
 
 def plan_of(state):
     return {ip: d for d in (state.fragile_tiers or {}).get("devices", []) for ip in d["ips"]}
+
+
+# --- the pins' own eyes: which audit lines and processes name an address (safety review r1 nit 1) ---------------------------
+@pytest.mark.parametrize("line, hit", [
+    pytest.param({"args": [INF]}, True, id="args-exact"),
+    pytest.param({"args": [], "ip": INF}, True, id="ip-scalar"),
+    pytest.param({"args": [], "targets": [f"https://{INF}:443"]}, True, id="targets-url-with-port"),
+    pytest.param({"args": [], "targets": [f"{INF}:22"]}, True, id="targets-ip-port"),
+    pytest.param({"args": [], "targets": INF}, True, id="targets-scalar"),
+    pytest.param({"args": [], "device": [INF]}, True, id="device-list-probe-m5"),
+    pytest.param({"args": [], "device": INF}, True, id="device-scalar"),
+    pytest.param({"args": [], "ips": [UPS, INF]}, True, id="ips-list"),
+    pytest.param({"args": [], "ips": (INF,)}, True, id="ips-tuple"),
+    pytest.param({"args": [f"http://{INF}/"]}, True, id="url-with-path"),
+    pytest.param({"args": [f"https://{INF}"]}, True, id="url-bare"),
+    pytest.param({"args": ["192.0.2.48/29"]}, True, id="a-network-that-holds-it"),
+    pytest.param({"args": [], "host": {"to": [INF]}}, True, id="a-field-added-later-nested"),
+    pytest.param({"args": [], "device": object()}, True, id="a-shape-it-does-not-know-fails-closed"),
+    pytest.param({"args": ["192.0.2.5", "192.0.2.51", "192.0.2.500"]}, False, id="near-miss-addresses"),
+    pytest.param({"args": ["192.0.2.0/30", "/data/run/x.log", "-p", "50"]}, False, id="other-network-paths-flags"),
+    pytest.param({"args": [], "ip": None, "port": 50, "sample": 2, "ok": True}, False, id="numbers-none-bools"),
+    pytest.param({"args": [f"https://{UPS}:443"], "device": [RTR], "ips": [CAM]}, False, id="other-addresses-only")])
+def test_names_sees_the_address_in_every_field_and_shape(line, hit):
+    assert _names(line, INF) is hit
+
+
+def test_an_allowed_line_naming_the_address_only_in_device_is_counted():
+    """Probe M5 of safety review r1: an ALLOWED health line with empty args and `device: [CAM]` is contact with CAM."""
+    lines = [{"result": "ALLOWED", "tool": "health", "args": [], "device": [CAM], "step": "baseline"}]
+    assert allowed_on(lines, CAM) == [("health", None, "baseline")] and allowed_on(lines, INF) == []
+
+
+def test_run_targets_reads_each_process_argv_and_a_list_file_run_names_nothing():
+    g = type("G", (), {"runs": [{"tool": "ping", "argv": ["ping", "-c1", INF]},
+                                {"tool": "nuclei", "argv": ["nuclei", "-l", "/run/targets.txt"]},
+                                {"tool": "nuclei", "argv": ["nuclei", "-u", f"https://{UPS}:443", "-u", INF]}]})()
+    assert run_targets(g, TIERED) == [{INF}, set(), {INF, UPS}]
 
 
 # --- A2: the tiers on a slow-deep site, end to end, through the wire and the audit log ----------------------------------------
@@ -220,7 +292,7 @@ def test_a2_each_tier_gets_exactly_its_calls_and_nothing_else_reaches_a_tiered_a
     # nothing but the tier doors and their two processes reached any tiered address; every process was INF's
     assert {t for c in got.values() for t, _, _ in c["allowed"]} <= TIER_DOORS | {"nuclei", "ping"}
     assert {r["tool"] for r in g.runs} == {"nuclei", "ping"}
-    assert all(_names({"args": r["argv"]}, INF) for r in g.runs)
+    assert run_targets(g, TIERED) == [{INF}] * len(g.runs)         # each process names INF and no other address
 
 
 def test_a2_light_only_caps_the_infrastructure_device_to_its_light_reads(tmp_path, on):
@@ -322,6 +394,7 @@ def test_a2_promotion_a_unifi_os_title_promotes_a_rule_4_device_today(tmp_path, 
     assert {"step": "template steps", "target": None, "reason": "no tier template fits this device"} in \
         record(state, RTR)["steps_skipped"]
     assert "nuclei" in [t for t, _, _ in got[INF]["allowed"]]          # not vacuous: the template step ran elsewhere
+    assert g.runs and run_targets(g, TIERED) == [{INF}] * len(g.runs)  # every process the run started was INF's
 
 
 def test_a2_promotion_a_unifi_protect_title_does_not_promote_and_does_not_hold_today(tmp_path, on):
@@ -339,6 +412,7 @@ def test_a2_promotion_a_unifi_protect_title_does_not_promote_and_does_not_hold_t
     got = contact(on, g, lines, [RTR])[RTR]
     assert Counter(got["allowed"]) == Counter([("lightread", 22, "ssh"), ("lightread", 80, "http")])
     assert got["checks"] == [] and got["runs"] == [] and record(state, RTR)["steps_run"] == ["light reads"]
+    assert g.runs and run_targets(g, TIERED) == [{INF}] * len(g.runs)  # every process the run started was INF's
 
 
 # --- A3: the health stop (§3, Ruling 2; T11 spec review SHOULD-8) ------------------------------------------------------------
@@ -375,6 +449,10 @@ def test_a3_the_health_rule_on_the_wire(tmp_path, on, base, seconds, verdict):
     and PAN2 gets its own call."""
     g, state, lines = run_t7b_world(tmp_path, on, [base, base, seconds])
     pan = record(state, PAN)
+    # the whole run: every process the guard started names exactly one address, and that address is infrastructure
+    infra = {ip for ip, d in plan_of(state).items() if d["tier"] == tiers.INFRASTRUCTURE}
+    assert PAN in infra and g.runs
+    assert all(len(t) == 1 and t <= infra for t in run_targets(g, t7b.AUTO)), list(zip(g.runs, run_targets(g, t7b.AUTO)))
     check = [x for x in lines if x.get("result") == "RESULT" and x.get("tool") == guard_mod.HEALTH
              and x.get("step") == "check" and x.get("ip") == PAN]
     assert [x["verdict"] for x in check][:1] == [verdict]

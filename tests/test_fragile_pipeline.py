@@ -119,11 +119,15 @@ def test_no_tier_sources_is_the_recorded_skip(tmp_path, monkeypatch):
     assert "no tier sources" in st.reason and doors(tmp_path) == []
 
 
-@pytest.mark.parametrize("budget_s, site, window", [
+# every way the gate caps: each is a budget path the no-sources skip must not hide when a plan exists
+BUDGET_CASES = [
     pytest.param(415, None, None, id="site-time-budget-short"),           # 415.5 s needed
     pytest.param(10_000, None, 300.0, id="authorised-window-nearer"),
     pytest.param(None, SimpleNamespace(fragile=SimpleNamespace(budget_minutes="5")), None, id="budget-setting-unread"),
-    pytest.param(1, None, None, id="nothing-left")])
+    pytest.param(1, None, None, id="nothing-left")]
+
+
+@pytest.mark.parametrize("budget_s, site, window", BUDGET_CASES)
 def test_no_tier_sources_skips_before_any_budget_check(tmp_path, monkeypatch, budget_s, site, window):
     """T11 spec review SHOULD-4: a guard with no tier sources (a site with no fragile mode, or leave-alone) gets the stage's
     own no-sources skip before the gate asks any budget: no cap, no left-out record, no budget prefix, so the run is not
@@ -171,6 +175,63 @@ def test_tier_sources_that_cannot_be_read_are_not_none_and_the_budget_still_caps
     st = state.stages["fragile"]
     assert st.state == "skipped" and st.reason.startswith("time budget:") and "fragile" not in seen
     assert "could not be judged (RuntimeError)" in st.reason
+    assert "fragile" in budget_skipped(state) and state.state == "partial"
+    assert [x["max_tier"] for x in audit(tmp_path) if x.get("result") == "CAPPED"] == ["leave_alone"]
+
+
+@pytest.mark.parametrize("budget_s, site, window", BUDGET_CASES)
+def test_sources_gone_after_the_plan_was_built_still_get_the_cap(tmp_path, monkeypatch, budget_s, site, window):
+    """Safety review r1 nit 2: the no-sources skip is for a guard that has no plan. A guard whose plan was built at the
+    hand-off and whose `tier_sources` is None by the time the gate runs still has devices to narrow, so every budget
+    path caps the plan to leave_alone and the run is partial, never the quiet NO_SOURCES skip that would leave the
+    plan's devices uncapped in run.json and the run "done"."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
+    g = make_guard(tmp_path)
+    if window is not None:
+        monkeypatch.setattr(g, "window_left", lambda: window)
+
+    def ssh_drops(ctx):                         # the plan is built at the hand-off; the sources go after it
+        g.tier_sources = None
+        return StageResult("done")
+    state, seen = run(tmp_path, g, budget_s=budget_s, site=site, ssh_stage=ssh_drops)
+    st = state.stages["fragile"]
+    assert g.tier_sources is None and "fragile" not in seen
+    assert st.state == "skipped" and st.reason != fragile.NO_SOURCES
+    assert st.reason.startswith((pipeline.BUDGET_REASON, pipeline.WINDOW_FIRST)), st.reason
+    assert "fragile" in budget_skipped(state) and state.state == "partial"
+    assert [x["max_tier"] for x in audit(tmp_path) if x.get("result") == "CAPPED"] == ["leave_alone"]
+    assert state.fragile_tiers["devices"] and {d["tier"] for d in state.fragile_tiers["devices"]} == {tiers.LEAVE_ALONE}
+    assert len(state.fragile["devices"]) == len(state.fragile_tiers["devices"])
+
+
+@pytest.mark.parametrize("record", [
+    pytest.param(RuntimeError("record bug"), id="record-raises"),
+    pytest.param(None, id="record-none"),
+    pytest.param([], id="record-a-list"),
+    pytest.param("no tier plan", id="record-a-string"),
+    pytest.param({"devices": None}, id="record-devices-key-not-a-list")])
+def test_no_sources_with_a_plan_record_it_cannot_read_is_capped_not_skipped(tmp_path, monkeypatch, record):
+    """Fail closed: with `tier_sources` None the skip is taken only when the guard's record is a dict with no `devices`
+    key (no plan). A record that raises, is not a dict, or has a `devices` key of any value is not known to be no plan:
+    the gate caps the guard (narrow-only) and the run is partial."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
+    g = make_guard(tmp_path)
+
+    def odd():
+        if isinstance(record, Exception):
+            raise record
+        return record
+
+    def ssh_drops(ctx):
+        g.tier_sources = None
+        monkeypatch.setattr(g, "tier_record", odd)
+        return StageResult("done")
+    state, seen = run(tmp_path, g, budget_s=415, ssh_stage=ssh_drops)
+    st = state.stages["fragile"]
+    assert "fragile" not in seen and st.state == "skipped" and st.reason != fragile.NO_SOURCES
+    assert st.reason.startswith(pipeline.BUDGET_REASON)
+    if isinstance(record, Exception):
+        assert "could not be judged (RuntimeError)" in st.reason
     assert "fragile" in budget_skipped(state) and state.state == "partial"
     assert [x["max_tier"] for x in audit(tmp_path) if x.get("result") == "CAPPED"] == ["leave_alone"]
 
