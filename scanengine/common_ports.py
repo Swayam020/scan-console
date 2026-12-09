@@ -76,6 +76,8 @@ COMMON_PORTS: tuple[CommonPort, ...] = (
     CommonPort(7687, "data", "Neo4j Bolt", "Neo4j docs, ports: Bolt 7687", 0.0),
     CommonPort(5672, "data", "RabbitMQ / AMQP 0-9-1", "RabbitMQ docs, networking: port access (5672 AMQP)", 0.000076),
     CommonPort(15672, "data", "RabbitMQ management UI and API", "RabbitMQ docs, networking: port access (15672 management plugin)", 0.0),
+    CommonPort(33060, "data", "MySQL X Protocol (X Plugin)", "MySQL 8.0 Reference Manual, X Plugin options and variables: "
+               "mysqlx_port default 33060", 0.0),
     # container and orchestration services
     CommonPort(2375, "containers", "Docker Engine API, plain", "Docker docs, dockerd: daemon socket option (2375 unencrypted)", 0.000076),
     CommonPort(2376, "containers", "Docker Engine API, TLS", "Docker docs, protect the Docker daemon socket (2376 TLS)", 0.000076),
@@ -85,11 +87,19 @@ COMMON_PORTS: tuple[CommonPort, ...] = (
     CommonPort(10250, "containers", "Kubernetes kubelet API", "Kubernetes docs, ports and protocols: kubelet API 10250", 0.0),
     CommonPort(10255, "containers", "Kubernetes kubelet read-only port", "Kubernetes docs, kubelet reference: --read-only-port 10255 (older defaults)", 0.000076),
     CommonPort(4646, "containers", "HashiCorp Nomad HTTP API", "HashiCorp Nomad docs, agent configuration: ports.http default 4646", 0.0),
-    # management consoles
+    # management consoles, and remote-access and sync services (item 340: KDE Connect, Delivery Optimization, ZeroTier)
     CommonPort(8834, "management", "Tenable Nessus web UI", "Tenable docs, Nessus port requirements: 8834/tcp", 0.0),
     CommonPort(9443, "management", "Portainer HTTPS UI (also WSO2 and other admin consoles)", "Portainer docs, install: HTTPS port 9443", 0.000152),
     CommonPort(9440, "management", "Nutanix Prism", "Nutanix docs, ports and protocols: Prism 9440/tcp", 0.0),
     CommonPort(7180, "management", "Cloudera Manager admin console", "Cloudera docs, ports used by Cloudera Manager: 7180", 0.0),
+    CommonPort(1716, "management", "KDE Connect", "KDE Connect wiki (userbase): TCP and UDP 1714-1764; KDE Connect listens on "
+               "1716, the first port it tries", 0.0),
+    CommonPort(7680, "management", "Windows Delivery Optimization peer port", "Microsoft Learn, Delivery Optimization: "
+               "TCP 7680 for peer-to-peer connections", 0.0),
+    CommonPort(9993, "management", "ZeroTier One service", "ZeroTier docs: default port 9993 (UDP peer traffic; the ZeroTier "
+               "One service also answers TCP 9993)", 0.0),
+    # 5040 (Windows Connected Devices Platform, CDPSvc) is left out: no product document names it as its default (item 340;
+    # likely-roles.yml's pc-maker reads it as judgement), as 8890 above
     # AI and model servers (the profile's own extra_ports list Ollama, Gradio, ComfyUI, MCP Inspector, Qdrant)
     CommonPort(8501, "ai", "Streamlit app server", "Streamlit docs, configuration: server.port default 8501", 0.0),
     CommonPort(19530, "ai", "Milvus vector database", "Milvus docs, configure Milvus: proxy port 19530", 0.0),

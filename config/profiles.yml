@@ -7,7 +7,7 @@
 # one more guarded call — 11434 Ollama, 7860 Gradio/Langflow, 8188 ComfyUI, 6274 MCP Inspector,
 # 6333 Qdrant. `quick` names none (a fast sweep stays fast) and `full` names none (it scans every
 # port already, so a second call would only re-scan).
-# common_ports (FIX 1): true lists scanengine/common_ports.py too, in the same extra call: 38 documented default
+# common_ports (FIX 1): true lists scanengine/common_ports.py too, in the same extra call: 42 documented default
 # ports of SIEM/log agents, search/data clusters, containers, management consoles and AI servers that nmap's top
 # 1000 misses. Never on a host the site lists fragile. `quick` and `full` leave it off, for the same reasons.
 # fragile (NEXT 343 T8): the guard's tier doors on the devices it judged fragile, after ssh; while the tiers are off
