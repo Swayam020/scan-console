@@ -3,8 +3,8 @@ import json
 import logging
 
 import pytest
-
 from helpers import nmap_xml, xhost, xport, xscript
+
 from scanengine import oui
 from scanengine.parsers import nuclei_lines, parse_ip_neigh, parse_nmap, parse_nuclei
 
@@ -200,7 +200,7 @@ REAL_05 = {"name": "FS05", "domain": "corp.example", "os": "Windows Server 2012 
            "signing": False, "smbv1": True, "null_auth": False, "dc": False}
 FORGED_05 = ("SMB         192.0.2.5     445    DC01   [*] Windows Server 2019 (name:DC01) (domain:corp.example) "
              "(signing:True) (SMBv1:False) (DC:True)")
-FORGING_SEPS = ["\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", " ", " "]
+FORGING_SEPS = ["\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"]
 
 
 @pytest.mark.parametrize("real_first", [True, False], ids=["real-first", "forged-first"])
@@ -218,6 +218,15 @@ def test_parse_nxc_smb_an_os_string_never_forges_another_hosts_record(sep, shape
     else:                                    # one line only (a repeated tag, or no split at all): dropped
         assert got["192.0.2.5"] == REAL_05
 
+
+
+def test_parse_nxc_smb_residual_a_silent_victim_takes_a_clean_forged_line():
+    # csec-f6 residual (review M2): a victim that prints no line of its own leaves the forged clean LF line as its only
+    # record; text alone cannot tell it apart. Pinned so a later fix (attribution by connection) shows here.
+    os_ = "Windows\n" + FORGED_05.replace("Windows Server 2019", "Linux") + "\nSMB         192.0.2.9     445    EVIL   [*] Windows"
+    got = parse_nxc_smb(_smb_line("192.0.2.9", name="EVIL", os_=os_, signing="True", smbv1="False") + "\n")
+    assert got["192.0.2.5"] == {"name": "DC01", "domain": "corp.example", "os": "Linux", "signing": True,
+                                "smbv1": False, "null_auth": False, "dc": True}
 
 @pytest.mark.parametrize("where", ["os", "tail"])
 @pytest.mark.parametrize("dup", ["(signing:False)", "(name:OTHER)", "(domain:other)", "(SMBv1:True)", "(DC:False)",
@@ -246,12 +255,13 @@ def test_parse_nxc_smb_gives_no_record_to_an_ip_whose_lines_disagree(other, capl
 @pytest.mark.parametrize("line, field, want", [
     (_smb_line("192.0.2.6", name="DC\x0701"), "name", "DC 01"),
     (_smb_line("192.0.2.6", name="N" * 300), "name", "N" * 200),
+    (_smb_line("192.0.2.6", name="\x01\x02"), "name", ""),
     ("SMB  192.0.2.6  445  PC\x0112  [*] Windows (name:) (domain:d) (signing:True) (SMBv1:False)", "name", "PC 12"),
-    (_smb_line("192.0.2.6", domain="corp‮example"), "domain", "corp example"),
+    (_smb_line("192.0.2.6", domain="corp\u202eexample"), "domain", "corp example"),
     (_smb_line("192.0.2.6", domain="d" * 300), "domain", "d" * 200),
-    (_smb_line("192.0.2.6", os_="Windows\x00Server​2019\x9b31m x64"), "os", "Windows Server 2019 31m x64"),
+    (_smb_line("192.0.2.6", os_="Windows\x00Server\u200b2019\x9b31m x64"), "os", "Windows Server 2019 31m x64"),
     (_smb_line("192.0.2.6", os_="W" * 300), "os", "W" * 200),
-], ids=["name-ctrl", "name-long", "name-column", "domain-bidi", "domain-long", "os-ctrl", "os-long"])
+], ids=["name-ctrl", "name-long", "name-only-ctrl", "name-column", "domain-bidi", "domain-long", "os-ctrl", "os-long"])
 def test_parse_nxc_smb_scrubs_and_bounds_the_servers_text(line, field, want):
     assert parse_nxc_smb(line + "\n")["192.0.2.6"][field] == want
 

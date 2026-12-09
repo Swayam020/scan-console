@@ -447,7 +447,8 @@ def parse_nxc_smb(text: str) -> dict[str, dict]:
     csec-f6: the OS, name and domain are the server's own text, so a separator in one could print a
     record line for another host. Lines split on "\\n" only (nxc's own); a line that repeats a tag
     carries a forged tail and is no record; an address whose record lines disagree gets none (no
-    record = not answered, never a verdict); the server's text is CTRL-scrubbed and bounded."""
+    record = not answered, never a verdict); the server's text is CTRL-scrubbed and bounded.
+    Residual (pinned by a test): a target that prints no line of its own still takes a clean forged line."""
     hosts: dict[str, dict] = {}
     conflicted: set[str] = set()
     for raw in text.split("\n"):
@@ -483,7 +484,7 @@ def parse_nxc_smb(text: str) -> dict[str, dict]:
 
 def _scanned(value: str) -> str:
     """A device's own text (nxc's name, domain, OS): control characters made spaces, bounded."""
-    return _text(textscrub.CTRL.sub(" ", value))
+    return _text(textscrub.CTRL.sub(" ", value).strip())
 
 
 SCANNED_TEXT_MAX = 200     # a page title or Server header is the target's to choose: bounded
