@@ -728,6 +728,76 @@ def test_a_lone_start_record_keeps_its_id_taken_and_is_pruned(rec_manager, runs_
     assert not os.path.lexists(qdir / f"{RUN_ID}.start")
 
 
+@needs_proc
+@pytest.mark.parametrize("unreadable", ["boot_id", "start_ticks"])
+@pytest.mark.parametrize("kind", ["ticks", "boot"])
+def test_a_record_that_cannot_be_checked_is_cannot_tell(plants, tmp_path, monkeypatch, unreadable, kind):
+    """csec F8 fail-closed table: this boot's id, or the holder's stat, unreadable: never "reused", whatever the record
+    says (the caller then keeps the argv-only answer)."""
+    sleeper = plants.sleeper()
+    record = tmp_path / "engine.start"
+    plant_record(record, sleeper.pid, kind)
+    assert manager_module._pid_reused(sleeper.pid, record) is True
+    monkeypatch.setattr(manager_module.startrecord, unreadable, lambda *a: None)
+    assert manager_module._pid_reused(sleeper.pid, record) is (unreadable == "start_ticks" and kind == "boot")
+
+
+@needs_proc
+@pytest.mark.parametrize("exc", [OSError(28, "No space left on device (test)"), ValueError("no procfs (test)")])
+@pytest.mark.parametrize("kind", ["classic", "quickstart"])
+def test_a_start_record_that_cannot_be_written_refuses_nothing(plants, runs_root, tmp_path, monkeypatch, caplog,
+                                                               kind, exc):
+    """csec F8 failure path: no record is no refusal; the start goes on, its marker read by argv only (as before), and
+    the log says so."""
+    def fails(path, pid):
+        raise exc
+
+    monkeypatch.setattr(manager_module.startrecord, "write_record", fails)
+    (tmp_path / "sites").mkdir()
+    m = ScanManager(runs_root, launcher=lambda *a: plants.module_form(), clock=CLOCK, sites_root=tmp_path / "sites",
+                    quickstart_launcher=lambda *a: plants.module_form())
+    with caplog.at_level("WARNING"):
+        run_id = m.start(request())[1] if kind == "classic" else m.start_quickstart("start")
+    child = plants.procs[-1]
+    marker = call_paths(runs_root, run_id).pid
+    assert marker.read_text() == f"{child.pid}\n" and not os.path.lexists(marker.parent / f"{run_id}.start")
+    assert "start record" in caplog.text
+    assert m.running_run()["run_id"] == run_id
+    os.kill(child.pid, signal.SIGKILL)
+    assert wait_until(lambda: m._active is None, 30)
+
+
+@needs_proc
+@pytest.mark.parametrize("planted", ["file", "symlink"])
+def test_a_start_record_never_writes_over_what_is_there(tmp_path, planted):
+    """csec F8 M3: O_CREAT|O_EXCL|O_NOFOLLOW: an existing record, or a link, is never written through."""
+    from scanengine import startrecord
+    target, path = tmp_path / "target", tmp_path / "x.start"
+    target.write_text("theirs\n")
+    if planted == "file":
+        path.write_text("theirs\n")
+    else:
+        path.symlink_to(target)
+    with pytest.raises(FileExistsError):
+        startrecord.write_record(path, os.getpid())
+    assert target.read_text() == "theirs\n" and path.read_text() == "theirs\n"
+    fresh = tmp_path / "y.start"
+    startrecord.write_record(fresh, os.getpid())
+    assert fresh.read_text() == record_text(os.getpid()) and stat.S_IMODE(fresh.lstat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("raw,want", [
+    (b"12 34 " + b"a" * 36 + b"\n", (12, 34, "a" * 36)),
+    (b"12 34 " + b"a" * 36, None), (b"12 34 " + b"a" * 36 + b"\n\n", None), (b"012 34 " + b"a" * 36 + b"\n", None),
+    (b"0 34 " + b"a" * 36 + b"\n", None), (b"12 -34 " + b"a" * 36 + b"\n", None), (b"12  34 " + b"a" * 36 + b"\n", None),
+    (b"12 34 " + b"A" * 36 + b"\n", None), (b"12 34 " + b"a" * 35 + b"\n", None), (b"\xd9\xa1 34 " + b"a" * 36 + b"\n", None),
+    (b"12 " + b"3" * 21 + b" " + b"a" * 36 + b"\n", None), (b"", None), (b"12 34 " + b"a" * 36 + b"\n" + b" " * 200, None)])
+def test_the_start_record_parse_is_strict(raw, want):
+    """csec F8 nit 4: one full-match line, under the cap; anything else is no record (cannot tell)."""
+    from scanengine import startrecord
+    assert startrecord.parse_record(raw) == want
+
+
 CHILD_RECORD = ("import json, os, sys\nfrom pathlib import Path\nfrom scanengine import startrecord\n"
                 "run_dir = Path(sys.argv[1])\n"
                 "(run_dir / 'engine.pid').write_text(f'{os.getpid()}\\n')\n"

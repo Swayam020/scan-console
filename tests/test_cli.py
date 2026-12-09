@@ -729,6 +729,21 @@ def test_the_engine_writes_its_start_record_beside_engine_pid(site, tmp_path, mo
     assert (run_dir / "engine.pid").read_text() == f"{os.getpid()}\n"     # its format is unchanged
 
 
+def test_a_start_record_the_engine_cannot_write_never_stops_the_run(site, tmp_path, monkeypatch, capsys):
+    """csec F8 nit 5: a failed engine.start write (OSError, ValueError) is a stderr line; the run goes on."""
+    approve(site)
+    stub_pipeline(monkeypatch)
+
+    def fails(path, pid):
+        raise OSError(28, "No space left on device (test)")
+
+    monkeypatch.setattr(cli.startrecord, "write_record", fails)
+    assert cli.main(run_args("--run-id", "20261112_145000")) == 0
+    run_dir = tmp_path / "runs" / SITE / "20261112_145000"
+    assert (run_dir / "engine.pid").is_file() and not os.path.lexists(run_dir / "engine.start")
+    assert "no engine.start written" in capsys.readouterr().err
+
+
 def test_a_suffixed_run_id_is_a_run_id(site, tmp_path, monkeypatch):
     approve(site)                                    # a second start in the same second: -2
     stub_pipeline(monkeypatch)
