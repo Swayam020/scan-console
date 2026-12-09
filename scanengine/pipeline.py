@@ -281,7 +281,12 @@ def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
                 names = len(ctx.scope.name_addresses.names_for(ip))
                 bare = 1 if ctx.scope.in_site(ip) or not names else 0
                 per_device[ip] = per_device.get(ip, 0) + bare + names
-            return {"services": len(cands), "device_urls": list(per_device.values())}
+            # NEXT 345: the URLs web.run's own probe-only httpx call asks (bare-address side only), from ports.json
+            # with its unconfirmed rows (a host holding one gets none); the services they turn up are not billed here
+            raw = _read_json(ctx, "ports.json")
+            probe = web.probe_only(keep(versions) if versions is not None else None, keep(raw))
+            return {"services": len(cands), "device_urls": list(per_device.values()),
+                    "probe_only": sum(1 for ip, _url in probe if web.bare_side(ctx.scope, ip))}
         if name == "tls":
             from scanengine.stages import tls
             todo = tls.targets(ctx)

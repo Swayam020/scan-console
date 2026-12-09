@@ -2726,10 +2726,9 @@ def test_345_t6_an_address_in_scope_only_through_a_name_gets_no_probe_only_url(t
 @pytest.mark.parametrize("rc,raises,reason", [
     (1, None, "httpx exited 1"),
     (0, subprocess.TimeoutExpired("httpx", 0), "timed out after 20 min"),
-    (0, Refused("a reason the guard gave"), "refused by the guard"),
 ])
 def test_345_t7_a_failed_probe_call_keeps_the_stage_and_todays_services(tmp_path, rc, raises, reason):
-    """T7 (MF-3): the probe call times out, exits non-zero or is refused: the stage is done, nuclei gets today's
+    """T7 (MF-3): the probe call times out or exits non-zero: the stage is done, nuclei gets today's
     answered URLs exactly, the rows that call wrote are not used, and the counts say why in fixed words."""
     plant_probe(tmp_path, {P_IP: [vrow(80, "http"), vrow(9000, "cslistener")]})
     left = [hx_row(f"http://{P_IP}:9000", P_IP, 9000, "http")]
@@ -2744,10 +2743,13 @@ def test_345_t7_a_failed_probe_call_keeps_the_stage_and_todays_services(tmp_path
     assert [(r["ip"], r["port"]) for r, _raw in rows] == [(P_IP, 80)]
 
 
-def test_345_t7_a_stop_during_the_probe_call_still_ends_the_run(tmp_path):
+@pytest.mark.parametrize("raises", [Stopped(), Refused("a reason the guard gave")], ids=["stop", "refused"])
+def test_345_t7_a_stop_or_a_guard_refusal_of_the_probe_call_propagates(tmp_path, raises):
+    """A Stop ends the run; a guard refusal other than the quiet race is never swallowed (as at today's calls,
+    tests/test_selffix_wiring.py pins the stage's refusal handlers): no nuclei call follows."""
     plant_probe(tmp_path, {P_IP: [vrow(80, "http"), vrow(9000, "cslistener")]})
-    guard = probe_plays(tmp_path, PLAIN_80, probe_raises=Stopped())
-    with pytest.raises(Stopped):
+    guard = probe_plays(tmp_path, PLAIN_80, probe_raises=raises)
+    with pytest.raises(type(raises)):
         run_web_probe(tmp_path, guard)
     assert [t for t, _a in guard.calls] == ["httpx", "httpx"]
 
@@ -2774,6 +2776,40 @@ def test_345_t7_the_probe_call_race_drops_the_quiet_address_and_recalls_once(tmp
     assert first_nuclei(guard) == [f"http://{P_IP}:80", f"http://{P_IP}:9000"]
     assert {"item": "192.0.2.3", "why": "quiet"} in result.counts["not_checked"]
     assert result.counts["probe_only_answered"] == 1 and "probe_only_failed" not in result.counts
+
+
+@pytest.mark.parametrize("recall", ["timeout", "quiet again"])
+def test_345_t7_the_probe_recall_hung_or_raced_again_keeps_the_stage(tmp_path, recall):
+    """The race's ONE re-call hangs, or meets the race again: the stage is done with today's answers; a hang is
+    counted in fixed words, a second race only records the quiet address."""
+    plant_probe(tmp_path, {P_IP: [vrow(80, "http"), vrow(9000, "cslistener")],
+                           "192.0.2.3": [vrow(9000, "cslistener")]})
+    quiet: set = set()
+    left = {"httpx-probe.json": [hx_row(f"http://{P_IP}:9000", P_IP, 9000, "http")]}
+    inner = probe_plays(tmp_path, PLAIN_80 | left).handler
+    second = {"timeout": subprocess.TimeoutExpired("httpx", 0),
+              "quiet again": QuietRefused(f"{P_IP}: the device is quiet: no further checks")}[recall]
+
+    def handler(tool, args, log):
+        if log == "httpx-probe.log":
+            inner(tool, args, log)                   # it wrote its rows: none may be used
+            if not quiet:
+                quiet.add("192.0.2.3")
+                raise QuietRefused("192.0.2.3: the device is quiet: no further checks")
+            raise second
+        return inner(tool, args, log)
+    guard = FakeGuard(tmp_path, handler=handler)
+    guard.quiet_set = lambda: frozenset(quiet)
+    result = run_web_probe(tmp_path, guard)
+    assert [log for _a, log, _t in httpx_calls(guard)] == ["httpx.log", "httpx-probe.log", "httpx-probe.log"]
+    assert result.state == "done", result
+    assert first_nuclei(guard) == [f"http://{P_IP}:80"]
+    assert result.counts["probe_only_answered"] == 0
+    assert result.counts.get("probe_only_failed") == {"timeout": "timed out after 20 min",
+                                                      "quiet again": None}[recall]
+    rows, _dropped = httpx_pairs(tmp_path / "httpx.json")
+    assert [(r["ip"], r["port"]) for r, _raw in rows] == [(P_IP, 80)]
+
 
 
 def test_345_no_probe_only_url_keeps_todays_calls_and_counts(tmp_path):

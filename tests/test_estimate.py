@@ -1035,10 +1035,12 @@ def test_345_t8_an_unreadable_probe_only_count_is_billed_nothing(bad):
 def test_345_t8_pipeline_counts_the_bare_probe_only_urls(tmp_path, monkeypatch):
     """pipeline._exact_inputs("web") counts what web.run asks in its probe call: .1's unnamed 9000 and 5601; not
     .2 (no versions entry: its -sV failed), not 198.51.100.7's 9000 (in scope only through a name)."""
-    other = lambda n, svc: {"port": n, "proto": "tcp", "service": svc, "scripts": "", "product": ""}  # noqa: E731
-    versions = {"192.0.2.1": {"ports": [WEB(80), other(9000, "cslistener"), other(5601, "esmagent"),
-                                        other(22, "ssh") | {"product": "OpenSSH 9.6"}]},
-                "198.51.100.7": {"ports": [WEB(80), other(9000, "cslistener")]}}
+    # rows as parsers._port writes them (a scripts mapping): a row web.probe_only cannot read gives its host nothing
+    row = lambda n, svc, product="": {"port": n, "proto": "tcp", "service": svc, "scripts": {},  # noqa: E731
+                                      "product": product}
+    versions = {"192.0.2.1": {"ports": [row(80, "http"), row(9000, "cslistener"), row(5601, "esmagent"),
+                                        row(22, "ssh", "OpenSSH 9.6")]},
+                "198.51.100.7": {"ports": [row(80, "http"), row(9000, "cslistener")]}}
     ports = {ip: [{"port": p["port"], "proto": "tcp"} for p in v["ports"]] for ip, v in versions.items()}
     ports["192.0.2.2"] = [{"port": 80, "proto": "tcp"}, {"port": 9000, "proto": "tcp"}]
     names = (("app.example.com", ("198.51.100.7",)),)

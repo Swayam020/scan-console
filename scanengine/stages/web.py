@@ -26,6 +26,14 @@ http from https), else from ports.json by port number, so the quick profile (no 
 still gets httpx. Without httpx, nuclei runs on the candidates as in M1. Fragile hosts get no
 web probe of any kind.
 
+NEXT 345 (spec 345 v2): httpx also asks, in a call of its own after today's (`probe_only`, httpx-probe.json under
+PROBE_TIMEOUT), every open, confirmed tcp port of a host -sV answered for that today's rule did not pick, nmap did not
+identify as a listed non-web protocol (NON_WEB_SERVICES with a product), and no never-read list names (NO_HTTP_PORTS,
+NEVER_SERVICES); a host with an unconfirmed port, or reached only through a name, gets none. An answer is matched by
+(address, port), so nuclei gets the scheme httpx answered on, and its row joins httpx.json for every later reader. That
+call timing out or exiting non-zero never fails the stage: the counts say so and today's answers stand.
+Without httpx the probe-only URLs are dropped, never handed to nuclei.
+
 A run that named hosts (its scope carries the addresses those names resolved to) probes each of
 them as the NAME, pinned to the address it resolved to: one httpx call and one pair of nuclei calls
 per name, each carrying its own `-H "Host: NAME" -sni NAME`, because the guard lets one call name
@@ -115,6 +123,25 @@ MERGED_JSONL = "nuclei.jsonl"
 # the pipeline forever. The guard kills the whole group past the ceiling.
 HTTPX_TIMEOUT = 30 * 60
 NUCLEI_TIMEOUT = 120 * 60
+# NEXT 345: the probe-only call's own ceiling (spec 345 rule 4, PEN: Q 20 min DEFAULT, P11 measures) and its files
+PROBE_TIMEOUT = 20 * 60
+PROBE_JSON, PROBE_LOG = "httpx-probe.json", "httpx-probe.log"
+# NEXT 345 (review MF-1): the ports a probe-only URL never asks. A frozen copy, because this module may not import the
+# tiers module (tests/test_next343_tiers.py pins who may): its FIXED_NEVER_PORTS and OT_MEDICAL_PORTS, 5357 (today's own
+# skip) and every port of the built-in printer, camera, OT/ICS and medical port signatures of config/rules.yml (37777).
+# tests/test_stages.py pins it as a superset of those, so a port added there and not here goes red.
+NO_HTTP_PORTS = frozenset({9100, 9101, 9102, 9103, 515, 631, 21, 23, 69, 161, 162, 554, 5060, 8291, 4786,
+                           502, 102, 44818, 20000, 2404, 1911, 4911, 9600, 789, 18245, 18246, 4840, 1962, 2455, 1217,
+                           20547, 5094, 5006, 5007, 104, 2575, 11112, 2761, 2762,
+                           5357, 37777})
+# the tiers module's never-read service names, copied the same way (pinned equal): on any row of the host, any proto
+NEVER_SERVICES = frozenset({"jetdirect", "ipp", "printer", "pdl-datastream"})
+# NEXT 345 (review MF-6): protocols nmap identified by a probe match; such a row WITH a product is not asked (spec 2g).
+# An empty product (a table name such as cslistener, or "unknown") or a name off this list is asked.
+NON_WEB_SERVICES = frozenset({"ssh", "microsoft-ds", "netbios-ssn", "msrpc", "ms-wbt-server", "mysql", "postgresql",
+                              "ms-sql-s", "oracle-tns", "ldap", "kerberos-sec", "domain", "smtp", "imap", "pop3", "ftp",
+                              "telnet", "vnc", "rdp", "redis", "mongodb", "amqp", "mqtt", "sip", "snmp", "ntp",
+                              "rpcbind", "nfs", "x11"})
 # a pass is now several calls (one per name), so the merged file and the Pass B tag count are read
 # over every call's own file, in sorted order
 PASS_A_GLOB, PASS_B_GLOB = "nuclei-pass-a*.jsonl", "nuclei-pass-b*.jsonl"
@@ -148,6 +175,100 @@ def _candidates(versions: dict | None, ports: dict) -> list[tuple[str, str]]:
                 schemes = ("https", "http") if p["port"] in TLS_FIRST_PORTS else ("http",)
                 out += [(ip, f"{s}://{ip}:{p['port']}") for s in schemes]
     return sorted(out, key=lambda t: ip_key(t[0])) if versions is not None and ports else out
+
+
+def _port_ok(value) -> bool:
+    return type(value) is int and 0 < value < 65536
+
+
+def _text_or_missing(row: dict, key: str) -> bool:
+    return key not in row or isinstance(row[key], str)
+
+
+def _ports_rows(rows) -> list[dict] | None:
+    """A host's ports.json rows when every one can be read (a dict, an int port, text proto and service when
+    given), else None: a host this cannot read gets no probe-only URL (fail closed)."""
+    if not isinstance(rows, list):
+        return None
+    ok = all(isinstance(r, dict) and _port_ok(r.get("port")) and _text_or_missing(r, "proto")
+             and _text_or_missing(r, "service") for r in rows)
+    return rows if ok else None
+
+
+def _versions_rows(entry) -> list[dict] | None:
+    """A host's versions.json rows when the entry and every row can be read as parsers._port writes them (an int
+    port, text service and product, a scripts mapping), else None (no versions entry at all is None too)."""
+    rows = entry.get("ports") if isinstance(entry, dict) else None
+    if not isinstance(rows, list):
+        return None
+    ok = all(isinstance(r, dict) and _port_ok(r.get("port")) and isinstance(r.get("service"), str)
+             and isinstance(r.get("product"), str) and isinstance(r.get("scripts"), dict)
+             and _text_or_missing(r, "proto") for r in rows)
+    return rows if ok else None
+
+
+def _name(row: dict) -> str:
+    return row.get("service", "").strip().lower()
+
+
+def _tcp(row: dict) -> bool:
+    return row.get("proto", "tcp") == "tcp"
+
+
+def _not_web(vrow: dict | None) -> bool:
+    """Spec 2g: nmap identified a listed non-web protocol here by a probe match (it wrote a product)."""
+    return vrow is not None and _name(vrow) in NON_WEB_SERVICES and bool(vrow["product"].strip())
+
+
+def _host_probe_urls(ip: str, entry, rows) -> list[str]:
+    """One host's probe-only URLs (spec 345 rule 2), in ports.json order; [] for a host with no readable versions
+    entry (its -sV failed, or no versions stage: 2b), any unconfirmed port (2c), or a row this cannot read."""
+    vrows, prows = _versions_rows(entry), _ports_rows(rows)
+    if vrows is None or prows is None or any(r.get("unconfirmed") for r in prows):
+        return []
+    picked = {urlsplit(url).port for _ip, url in _candidates({ip: {"ports": vrows}}, None)}   # 2d: today's
+    never = NO_HTTP_PORTS | {r["port"] for r in prows + vrows if _name(r) in NEVER_SERVICES}    # 2e, 2f
+    by_port: dict[int, dict] = {}
+    for r in vrows:
+        if _tcp(r):
+            by_port.setdefault(r["port"], r)
+    urls: list[str] = []
+    for r in prows:
+        port = r["port"]
+        if not _tcp(r) or port in picked or port in never or _not_web(by_port.get(port)):
+            continue
+        v = by_port.get(port)        # 2h: no row for a port -sV answered the host for: asked, http
+        svc, scripts = (_name(v), v["scripts"]) if v is not None else ("", {})
+        tls = "ssl-cert" in scripts or "https" in svc or svc.startswith("ssl")      # today's scheme test
+        url = f"{'https' if tls else 'http'}://{ip}:{port}"
+        if url not in urls:
+            urls.append(url)
+    return urls
+
+
+def probe_only(versions: dict | None, ports: dict | None) -> list[tuple[str, str]]:
+    """NEXT 345: the probe-only URLs (address, url) httpx asks in its own call: every open, confirmed tcp port of a
+    host -sV answered for that today's rule (_candidates) did not pick and no never-read list names, unless nmap
+    identified it as a listed non-web protocol (spec 345 rule 2). The caller passes the tables with fragile hosts
+    left out, as for _candidates, but ports.json WITH its unconfirmed rows: a host holding one gets nothing (2c).
+    No versions table (the quick profile) gives nothing; an address that is no IPv4 gives nothing (fail closed)."""
+    if not isinstance(versions, dict) or not isinstance(ports, dict):
+        return []
+    hosts = sorted((ip for ip in ports if isinstance(ip, str) and _ipv4_text(ip)), key=ip_key)
+    return [(ip, url) for ip in hosts for url in _host_probe_urls(ip, versions.get(ip), ports[ip])]
+
+
+def _ipv4_text(ip: str) -> bool:
+    try:
+        return str(ipaddress.IPv4Address(ip)) == ip
+    except ValueError:
+        return False
+
+
+def bare_side(scope, ip: str) -> bool:
+    """An address web.run probes bare (no name pinned): the site owns it, or no name points at it (spec 345 rule 3:
+    probe-only URLs are made for these alone)."""
+    return scope.in_site(ip) or not scope.name_addresses.names_for(ip)
 
 
 def web_urls(versions: dict) -> list[str]:
@@ -651,6 +772,83 @@ def _recall_after(guard, tool: str, items, ip_of, args_of, log: str, started: fl
         return None, kept, True
 
 
+def _probe_once(ctx: StageContext, urls: list[str], counts: dict) -> tuple[int | None, bool]:
+    """The probe call, and its ONE re-call after the quiet race (624d1, as today's calls). (rc, made): rc None when the
+    guard killed it at PROBE_TIMEOUT; made False when the race left nothing to ask. A refusal (other than the race) and
+    a Stop propagate to the caller."""
+    def args_of(items: list[str]) -> list[str]:
+        return [a for url in items for a in ("-u", url)] + [*HTTPX_FLAGS, "-o", PROBE_JSON]
+    started = time.monotonic()
+    try:
+        return ctx.guard.call("httpx", args_of(urls), PROBE_LOG, timeout=PROBE_TIMEOUT), True
+    except QuietRefused:
+        rc, _kept, made = _recall_after(ctx.guard, "httpx", urls, _url_ip, args_of, PROBE_LOG, started,
+                                        PROBE_TIMEOUT, lambda rows: note_not_checked(counts, rows))
+        return rc, made
+    except subprocess.TimeoutExpired:
+        return None, True
+
+
+def _probe_httpx(ctx: StageContext, probe: list[tuple[str, str]], counts: dict) -> list[tuple[str, dict]]:
+    """NEXT 345 (spec rule 4, review MF-3): the probe-only URLs' own httpx call, after today's, under PROBE_TIMEOUT;
+    returns (the URL nuclei gets, the row as httpx wrote it) for each asked socket it answered. A timeout, a
+    non-zero exit never fails the stage: counts get `probe_only_failed` (fixed words) and no row of that call's
+    file is used. A Stop, and a guard refusal other than the quiet race, propagate as at today's calls."""
+    counts |= {"probe_only": len(probe), "probe_only_answered": 0}
+    urls, rows = without_quiet(ctx.guard, [url for _ip, url in probe], ip_of=_url_ip)
+    note_not_checked(counts, rows)
+    if not urls:
+        return []
+    # a refusal other than the quiet race propagates, as at today's calls (tests/test_selffix_wiring.py pins the
+    # stage's refusal handlers: no new broad one)
+    rc, made = _probe_once(ctx, urls, counts)
+    if not made:
+        return []
+    if rc is None or rc != 0:
+        counts["probe_only_failed"] = timeout_reason(PROBE_TIMEOUT) if rc is None else f"httpx exited {rc}"
+        return []
+    got = _probe_answers(ctx.run_dir / PROBE_JSON, urls)
+    counts["probe_only_answered"] = len(got)
+    return got
+
+
+def _probe_answers(path: Path, asked: list[str]) -> list[tuple[str, dict]]:
+    """Spec 345 rule 5 (review MF-2): the rows of the probe file that answer an asked socket, matched by (address,
+    port), not by URL: httpx tries https, then http, and writes the scheme that answered, which is the scheme of the
+    URL nuclei gets (<scheme>://<ip>:<port>). One row per socket (the first), as httpx wrote it; a row whose url does
+    not name that same socket and scheme is not used (fail closed)."""
+    want = {sock for url in asked if (sock := _socket(url)) is not None}
+    out, seen = [], set()
+    for row, raw in httpx_pairs(path)[0]:
+        sock = (row["ip"], row["port"])
+        if sock in want and sock not in seen and _url_names(raw.get("url"), row):
+            seen.add(sock)
+            out.append((f"{row['scheme']}://{row['ip']}:{row['port']}", raw))
+    return out
+
+
+def _url_names(url, row: dict) -> bool:
+    """The row's own url names the socket and scheme httpx_pairs read from it."""
+    try:
+        parts = urlsplit(url) if isinstance(url, str) else None
+        return parts is not None and (parts.scheme, parts.hostname, parts.port) == (
+            row["scheme"], row["ip"], row["port"])
+    except ValueError:
+        return False
+
+
+def _append_probe_rows(run_dir: Path, objs: list[dict]) -> None:
+    """The answered probe rows appended to httpx.json (after _merge_httpx), so TLS, login, the report and the carry
+    read them as any other row. Nothing answered: the file is left as it was."""
+    if not objs:
+        return
+    path = run_dir / HTTPX_JSON
+    head = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+    sep = "\n" if head and not head.endswith("\n") else ""     # never glue a row onto a torn last line
+    with path.open("a", encoding="utf-8") as f:
+        f.write(sep + "".join(json.dumps(o) + "\n" for o in objs))
+
+
 def run(ctx: StageContext) -> StageResult:
     nuclei = bool(ctx.profile.get("nuclei", False))
     httpx = usable(ctx, "httpx") is not None
@@ -662,13 +860,17 @@ def run(ctx: StageContext) -> StageResult:
     keep = lambda table: {ip: v for ip, v in (table or {}).items()  # noqa: E731
                           if not ctx.scope.is_fragile(ip)}
     versions = _read(ctx, "versions.json")
+    raw_ports = _read(ctx, "ports.json")
     cands = _candidates(keep(versions) if versions is not None else None,
-                        keep(confirmed_only(_read(ctx, "ports.json"))))    # R29
+                        keep(confirmed_only(raw_ports)))    # R29
     # an address the site owns outright keeps today's bare-address URL; an address that is in
     # scope only through a name gets that name's URL and no bare-address probe at all (it would
     # reach the CDN's default page); an address that is both gets both, seen from each side
     plain_urls = [url for ip, url in cands if ctx.scope.in_site(ip)
                   or not ctx.scope.name_addresses.names_for(ip)]
+    # NEXT 345: the probe-only URLs, bare-address side only (rule 3), and only when httpx can answer for them (rule 4)
+    probe = [(ip, url) for ip, url in probe_only(keep(versions) if versions is not None else None, keep(raw_ports))
+             if bare_side(ctx.scope, ip)] if httpx else []
     name_groups: dict[str, list[_NameProbe]] = {}
     for ip, url in cands:
         parts = urlsplit(url)
@@ -712,7 +914,7 @@ def run(ctx: StageContext) -> StageResult:
     confirmed: dict[str, list[_NameProbe]] = {}     # name -> probes httpx answered (or, with no
     def httpx_rows(rows) -> None:                   # 624d1: the race's rows into the stage's counts
         note_not_checked(counts, rows)
-    if httpx and (plain_urls or names_order):       # httpx, all of this name's candidates)
+    if httpx and (plain_urls or names_order or probe):    # httpx, all of this name's candidates)
         name_files: list[tuple[str, Path, list[_NameProbe]]] = []
         if plain_urls:
             def plain_args(urls):
@@ -762,14 +964,17 @@ def run(ctx: StageContext) -> StageResult:
             if rc != 0:
                 return StageResult("failed", reason=f"httpx exited {rc}", counts=counts)
             name_files.append((nm, ctx.run_dir / f"httpx-{nm}.json", probes))
+        probe_got = _probe_httpx(ctx, probe, counts) if probe else []      # NEXT 345: after today's calls
         unparsed = (_merge_httpx(ctx.run_dir, name_files) if name_files
                     else jsonl(ctx.run_dir / "httpx.json")[1])
+        _append_probe_rows(ctx.run_dir, [raw for _url, raw in probe_got])
         rows, dropped = httpx_pairs(ctx.run_dir / "httpx.json")
         answered = {f"{r['scheme']}://{r['ip']}:{r['port']}"
                     for r, _raw in rows if not r.get("name")}
         for r, _raw in rows:
             tech_of.setdefault(f"{r['scheme']}://{r['ip']}:{r['port']}", set()).update(r["tech"])
         plain_urls = [u for u in plain_urls if u in answered]  # nuclei only where httpx got a reply
+        plain_urls += [url for url, _raw in probe_got if url not in plain_urls]    # NEXT 345: at httpx's scheme
         for nm, path, probes in name_files:   # a name's call answers for its own URLs only
             got = _name_answered(path, probes)
             if got:
