@@ -34,23 +34,24 @@ seen:
     when:
       service_any: ['_psia\._tcp\.local', '_onvif\._tcp\.local']
 
+  - id: apple-device-model
+    class: other
+    words: "a device made by Apple"
+    when:
+      txt_token_any: ['^model=(?:Mac[A-Za-z]*|iPhone|iPad|iPod|AppleTV|AudioAccessory|AirPort|Watch)[0-9]+,[0-9]+']
+
+  - id: media-cast
+    class: tv
+    words: "a media or casting device"
+    when:
+      service_any: ['_googlecast\._tcp\.local', '_airplay\._tcp\.local']
+
+  # _raop (AirPlay audio) is also announced by non-Apple speakers, TVs and receivers, so this stays after media-cast.
   - id: apple-device
     class: other
     words: "a device made by Apple"
     when:
       service_any: ['_raop\._tcp\.local', '_companion-link\._tcp\.local']
-
-  - id: apple-device-model
-    class: other
-    words: "a device made by Apple"
-    when:
-      txt_token_any: ['model=(?:Mac|iPhone|iPad|iPod|AppleTV|AudioAccessory|AirPort|Watch)[A-Za-z0-9,]*']
-
-  - id: media-cast
-    class: tv
-    words: "a media or casting device, such as a TV, a streaming box or a speaker"
-    when:
-      service_any: ['_googlecast\._tcp\.local', '_airplay\._tcp\.local']
 
   - id: windows-pc
     class: computer
