@@ -35,7 +35,7 @@ TAG_VERSION = re.compile(r"v?([0-9]{1,4})\.([0-9]{1,4})\.[0-9]{1,6}(?:[-+][A-Za-
 # "MySQL" with the replication-compat prefix: "5.5.5-10.3.39-MariaDB-0+deb10u1". A version carrying the -MariaDB tag is the
 # MariaDB cycle behind the prefix, whichever product name nmap printed, never MySQL 5.5.
 MARIADB_NAME = "MariaDB"
-MARIADB_VERSION = re.compile(r"(?:5\.5\.5-)?([0-9]{1,4})\.([0-9]{1,4})\.[0-9]{1,6}-MariaDB(?:-[A-Za-z0-9.+~-]{1,60})?")
+MARIADB_VERSION = re.compile(r"(?:5\.5\.5-)?([0-9]{1,4})\.([0-9]{1,4})\.[0-9]{1,6}-MariaDB(?:-[A-Za-z0-9.+~:-]{1,60})?")   # ":" for mariadb.org apt builds (564a r1 nit 1)
 
 
 class EolTableError(ValueError):

@@ -424,6 +424,7 @@ def _nmap_port(product, version, extra=""):
     ("MySQL", "5.5.5-10.3.39-MariaDB", "10.3"),
     ("MariaDB", "5.5.5-10.3.39-MariaDB-0+deb10u1", "10.3"),                # the same prefix under the MariaDB product name
     ("MariaDB", "10.6.12-MariaDB-0ubuntu0.22.04.1", "10.6"),               # distribution suffix
+    ("MariaDB", "10.11.6-MariaDB-1:10.11.6+maria~ubu2204", "10.11"),       # mariadb.org apt build: epoch colon
     ("MariaDB", "5.5.68-MariaDB", "5.5"),                                  # 5.5 itself with the tag: not the 5.5.5 prefix
     ("MySQL", "5.7.44", None),                                             # real MySQL: no row, never MariaDB
     ("MySQL", "5.5.5-10.3.39", None),                                      # prefix without the MariaDB tag: not read
@@ -453,7 +454,7 @@ def test_564_the_shipped_mariadb_row_is_unverified_with_the_cycles_the_item_name
     row = eol.load_all()["mariadb"]
     assert row["verified"] is False and "mariadb" not in eol.load()
     assert row["match"] == {"nmap_product": ["MariaDB"]}
-    assert set(row["cycles"]) == {"5.5", "10.0", "10.1", "10.2", "10.3", "10.4", "10.5", "10.6", "11.0", "11.1", "11.2", "11.3"}
+    assert set(row["cycles"]) == {"5.5", "10.0", "10.1", "10.2", "10.3", "10.4", "10.5", "10.6", "10.7", "10.8", "10.9", "10.10", "11.0", "11.1", "11.2", "11.3"}
     assert row["cycles"]["10.6"] == date(2026, 7, 6)
     head = "\n".join(line for line in (REPO / "scanengine" / "vulnkb" / "eol.yml").read_text().splitlines()
                      if line.startswith("#"))
