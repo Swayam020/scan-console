@@ -3,7 +3,7 @@
 nmap's top-1000 list is ranked by how often a port was open in nmap's own internet-wide survey
 (nmap-services' frequency column). Services that run inside networks rather than on the internet rank
 low there, so the top 1000 misses them: SIEM and log agents, search and data clusters, container
-orchestration, management consoles, AI and model servers. A profile with `common_ports: true`
+orchestration, management consoles and remote-access/sync services, AI and model servers. A profile with `common_ports: true`
 (`standard`) lists these ports in the ports stage's first extra call, beside its own `extra_ports`
 and the auto-fragile signature ports (autofragile.extra_ports).
 
@@ -32,7 +32,7 @@ from dataclasses import dataclass
 
 GROUPS = ("siem", "data", "containers", "management", "ai")
 GROUP_WORDS = {"siem": "SIEM and log agents and their APIs", "data": "search and data clusters",
-               "containers": "container and orchestration services", "management": "management consoles",
+               "containers": "container and orchestration services", "management": "management consoles and remote-access/sync services",
                "ai": "AI and model servers"}
 MAX = 48                    # one extra call: about 4.6% more ports per host than the top 1000
 
@@ -87,17 +87,17 @@ COMMON_PORTS: tuple[CommonPort, ...] = (
     CommonPort(10250, "containers", "Kubernetes kubelet API", "Kubernetes docs, ports and protocols: kubelet API 10250", 0.0),
     CommonPort(10255, "containers", "Kubernetes kubelet read-only port", "Kubernetes docs, kubelet reference: --read-only-port 10255 (older defaults)", 0.000076),
     CommonPort(4646, "containers", "HashiCorp Nomad HTTP API", "HashiCorp Nomad docs, agent configuration: ports.http default 4646", 0.0),
-    # management consoles, and remote-access and sync services (item 340: KDE Connect, Delivery Optimization, ZeroTier)
+    # management consoles and remote-access/sync services (item 340: KDE Connect, Delivery Optimization, ZeroTier)
     CommonPort(8834, "management", "Tenable Nessus web UI", "Tenable docs, Nessus port requirements: 8834/tcp", 0.0),
     CommonPort(9443, "management", "Portainer HTTPS UI (also WSO2 and other admin consoles)", "Portainer docs, install: HTTPS port 9443", 0.000152),
     CommonPort(9440, "management", "Nutanix Prism", "Nutanix docs, ports and protocols: Prism 9440/tcp", 0.0),
     CommonPort(7180, "management", "Cloudera Manager admin console", "Cloudera docs, ports used by Cloudera Manager: 7180", 0.0),
-    CommonPort(1716, "management", "KDE Connect", "KDE Connect wiki (userbase): TCP and UDP 1714-1764; KDE Connect listens on "
-               "1716, the first port it tries", 0.0),
+    CommonPort(1716, "management", "KDE Connect", "KDE Connect wiki (userbase): KDE Connect uses TCP and UDP 1714-1764 "
+               "(1716 is in that range; that it is the one listened on is our recollection)", 0.0),
     CommonPort(7680, "management", "Windows Delivery Optimization peer port", "Microsoft Learn, Delivery Optimization: "
                "TCP 7680 for peer-to-peer connections", 0.0),
-    CommonPort(9993, "management", "ZeroTier One service", "ZeroTier docs: default port 9993 (UDP peer traffic; the ZeroTier "
-               "One service also answers TCP 9993)", 0.0),
+    CommonPort(9993, "management", "ZeroTier One service", "ZeroTier docs: default port 9993 (UDP peer traffic; on TCP 9993 the "
+               "ZeroTier service's local control port)", 0.0),
     # 5040 (Windows Connected Devices Platform, CDPSvc) is left out: no product document names it as its default (item 340;
     # likely-roles.yml's pc-maker reads it as judgement), as 8890 above
     # AI and model servers (the profile's own extra_ports list Ollama, Gradio, ComfyUI, MCP Inspector, Qdrant)

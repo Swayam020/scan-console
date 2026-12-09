@@ -1,6 +1,6 @@
 """FIX 1 (Swayam 30 Nov "Send it now"; UNKNOWN-ENV-30N): the standard profile lists a curated set of common service ports
 beyond nmap's top 1000, in five groups (SIEM/log agents and APIs, search/data clusters, container/orchestration,
-management consoles, AI/model servers). Each entry names its source. The list is general, never one network's.
+management consoles and remote-access/sync services, AI/model servers). Each entry names its source. The list is general, never one network's.
 It joins the ports stage's first extra call (the live hosts the site does not list fragile) and never the site-fragile
 call, which is unchanged. The ports stage's own estimate (set when the stage starts, after discovery) bills it
 through the same helper; no figure shown before Start includes ports (NEXT 272).
@@ -202,6 +202,19 @@ def test_item_340_a_newly_listed_port_that_answers_takes_the_ports_only_label_aw
     assert port in COMMON
     assert _likely(ports, vendor, macs) == rule
     assert _likely([*ports, port], vendor, macs) != rule
+
+
+@pytest.mark.parametrize("port", [p for p, _ in ADDED_340])
+@pytest.mark.parametrize("vendor, mac", [("Apple, Inc.", "00:11:22:33:44:55"), ("Private MAC (randomized)", "da:11:22:33:44:55")],
+                         ids=["apple-card", "private-mac"])
+def test_item_340_a_newly_listed_port_that_answers_takes_the_confirmed_apple_mobile_role_away(vendor, mac, port):
+    """rules.yml:72/:74 (roles, ports_only [62078, 49152]): accepted, a label only (r1 review MINOR 2; no stage, guard or
+    tier reads this role)."""
+    import test_next332_apple_mobile as tam
+    def role(ports):
+        return tam._role(ports=ports, macs=(mac,), vendor=vendor)["role"]
+    assert port in COMMON and role((62078, 49152)) == "apple-mobile"
+    assert role((62078, 49152, port)) != "apple-mobile"
 
 
 def test_item_340_pc_maker_keeps_its_label_with_7680_listed():

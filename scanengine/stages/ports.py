@@ -13,7 +13,7 @@ files (naabu-extra.json / ports-extra.xml) and the same merge. A site's `ports: 
 (run.json `ports_extra`) joins that same call: it scans the union of the two lists, so a site and a
 profile can never write the same files twice. A profile with `common_ports: true` (FIX 1, `standard`)
 adds scanengine.common_ports' 42 documented service defaults that the top 1000 misses (SIEM agents,
-data clusters, containers, consoles, AI servers) to that same call, after its own and the site's
+data clusters, containers, consoles and remote-access/sync services, AI servers) to that same call, after its own and the site's
 ports; they never join the site-fragile call below. Under `today` the one-call confirmation (below) sends each
 non-site-fragile host the union of every such host's open ports, common ones included: port listing
 only, at most the list's ports more (FIX 1 review MINOR-3, accepted). A port only the extra call lists
