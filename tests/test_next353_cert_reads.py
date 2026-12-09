@@ -7,14 +7,17 @@ when a versions file names it by mistake; every cert field bounded and the HTML 
 import json
 import re
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from helpers import make_scope
+from helpers import FakeGuard, make_ctx, make_scope, tool_infos
 from vuln_fixture import plant_run, vport
 
 from scanengine import certs, grammar, inventory, parsers, report_plan
 from scanengine.analyse import analyse
+from scanengine.intensity import Intensity
+from scanengine.stages import tls
 
 REPO = Path(__file__).resolve().parents[1]
 START = "2026-11-20T10:00:00+00:00"
@@ -49,12 +52,14 @@ def htls(not_after="2030-01-01T00:00:00Z", **kw):
             "issuer_cn": "Test CA", "mismatched": False, "self_signed": False, **kw}
 
 
-def run_all(tmp_path, hosts, rows=(), *, started=START):
+def run_all(tmp_path, hosts, rows=(), *, started=START, stage=None):
     run = plant_run(tmp_path / "run", hosts)
     (run / "httpx.json").write_text("".join(json.dumps(r) + "\n" for r in rows))
     if started is not None:
         (run / "run.json").write_text(json.dumps({"started": started}))
     scope = make_scope(["192.0.2.0/24"], fragile=[FRAGILE])
+    if stage is not None:                 # 353-S2: a stage (the tls stage, faked tools) runs on the planted run first
+        stage(run, scope)
     cfg = tmp_path / "config"
     cfg.mkdir()
     shutil.copy(REPO / "config" / "rules.yml", cfg / "rules.yml")
@@ -97,13 +102,14 @@ def parse_one(tmp_path, port_xml, ip="192.0.2.10"):
     return port
 
 
-# ---- no probe change (option A) --------------------------------------------------------------------------------------------
+# ---- argv: step 2 changed nothing; 353-S2 adds only testssl --server-defaults (gap-fill, with --nodns min) ---------------
 
-def test_no_argv_change_testssl_checks_and_nmap_scripts_are_as_on_main():
+def test_353s2_testssl_gains_only_server_defaults_and_the_nmap_scripts_are_as_on_main():
+    """Pin moved by SPEC 353-S2: the bare set gains --server-defaults (refused without --nodns min, tests/test_grammar_*.py);
+    the default mass checks and nmap's script set stay exactly as they were."""
     assert grammar.TESTSSL_MASS_CHECKS == ("--protocols", "--vulnerable")
-    assert grammar.GRAMMARS["testssl"].bare == frozenset({"--quiet", "--protocols", "--vulnerable"})
+    assert grammar.GRAMMARS["testssl"].bare == frozenset({"--quiet", "--protocols", "--vulnerable", "--server-defaults"})
     assert grammar.NMAP_SCRIPTS == "default and not external and not ftp-bounce"
-    assert "--server-defaults" not in json.dumps(sorted(grammar.GRAMMARS["testssl"].bare))
 
 
 # ---- the parser keeps a bounded cert object ---------------------------------------------------------------------------------
@@ -501,3 +507,93 @@ def test_r1_nit_an_older_findings_json_keeps_the_old_heading(tmp_path):
     assert "Certificates the web check was shown" in c and "Certificates the scan was shown" not in c
     c = _c(_annex(tmp_path / "b", {"https": 1, "read": 0, "dates_unread": 0, "rows": [], "tls": 1, "nocert": 1, "nokey": 1}))
     assert "Certificates the scan was shown" in c
+
+
+# ---- SPEC 353-S2: testssl --server-defaults fills the cert gap; its cert rows feed certs.apply -----------------------------
+
+S2_SEQUENTIAL = Intensity(50, 10, 1)          # one testssl call per target, so each call's argv is seen on its own
+S2_CHECKS = ["--protocols", "--vulnerable"]
+S2_CERTREAD = ["--server-defaults", "--nodns", "min"]
+
+
+def tjson(ip, port, *certs_):
+    """A testssl --jsonfile with one protocol row and, per cert, its cert_* rows (the ` <hostCert#N>` suffix when several),
+    finding strings as testssl 3.2.5 writes them: dates "%F %H:%M" (UTC), keySize "RSA 2048 bits", trust "failed (self signed)."
+    """
+    rows = [{"id": "TLS1_2", "ip": f"{ip}/{ip}", "port": str(port), "severity": "OK", "finding": "offered"}]
+    for n, (nb, na, key, trust) in enumerate(certs_, 1):
+        sfx = f" <hostCert#{n}>" if len(certs_) > 1 else ""
+        rows += [{"id": f"cert_keySize{sfx}", "ip": f"{ip}/{ip}", "port": str(port), "severity": "INFO", "finding": key},
+                 {"id": f"cert_chain_of_trust{sfx}", "ip": f"{ip}/{ip}", "port": str(port), "severity": "CRITICAL",
+                  "finding": trust},
+                 {"id": f"cert_notBefore{sfx}", "ip": f"{ip}/{ip}", "port": str(port), "severity": "INFO", "finding": nb},
+                 {"id": f"cert_notAfter{sfx}", "ip": f"{ip}/{ip}", "port": str(port), "severity": "CRITICAL", "finding": na}]
+    return json.dumps(rows)
+
+
+def _utc(value):
+    dt = datetime.fromisoformat(value)
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def test_353s2_a_testssl_cert_on_a_port_without_an_nmap_cert_gives_findings_and_nmaps_cert_wins(tmp_path):
+    """End to end: the tls stage (fake testssl answering every call) then analyse. 192.0.2.10:8443 has no nmap cert: its call
+    carries the cert read and testssl's cert (RSA 1024, ended before the run START, self signed) lands in inventory's `certs`
+    in parsers._cert's shape, giving one weak-key and one expired finding. 192.0.2.21:443 has a full nmap cert: today's argv,
+    and nmap's cert wins over the bad one the fake also returns there. 192.0.2.30:9443 returns six host certs with odd
+    values: at most 4 kept, every one bounded."""
+    bad = ("2024-01-01 00:00", "2025-01-01 00:00", "RSA 1024 bits", "failed (self signed).")
+    bodies = {"192.0.2.10:8443": tjson("192.0.2.10", 8443, bad), "192.0.2.21:443": tjson("192.0.2.21", 443, bad),
+              "192.0.2.30:9443": tjson("192.0.2.30", 9443, ("2024-01-01 00:00", "2030-01-01 00:00", "EC 256 bits", "passed."),
+                                       ("2024-01-01 00:00", "<script>", "RSA 99999999 bits", "failed (self signed)."),
+                                       ("x" * 600, "2025-13-45 99:99", "RSA -5 bits", "<b>"),
+                                       ("2024-01-01 00:00", "2030-01-01 00:00", "<b> 2048 bits", "passed."),
+                                       ("2024-01-01 00:00", "2030-01-01 00:00", "RSA 2048 bits", "passed."),
+                                       ("2024-01-01 00:00", "2030-01-01 00:00", "RSA 4096 bits", "passed."))}
+    calls = {}
+
+    def handler(tool, args, log):
+        assert tool == "testssl", tool
+        calls[args[-1]] = list(args)
+        out = Path(args[args.index("--jsonfile") + 1])
+        (out if out.is_absolute() else run_dir[0] / out).write_text(bodies[args[-1]])
+        return 0
+
+    run_dir = []
+
+    def stage(run, scope):
+        run_dir.append(run)
+        guard = FakeGuard(run, handler=handler)
+        result = tls.run(make_ctx(run, guard, scope=scope, tools=tool_infos("testssl"), intensity=S2_SEQUENTIAL))
+        assert result.state == "done"
+
+    hosts = {"192.0.2.10": [cport(8443, "https")], "192.0.2.21": [cport(443, "https", cert())],
+             "192.0.2.30": [cport(9443, "https")]}
+    run, data = run_all(tmp_path, hosts, stage=stage)
+    # the gap port's call reads the cert; the full-cert port's call is today's, byte for byte
+    gap = calls["192.0.2.10:8443"]
+    assert gap[-1] == "192.0.2.10:8443" and gap[-4:-1] == S2_CERTREAD and gap[-6:-4] == S2_CHECKS
+    assert calls["192.0.2.21:443"] == tls._single_argv("tls/192.0.2.21_443", "192.0.2.21", 443, None, None)
+    # testssl's cert lands in inventory `certs`, in parsers._cert's shape
+    inv = {d["id"]: d for d in json.loads((run / "inventory.json").read_text())}
+    [row] = [r for r in inv["192.0.2.10"].get("certs", []) if (r.get("ip"), r.get("port")) == ("192.0.2.10", 8443)]
+    c = row["cert"]
+    assert set(c) == {"not_before", "not_after", "key_type", "key_bits", "self_signed"}
+    assert (c["key_type"], c["key_bits"], c["self_signed"]) == ("rsa", 1024, True)
+    assert parsers._cert_date(c["not_after"]) == c["not_after"] and parsers._cert_date(c["not_before"]) == c["not_before"]
+    assert _utc(c["not_after"]) == datetime(2025, 1, 1, tzinfo=UTC)
+    assert _utc(c["not_before"]) == datetime(2024, 1, 1, tzinfo=UTC)
+    # certs.apply: weak key and expired (against the injected run START) for the gap port; nothing for nmap's good cert
+    assert sorted((f["rule"], f["where"]) for f in mine(data) if f["where"].startswith("192.0.2.10")) == [
+        ("tls-cert-expired", "192.0.2.10:8443"), ("tls-cert-weak-key", "192.0.2.10:8443")]
+    assert [f for f in mine(data) if f["where"].startswith("192.0.2.21")] == []
+    assert next(r["cert"] for r in inv["192.0.2.21"]["certs"] if r["port"] == 443) == cert()
+    # several host certs: bounded, odd values dropped, never a raw string
+    many = [r["cert"] for r in inv["192.0.2.30"].get("certs", []) if r.get("port") == 9443]
+    assert 1 <= len(many) <= 4 and "<" not in json.dumps(many) and "x" * 600 not in json.dumps(many)
+    assert ("ec", 256) in [(m["key_type"], m["key_bits"]) for m in many]
+    for m in many:
+        assert set(m) == {"not_before", "not_after", "key_type", "key_bits", "self_signed"}
+        assert m["key_bits"] is None or (type(m["key_bits"]) is int and 0 < m["key_bits"] <= 65536)
+        assert m["key_type"] in parsers.CERT_KEY_TYPES | {""} and type(m["self_signed"]) is bool
+        assert all(m[k] is None or parsers._cert_date(m[k]) == m[k] for k in ("not_before", "not_after"))

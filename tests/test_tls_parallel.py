@@ -13,7 +13,7 @@ import pytest
 
 from helpers import FakeGuard, make_ctx, make_scope, tool_infos
 from scanengine.budget import FAMILY, Budget
-from scanengine.grammar import GRAMMARS, Ctx, mass_targets_path
+from scanengine.grammar import GRAMMARS, Ctx, mass_line, mass_targets_path
 from scanengine.guard import Guard, QuietRefused, _call_ips
 from scanengine.intensity import SCALE, TODAY, Intensity
 from scanengine.stages import tls
@@ -841,3 +841,44 @@ def test_name_call_and_mass_round_never_share_an_ip():
         budget.acquire("testssl", name_ips, time.monotonic() + 0.05)
     budget.release(slot)
     budget.release(budget.acquire("testssl", name_ips, time.monotonic() + 0.05))
+
+
+# --- SPEC 353-S2: gap-fill cert read (--server-defaults --nodns min) only where no full nmap cert is held ---------------
+
+S2_FULL = {"not_before": "2024-01-01T00:00:00", "not_after": "2030-01-01T00:00:00", "key_type": "rsa", "key_bits": 2048,
+           "self_signed": False}
+S2_READ = " --server-defaults --nodns min"
+
+
+def _s2_port(n, service, cert=None):
+    p = {"port": n, "proto": "tcp", "service": service, "product": "", "scripts": {"ssl-cert": "x"} if cert else {},
+         "cert_sha1": None}
+    return p | ({"cert": cert} if cert is not None else {})
+
+
+def s2_run(tmp_path):
+    """192.0.2.5:443 and 192.0.2.7:443 hold a full nmap cert (dates and key size): today's line. 192.0.2.5:389 (STARTTLS,
+    no ssl-cert), 192.0.2.6:8443 (nmap cert without a key size) and 192.0.2.3:443 (httpx only: no key size) get the read."""
+    (tmp_path / "versions.json").write_text(json.dumps({
+        "192.0.2.5": {"ports": [_s2_port(443, "https", S2_FULL), _s2_port(389, "ldap")], "hostscripts": {}},
+        "192.0.2.6": {"ports": [_s2_port(8443, "https", S2_FULL | {"key_bits": None})], "hostscripts": {}},
+        "192.0.2.7": {"ports": [_s2_port(443, "https", S2_FULL)], "hostscripts": {}}}))
+    (tmp_path / "httpx.json").write_text(json.dumps(
+        {"url": "https://192.0.2.3:443", "host": "192.0.2.3", "port": "443", "scheme": "https",
+         "status_code": 200}) + "\n")
+    return {"192.0.2.5:443": False, "192.0.2.7:443": False,
+            "192.0.2.5:389": True, "192.0.2.6:8443": True, "192.0.2.3:443": True}
+
+
+def test_353s2_only_a_port_without_a_full_nmap_cert_gets_the_cert_read_in_the_mass_file(tmp_path):
+    want = s2_run(tmp_path)
+    guard, seen = play_mass(tmp_path)
+    result = run_mass(tmp_path, guard, seen)
+    lines = {ln.split(" ")[-1]: ln for ln in mass_targets_path(seen["ctx"]).read_text().splitlines()}
+    assert set(lines) == set(want)
+    for target, read in want.items():
+        today = mass_line(target, "ldap" if target.endswith(":389") else None, seen["ctx"])
+        expect = today.replace(" --vulnerable ", " --vulnerable" + S2_READ + " ") if read else today
+        assert lines[target] == expect, target
+    assert result.state == "done" and result.counts["certread_targets"] == 3
+

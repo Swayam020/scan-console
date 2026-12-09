@@ -30,6 +30,13 @@ ALLOWED = [
                  "192.0.2.5:443"]),
     ("testssl", ["--quiet", "--jsonfile", "tls/192.0.2.5_389.json", "--starttls", "ldap",
                  "--protocols", "--vulnerable", "192.0.2.5:389"]),
+    # SPEC 353-S2: the cert read, only with --nodns min on the same call (no CAA walk, no PTR lookup)
+    ("testssl", ["--quiet", "--jsonfile", "tls/192.0.2.5_443.json", "--protocols", "--vulnerable",
+                 "--server-defaults", "--nodns", "min", "192.0.2.5:443"]),
+    ("testssl", ["--quiet", "--jsonfile", "tls/192.0.2.5_443.json", "--nodns", "min",
+                 "--server-defaults", "192.0.2.5:443"]),
+    ("testssl", ["--quiet", "--jsonfile", "tls/192.0.2.5_389.json", "--starttls", "ldap",
+                 "--protocols", "--vulnerable", "--server-defaults", "--nodns", "min", "192.0.2.5:389"]),
     ("ssh-audit", ["-j", "-p", "2222", "192.0.2.5"]),
 ]
 
@@ -97,6 +104,20 @@ REFUSED = [
     ("testssl", ["--starttls", "ldaps", "192.0.2.5:636"]),
     ("testssl", ["--starttls", "foo", "192.0.2.5:389"]),
     ("testssl", ["--starttls", "192.0.2.5:389"]),          # value must not be the target
+    # SPEC 353-S2: --server-defaults needs --nodns min on the same call; no other --nodns value, no short form
+    ("testssl", ["--server-defaults", "192.0.2.5:443"]),
+    ("testssl", ["--protocols", "--vulnerable", "--server-defaults", "192.0.2.5:443"]),
+    ("testssl", ["--server-defaults", "--nodns", "none", "192.0.2.5:443"]),
+    ("testssl", ["--server-defaults", "--nodns", "MIN", "192.0.2.5:443"]),
+    ("testssl", ["--server-defaults", "--nodns", "", "192.0.2.5:443"]),
+    ("testssl", ["--server-defaults", "--nodns", "min", "--nodns", "none", "192.0.2.5:443"]),
+    ("testssl", ["--server-defaults", "--nodns=min", "192.0.2.5:443"]),
+    ("testssl", ["--server-defaults", "--nodns", "192.0.2.5:443"]),    # value must not be the target
+    ("testssl", ["-S", "--nodns", "min", "192.0.2.5:443"]),             # long forms only
+    ("testssl", ["--server-defaults", "--nodns", "min", "--mx", "192.0.2.5:443"]),
+    ("testssl", ["--server-defaults", "--nodns", "min", "192.0.2.5:443", "192.0.2.6:443"]),
+    ("testssl", ["--server-defaults", "--nodns", "min", "198.51.100.5:443"]),          # out of scope
+    ("testssl", ["--server-defaults", "--nodns", "min", "192.0.2.1:443"]),             # denied
     ("ssh-audit", ["198.51.100.5"]),
     ("ssh-audit", ["-p", "0", "192.0.2.5"]),
 ]

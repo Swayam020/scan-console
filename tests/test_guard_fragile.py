@@ -205,6 +205,49 @@ def test_testssl_mass_with_good_lines_only_is_allowed(tmp_path):
     assert audit_lines(tmp_path)[-1]["result"] == "ALLOWED"
 
 
+CERTREAD = ["--server-defaults", "--nodns", "min"]                         # SPEC 353-S2
+
+
+def certread_line(ctx, target):
+    """Today's mass line with the 353-S2 cert read after the checks (built from today's line, so this test reads
+    only the guard's answer, not the new builder)."""
+    return mass_line(target, None, ctx).replace(" --vulnerable ", " --vulnerable " + " ".join(CERTREAD) + " ")
+
+
+@pytest.mark.parametrize("mode", ["single", "mass"])
+def test_353s2_a_cert_read_on_a_fragile_target_is_refused_by_the_fragile_check(tmp_path, monkeypatch, mode):
+    """SPEC 353-S2: testssl with --server-defaults --nodns min passes the grammar and is still deep, so the guard refuses it
+    on a fragile host with the fragile reason (not a grammar refusal), starts nothing, and audits it; on a plain host the
+    same call runs."""
+    ctx = make_ctx(tmp_path)
+    if mode == "single":
+        call = ("testssl", ["--quiet", "--jsonfile", out(ctx, "t.json"), "--protocols", "--vulnerable", *CERTREAD,
+                            f"{FRAG}:443"])
+        plain = ("testssl", [a.replace(FRAG, GOOD) for a in call[1]])
+    else:
+        (ctx.run_dir / "tls").mkdir(exist_ok=True)
+        path = mass_targets_path(ctx)
+
+        def put(*targets):
+            if path.exists():
+                path.unlink()
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            os.write(fd, "".join(certread_line(ctx, t) + "\n" for t in targets).encode())
+            os.close(fd)
+        put(f"{GOOD}:443", f"{FRAG}:443")
+        call = plain = ("testssl-mass", ["--quiet", "--file", str(path), "--mode", "parallel"])
+    assert grammar.probe_depth(*call) == "deep"
+    started = count_popens(monkeypatch)
+    with pytest.raises(Refused) as exc:
+        deep_guard(ctx, tmp_path).call(*call, "x.log")
+    assert str(exc.value) == fragile_reason(FRAG)
+    assert started == [] and audit_lines(tmp_path)[-1]["result"] == "REFUSED"
+    if mode == "mass":
+        put(f"{GOOD}:443", f"{GOOD2}:443")
+    assert deep_guard(ctx, tmp_path, path=ECHO).call(*plain, "x.log") == 0
+    assert audit_lines(tmp_path)[-1]["result"] == "ALLOWED"
+
+
 # --- 3. shallow calls are unchanged on a fragile host -------------------------------------------
 
 def shallow_calls(ctx):

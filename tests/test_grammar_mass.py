@@ -21,11 +21,12 @@ def ctx(tmp_path):
     return Ctx(make_scope(["192.0.2.0/24"], deny=["192.0.2.1/32"]), run, tmp_path / "tpl")
 
 
-def line(ctx, target="192.0.2.5:443", starttls=None):
+def line(ctx, target="192.0.2.5:443", starttls=None, certread=False):
     js, log = mass_line_outputs(target, ctx)
     mid = ["--starttls", starttls] if starttls else []
+    read = ["--server-defaults", "--nodns", "min"] if certread else []    # SPEC 353-S2
     return " ".join(["--jsonfile", js, "--logfile", log, *mid, "--protocols", "--vulnerable",
-                     target])
+                     *read, target])
 
 
 def write(ctx, text, mode=0o600):
@@ -48,6 +49,27 @@ def test_line_helper_matches_the_grammar_builder(ctx):
     from scanengine.grammar import mass_line
     assert line(ctx) == mass_line("192.0.2.5:443", None, ctx)
     assert line(ctx, "192.0.2.6:389", "ldap") == mass_line("192.0.2.6:389", "ldap", ctx)
+
+
+def test_353s2_the_certread_line_is_one_canonical_form_and_is_accepted(ctx):
+    """SPEC 353-S2: mass_line(..., certread=True) is today's line with `--server-defaults --nodns min` after the checks;
+    the default stays today's line; a file mixing both forms is accepted line by line."""
+    from scanengine import grammar
+    tdir = str(mass_targets_path(ctx).parent)
+    assert grammar.mass_line("192.0.2.5:443", None, ctx, certread=True) == (
+        f"--jsonfile {tdir}/192.0.2.5_443.json --logfile {tdir}/192.0.2.5_443.log "
+        "--protocols --vulnerable --server-defaults --nodns min 192.0.2.5:443")
+    assert grammar.mass_line("192.0.2.6:389", "ldap", ctx, certread=True) == (
+        f"--jsonfile {tdir}/192.0.2.6_389.json --logfile {tdir}/192.0.2.6_389.log "
+        "--starttls ldap --protocols --vulnerable --server-defaults --nodns min 192.0.2.6:389")
+    assert grammar.mass_line("192.0.2.5:443", None, ctx) == line(ctx)            # today's line, unchanged
+    assert grammar.mass_line("192.0.2.5:443", None, ctx, certread=False) == line(ctx)
+    path = write(ctx, line(ctx) + "\n" + line(ctx, "192.0.2.6:389", "ldap", certread=True) + "\n"
+                 + line(ctx, "192.0.2.7:443", certread=True) + "\n")
+    _, targets = MASS.vet(args(path), ctx)
+    assert targets == ["192.0.2.5:443", "192.0.2.6:389", "192.0.2.7:443"]
+    for target, starttls in (("192.0.2.6:389", "ldap"), ("192.0.2.7:443", None)):
+        assert grammar.vet_testssl_line(line(ctx, target, starttls, certread=True), ctx) == target
 
 
 def test_accepts_the_stage_written_file(ctx):
@@ -160,6 +182,25 @@ def _bad_lines(c):
             "--jsonfile", "--starttls ldap --jsonfile", 1).replace(" --starttls ldap --protocols",
                                                                      " --protocols"),
         "huge": good.replace("--protocols", "--protocols " * 900).replace("  ", " "),
+        # SPEC 353-S2: the cert-read line is exactly one canonical form; every other spelling is refused
+        "certread without nodns": line(c, certread=True).replace(" --nodns min", ""),
+        "certread nodns none": line(c, certread=True).replace("--nodns min", "--nodns none"),
+        "certread nodns other": line(c, certread=True).replace("--nodns min", "--nodns max"),
+        "nodns without certread": good.replace("--vulnerable", "--vulnerable --nodns min"),
+        "certread nodns first": line(c, certread=True).replace(
+            "--server-defaults --nodns min", "--nodns min --server-defaults"),
+        "certread before checks": line(c, certread=True).replace(
+            "--protocols --vulnerable --server-defaults --nodns min",
+            "--server-defaults --nodns min --protocols --vulnerable"),
+        "certread short form": line(c, certread=True).replace("--server-defaults", "-S"),
+        "certread twice": line(c, certread=True).replace(
+            "--server-defaults --nodns min", "--server-defaults --nodns min --server-defaults"),
+        "certread nodns twice": line(c, certread=True).replace("--nodns min", "--nodns min --nodns min"),
+        "certread equals form": line(c, certread=True).replace("--nodns min", "--nodns=min"),
+        "certread out of scope": line(c, "198.51.100.5:443", certread=True),
+        "certread denied": line(c, "192.0.2.1:443", certread=True),
+        "certread extra flag": line(c, certread=True).replace("--server-defaults",
+                                                              "--server-defaults --headers"),
     }
 
 
