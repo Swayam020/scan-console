@@ -31,6 +31,11 @@ MATCH_KINDS = ("nmap_product", "nuclei_template", "hypervisor_product_line")
 ENDS = ("end-of-life", "general-support")       # what the date ends: upstream releases, or the vendor's general support
 NMAP_VERSION = re.compile(r"([0-9]{1,4})\.([0-9]{1,4})(?:\.[0-9]{1,6}){0,3}")
 TAG_VERSION = re.compile(r"v?([0-9]{1,4})\.([0-9]{1,4})\.[0-9]{1,6}(?:[-+][A-Za-z0-9.-]{1,40})?")
+# 564: nmap reports a MariaDB server as product "MariaDB" ("10.6.12", "10.6.12-MariaDB-0ubuntu0.22.04.1") or as product
+# "MySQL" with the replication-compat prefix: "5.5.5-10.3.39-MariaDB-0+deb10u1". A version carrying the -MariaDB tag is the
+# MariaDB cycle behind the prefix, whichever product name nmap printed, never MySQL 5.5.
+MARIADB_NAME = "MariaDB"
+MARIADB_VERSION = re.compile(r"(?:5\.5\.5-)?([0-9]{1,4})\.([0-9]{1,4})\.[0-9]{1,6}-MariaDB(?:-[A-Za-z0-9.+~-]{1,60})?")
 
 
 class EolTableError(ValueError):
@@ -102,6 +107,19 @@ def _nmap_name(port: dict) -> str | None:
     return name if sep and (not rest or rest.startswith(" ")) else None
 
 
+def _nmap_read(port: dict) -> tuple[str, str] | None:
+    """(product name, "MAJOR.MINOR") of the exact version nmap recorded on a port, or None: the name as _nmap_name reads
+    it; a version tagged -MariaDB (see MARIADB_VERSION) counts as the MariaDB cycle under the MariaDB name."""
+    name, version = _nmap_name(port), port.get("version")
+    if name is None or not isinstance(version, str):
+        return None
+    m = MARIADB_VERSION.fullmatch(version)
+    if m and name in (MARIADB_NAME, "MySQL"):
+        return MARIADB_NAME, f"{int(m[1])}.{int(m[2])}"
+    m = NMAP_VERSION.fullmatch(version)
+    return (name, f"{int(m[1])}.{int(m[2])}") if m else None
+
+
 def _seen(devices: list, run_dir: Path, table: dict) -> list[tuple[str, str, str, str]]:
     """(slug, cycle, device id, where + the recorded version) for every exact version the run recorded."""
     by_ip = {ip: d for d in devices for ip in d.get("ips") or []}
@@ -111,11 +129,10 @@ def _seen(devices: list, run_dir: Path, table: dict) -> list[tuple[str, str, str
              if "hypervisor_product_line" in p["match"]}
     for d in devices:
         for port in d.get("ports") or []:
-            slug = nmap.get(_nmap_name(port))
-            version = port.get("version")
-            m = NMAP_VERSION.fullmatch(version) if isinstance(version, str) else None
-            if slug and m and not port.get("unconfirmed"):
-                out.append((slug, f"{int(m[1])}.{int(m[2])}", d["id"], f"{d['id']}:{port.get('port')} ({version})"))
+            read = _nmap_read(port)
+            slug = nmap.get(read[0]) if read else None
+            if slug and not port.get("unconfirmed"):
+                out.append((slug, read[1], d["id"], f"{d['id']}:{port.get('port')} ({port['version']})"))
         hv = d.get("hypervisor") if isinstance(d.get("hypervisor"), dict) else {}
         prod = hv.get("product") if isinstance(hv.get("product"), dict) else {}
         slug = lines.get(prod.get("product_line"))

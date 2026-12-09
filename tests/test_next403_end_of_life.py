@@ -293,8 +293,10 @@ def test_n9_the_shipped_table_is_the_r20_verified_table():
     """403-RULINGS 4 / R20 (research/notes/R20-eol-dates.md, approved 4 Dec): R20 checked every date of the four
     products in the file, so they read `verified: true` and load() reads them all; lighttpd and OpenSSH stay out."""
     assert set(eol.load()) == {"kubernetes", "vmware-esxi", "nginx", "apache-httpd"}
-    assert set(eol.load_all()) == set(eol.load())
-    assert all(p["verified"] for p in eol.load_all().values())
+    # 564: MariaDB ships `verified: false` (dates from the maintenance policy, the laptop has not checked them): load()
+    # skips it, so it is no finding until R20 clears it
+    assert set(eol.load_all()) == set(eol.load()) | {"mariadb"}
+    assert {k for k, p in eol.load_all().items() if not p["verified"]} == {"mariadb"}
 
 
 # --- NEXT 403a: the R20 dates are in the shipped table, and a run sees them ----------------------------------------------
@@ -401,3 +403,58 @@ def test_r1_s1_a_carried_hit_names_its_run_as_inventory_reads_it(tmp_path, extra
     got = eol._seen([{"id": "192.0.2.21", "ips": ["192.0.2.21"], "ports": []}], tmp_path,
                     {"kubernetes": TABLE["kubernetes"]})
     assert got == [("kubernetes", "1.29", "192.0.2.21", f"192.0.2.21:6443 (v1.29.15, as checked in run {run})")]
+
+
+# --- NEXT 564: MariaDB, read the way nmap reports it ------------------------------------------------------------------
+
+MARIADB = {"mariadb": {"name": "MariaDB", "match": {"nmap_product": ["MariaDB"]}, "ends": "end-of-life",
+                       "source": "https://mariadb.org/about/#maintenance-policy", "verified": True,
+                       "cycles": {"5.5": date(2020, 4, 11), "10.3": date(2023, 5, 25), "10.6": date(2026, 7, 6)}}}
+
+
+def _nmap_port(product, version, extra=""):
+    return {"port": 3306, "proto": "tcp", "service": "mysql", "version": version, "cpes": [], "scripts": {},
+            "cert_sha1": None, "product": " ".join(filter(None, (product, version, extra)))}
+
+
+@pytest.mark.parametrize("product, version, cycle", [
+    ("MariaDB", "10.6.12", "10.6"),                                        # plain
+    ("MariaDB", "5.5.68", "5.5"),                                          # a real 5.5 server
+    ("MySQL", "5.5.5-10.3.39-MariaDB-0+deb10u1", "10.3"),                  # nmap's MySQL-product read of a Debian MariaDB
+    ("MySQL", "5.5.5-10.3.39-MariaDB", "10.3"),
+    ("MariaDB", "5.5.5-10.3.39-MariaDB-0+deb10u1", "10.3"),                # the same prefix under the MariaDB product name
+    ("MariaDB", "10.6.12-MariaDB-0ubuntu0.22.04.1", "10.6"),               # distribution suffix
+    ("MariaDB", "5.5.68-MariaDB", "5.5"),                                  # 5.5 itself with the tag: not the 5.5.5 prefix
+    ("MySQL", "5.7.44", None),                                             # real MySQL: no row, never MariaDB
+    ("MySQL", "5.5.5-10.3.39", None),                                      # prefix without the MariaDB tag: not read
+    ("MySQL", "5.5.5-MariaDB", "5.5"),                                     # no real version behind the prefix: 5.5
+    ("MariaDB", "", None),                                                 # missing version
+    ("MariaDB", "10.6", "10.6"),                                           # MAJOR.MINOR alone reads, as for every nmap product
+    ("MariaDB", "10.6.x", None), ("MariaDB", "version 10.6.12", None),     # odd text
+    ("MySQL", "5.5.5-10.3.39-MariaDB; rm -rf /", None), ("MySQL", "5.5.5-10.3.39-MariaDB-" + "a" * 300, None),
+])
+def test_564_mariadb_nmap_shapes_read_as_mariadb_cycle_never_as_mysql_5_5(product, version, cycle):
+    dev = {"id": "192.0.2.50", "ips": ["192.0.2.50"], "ports": [_nmap_port(product, version)]}
+    got = eol._seen([dev], Path("/nonexistent-run"), MARIADB)
+    assert [(g[0], g[1]) for g in got] == ([("mariadb", cycle)] if cycle else [])
+
+
+def test_564_a_mysql_product_row_with_a_mariadb_version_is_a_mariadb_finding_and_unconfirmed_is_not(tmp_path, monkeypatch):
+    monkeypatch.setattr(eol, "load", lambda path=None: MARIADB)
+    hosts = {"192.0.2.50": [_nmap_port("MySQL", "5.5.5-10.3.39-MariaDB-0+deb10u1", "(Debian)")],
+             "192.0.2.51": [dict(_nmap_port("MariaDB", "10.3.39"), unconfirmed=True)]}
+    _, data = run_all(tmp_path, hosts=hosts)
+    got = mine(data)
+    assert set(got) == {"end-of-life:mariadb-10.3"}                        # not mariadb-5.5, not a mysql row
+    assert [d["id"] for d in got["end-of-life:mariadb-10.3"]["devices"]] == ["192.0.2.50"]
+
+
+def test_564_the_shipped_mariadb_row_is_unverified_with_the_cycles_the_item_names():
+    row = eol.load_all()["mariadb"]
+    assert row["verified"] is False and "mariadb" not in eol.load()
+    assert row["match"] == {"nmap_product": ["MariaDB"]}
+    assert set(row["cycles"]) == {"5.5", "10.0", "10.1", "10.2", "10.3", "10.4", "10.5", "10.6", "11.0", "11.1", "11.2", "11.3"}
+    assert row["cycles"]["10.6"] == date(2026, 7, 6)
+    head = "\n".join(line for line in (REPO / "scanengine" / "vulnkb" / "eol.yml").read_text().splitlines()
+                     if line.startswith("#"))
+    assert "laptop must verify" in head.lower()
