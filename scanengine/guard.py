@@ -1002,7 +1002,7 @@ class Guard:
             try:
                 # FIX 1 (hv5e rebase §3): the same extra-call ports the pipeline's classify strips, from this guard's own
                 # sources and tool map (naabu found and not rejected: tools.paths, as the stages' `usable`)
-                only = autofragile.extra_ports(src.profile, src.ports_extra, ruleset, "naabu" in self.tool_paths)
+                only = autofragile.classify_strip_ports(src.profile, src.ports_extra, ruleset, "naabu" in self.tool_paths)
                 devices = autofragile.judged_devices(self.ctx.run_dir, oui_table, scope, ruleset, extra_only=only)
                 table = confirmed_only(json.loads((self.ctx.run_dir / "ports.json").read_text()))
                 if not isinstance(table, dict):
@@ -1145,7 +1145,7 @@ class Guard:
                 ruleset = rules.load_layers(Path(src.rules), None)
                 tiers.check_ruleset(ruleset)
                 oui_table = oui.load_oui(Path(src.oui))
-                only = autofragile.extra_ports(src.profile, src.ports_extra, ruleset, "naabu" in self.tool_paths)
+                only = autofragile.classify_strip_ports(src.profile, src.ports_extra, ruleset, "naabu" in self.tool_paths)
                 devices = autofragile.judged_device_records(self.ctx.run_dir, oui_table, scope, ruleset, extra_only=only)
                 ports = json.loads((self.ctx.run_dir / "ports.json").read_text())
                 if not isinstance(ports, dict):
@@ -3611,7 +3611,7 @@ class HvSources:
     """What `Guard.hv_plan` loads, exactly as the pipeline's hand-off does: the product rules.yml, the site's rules.yml on
     top (or None), and the IEEE vendor table's file (scanengine.oui.DEFAULT_OUI for a scan). FIX 1 (hv5e rebase §3): the
     run's profile and the site's extra ports, the values the stages get, so the plan strips exactly the ports the
-    pipeline's classify strips (autofragile.extra_ports). Both required: a default would judge on the listing alone."""
+    pipeline's classify strips (autofragile.classify_strip_ports). Both required: a default would judge on the listing alone."""
     rules: Path
     site_rules: Path | None
     oui: Path

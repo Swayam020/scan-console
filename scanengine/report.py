@@ -1959,6 +1959,11 @@ COUNT_LABELS = {
     "extra_ports_fragile": ("extra port checked on a fragile device", "extra ports checked on fragile devices"),
     "extra_fragile_retry": ("fragile extra port check first failure", "fragile extra port check first failures"),
     "extra_fragile_unparsed": ("fragile extra port line not parsed", "fragile extra port lines not parsed"),
+    # NEXT 347: the Kubernetes NodePort call (30000-32767, only on a device showing 6443 or 10250)
+    "nodeport_ports": ("Kubernetes NodePort found open", "Kubernetes NodePorts found open"),
+    "nodeport_hosts": ("device given the Kubernetes NodePort check", "devices given the Kubernetes NodePort check"),
+    "nodeport_retry": ("Kubernetes NodePort check first failure", "Kubernetes NodePort check first failures"),
+    "nodeport_unparsed": ("Kubernetes NodePort line not parsed", "Kubernetes NodePort lines not parsed"),
     "failed_groups": ("port group not confirmed", "port groups not confirmed"),
     "signature_ports": ("signature port check", "signature port checks"),
     "auto_fragile_count": ("device treated as fragile automatically", "devices treated as fragile automatically"),

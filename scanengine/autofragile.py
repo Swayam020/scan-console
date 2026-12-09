@@ -14,6 +14,8 @@ Two pure functions, the pipeline's hand-off (Z5) and the ports stage (Z3) call t
   naabu, which lists every port already. A broken ruleset raises: the list would be short.
 - own_extra_ports(): the profile's and the site's part of that list alone, no signature port they
   do not name themselves: what a host the site lists fragile gets (DQ1, ports stage).
+- classify_strip_ports(): what classification strips (FIX 1's second view): extra_ports() plus the
+  Kubernetes NodePort range wherever the ports stage's NodePort call can run (NEXT 347).
 - extra_ports_or_why(): the same list from the rules files themselves, never raising: on a ruleset
   that cannot be loaded or checked, (what the ports stage will really scan: the profile's and the
   site's ports alone, the reason). The ports stage (Z3) and the estimate (Z4) both call it, so the
@@ -28,6 +30,11 @@ from scanengine.scope import Scope
 
 
 UNKNOWN_VENDOR = "Unknown vendor"       # oui.vendor's answer for a MAC the table does not hold
+# NEXT 347: Kubernetes' default Service NodePort range (kube-apiserver --service-node-port-range), listed by the ports
+# stage only on a host whose listing shows the API server (6443) or the kubelet (10250). Here, not in the ports stage,
+# because classify_strip_ports needs them and the ports stage imports this module.
+NODEPORT_RANGE = (30000, 32767)
+K8S_TRIGGER = (6443, 10250)
 TRUNCATED_AT = 5    # RZ-11: this many on-link, non-randomised MACs and no maker: the table is broken
 
 
@@ -228,6 +235,24 @@ def extra_ports(profile: dict, ports_extra, ruleset: RuleSet, naabu: bool) -> li
         return []
     return list(dict.fromkeys([*extra_call_only_ports(profile, ports_extra, naabu),
                                *signature_ports(ruleset)]))
+
+
+def nodeport_ports() -> range:
+    """Every port of NODEPORT_RANGE, both ends included."""
+    return range(NODEPORT_RANGE[0], NODEPORT_RANGE[1] + 1)
+
+
+def classify_strip_ports(profile: dict, ports_extra, ruleset: RuleSet, naabu: bool) -> list[int]:
+    """Every TCP port the ports stage may list beyond the top N, so classify judges each device without them too (FIX 1):
+    extra_ports(), then NODEPORT_RANGE (NEXT 347) exactly where the NodePort call can run: with naabu and a non-empty
+    extra list (never `full` with naabu, whose top-N call lists 1-65535 itself, so stripping would only over-mark; never
+    the nmap-only path, which makes no NodePort call). The range is stripped whether or not a host triggered the call:
+    stripping can only add marks (fails closed). A broken ruleset raises, as extra_ports does. The pipeline's classify
+    and the guard's two plans all read this one list, so they judge on the same views."""
+    only = extra_ports(profile, ports_extra, ruleset, naabu)
+    if not (naabu and only):
+        return only
+    return list(dict.fromkeys([*only, *nodeport_ports()]))
 
 
 def extra_ports_or_why(profile: dict, ports_extra, config_dir: Path, site_rules: Path | None,
