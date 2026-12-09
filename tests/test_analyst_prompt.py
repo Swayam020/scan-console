@@ -185,10 +185,11 @@ class FakeTransport(urllib.request.HTTPHandler):
 
     def http_open(self, req):
         self.seen.append((req.get_method(), req.full_url, req.get_header("Authorization")))
-        code, location = self.answers.pop(0)
+        code, location, *body = self.answers.pop(0)          # an optional third: the body
         msg = email.message_from_string(f"Location: {location}\n\n" if location else "\n",
                                         _class=http.client.HTTPMessage)
-        resp = urllib.response.addinfourl(io.BytesIO(b"{}"), msg, req.full_url, code)
+        resp = urllib.response.addinfourl(io.BytesIO(body[0] if body else b"{}"), msg,
+                                          req.full_url, code)
         resp.msg = "fake"
         return resp
 

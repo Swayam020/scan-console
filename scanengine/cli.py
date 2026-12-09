@@ -1892,21 +1892,19 @@ def _kb_rows():
 
 
 def _analyst_models(site: Site) -> list:
-    """What the site's own model endpoint says it has (`GET <url>/models`): the second of the two
+    """What the site's own model endpoint says it has (`GET <url>/models`): the second of the
     questions `--probe` pays for, and UNVERIFIED, since the product's only other call to this
-    endpoint is `POST <url>/chat/completions` (`scanengine/analyst_prompt.py:75`). A key, if this
-    site has one, is read per call and sent as a header to the URL the site named, as the analyst's
-    client does (`scanengine/analyst_prompt.py:62-66`); an HTTP answer is refused in the words that
-    client gives one, which is what lets the doctor tell a route it does not support from an
-    endpoint that is not there."""
+    endpoint is `POST <url>/chat/completions` (`scanengine/analyst_prompt.py`: `ask`). It goes out as
+    the analyst's client sends: the same headers, the key read per call and sent only to the URL the
+    site named (`analyst_prompt._headers`), and the same opener, which refuses a redirect rather
+    than carry the key to a URL the endpoint chose (`analyst_prompt.OPENER`; r1 MF3). An HTTP answer
+    is refused in the words that client gives one, which is what lets the doctor tell a route it
+    does not support from an endpoint that is not there."""
     # doctor._analyst_check calls this probe only for a site with an analyst block (site.analyst not None)
     cfg = cast(AnalystConfig, site.analyst)
-    headers = {}
-    if cfg.api_key_file is not None:
-        headers["Authorization"] = f"Bearer {cfg.api_key_file.read_text(encoding='utf-8').strip()}"
+    request = urllib.request.Request(f"{cfg.url}/models", headers=analyst_prompt._headers(cfg))
     try:
-        request = urllib.request.Request(f"{cfg.url}/models", headers=headers)
-        with urllib.request.urlopen(request, timeout=PROBE_TIMEOUT) as response:
+        with analyst_prompt.OPENER.open(request, timeout=PROBE_TIMEOUT) as response:
             return json.loads(response.read()).get("data") or []
     except urllib.error.HTTPError as exc:
         raise ValueError(f"the model endpoint answered HTTP {exc.code}") from exc
