@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from html import unescape
 from pathlib import Path
 
+import pytest
 import yaml
 from fastapi.testclient import TestClient
 
@@ -879,3 +880,375 @@ def test_a_start_while_a_failed_stops_tool_lives_shows_that_sentence(tmp_path, m
     finally:
         os.killpg(tool.pid, signal.SIGKILL)
         tool.wait(timeout=30)
+
+
+# -- the scope lists: append to scope.deny / scope.fragile from the builder (P5 G3) -----------------
+# The page edits the very files the guard reads (Site.scope() -> scope.load_cidrs), add-only. FREE
+# is a site with no engagement (free / acknowledgement-only); SITE ("lab") is managed. The console's
+# clock is injected (STAMP), so the comment each written line carries is known here.
+
+FREE = "free"
+STAMP = datetime(2026, 12, 9, 22, 0, tzinfo=IST)
+STAMP_ISO = "2026-12-09T22:00:00+05:30"
+FREE_FILES = {"scope.allow": "198.51.100.0/24\n", "scope.deny": "# hand list\n198.51.100.1/32\n",
+              "scope.fragile": "198.51.100.50/32\n"}
+MANAGED_WORDS = ("this site has an approval (engagement): edit its scope files by hand, then write a "
+                 "new engagement")
+NO_DENY_WORDS = "this site says it excludes nothing; remove no_deny_list from site.yml by hand first"
+RUNNING_WORDS = "a scan of this site is running or starting: add entries after it ends"
+NOT_WRITTEN_WORDS = "nothing was changed"
+
+
+def added(cidr: str) -> bytes:
+    return f"{cidr}   # added in the console {STAMP_ISO}\n".encode()
+
+
+def build_free(tmp_path, monkeypatch, files: dict | None = None, name: str = FREE):
+    """The page over tmp roots (`build`) plus a site with no engagement, and the console clock at STAMP."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    d = make_site(tmp_path / "sites", name)
+    for fname, text in (files or FREE_FILES).items():
+        (d / fname).write_text(text, encoding="utf-8")
+    app.state.manager.clock = lambda: STAMP
+    return app, launcher, client, d
+
+
+def post_list(client, app, name: str = FREE, **fields):
+    data = {"token": app.state.console.token, "kind": "deny", "entries": "198.51.100.7"}
+    data.update(fields)
+    return client.post(f"/sites/{name}/scope-lists", data={k: v for k, v in data.items() if v is not None},
+                       follow_redirects=False)
+
+
+def scope_bytes(d: Path) -> dict:
+    return {f: (d / f).read_bytes() for f in ("scope.allow", "scope.deny", "scope.fragile")
+            if (d / f).is_file()}
+
+
+def audit_records(tmp_path: Path, name: str = FREE) -> list[dict]:
+    import json
+    f = tmp_path / "runs" / name / "audit.jsonl"
+    return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+
+def free_network():
+    from scanengine.scopeprop import propose
+    addr = "2: eth0    inet 198.51.100.10/24 brd 198.51.100.255 scope global eth0\\       valid_lft forever\n"
+    route = "203.0.113.1 via 198.51.100.1 dev eth0 src 198.51.100.10 uid 0\n    cache\n"
+    neigh = "198.51.100.1 dev eth0 lladdr 00:00:5e:00:53:01 REACHABLE\n"
+    (n,) = propose(addr, route, neigh).networks
+    return n
+
+
+@pytest.mark.parametrize("kind", ["deny", "fragile"])
+def test_an_appended_entry_is_what_the_guard_reads_and_keeps_the_acknowledgement(tmp_path, monkeypatch, kind):
+    """G3 RED 1: on an acknowledgement-only site the new line is the old bytes plus one canonical line,
+    the reloaded scope holds it, the acknowledgement still stands (an addition only narrows), the
+    preview excludes it, the page lists it and the site's audit log has one line for it."""
+    import ipaddress
+    from scanengine import authorisation
+    from scanengine.authorisation import acknowledge, check_ack, load_acknowledgement, network_token
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    monkeypatch.setenv("SCAN_RUNS_DIR", str(tmp_path / "runs"))
+    monkeypatch.setenv("SUDO_USER", "operator")
+    monkeypatch.setattr(authorisation, "_uid", lambda: 0)
+    site, network = load_site(FREE, tmp_path / "sites"), free_network()
+    acknowledge(site, network, token=network_token(site, network), now=STAMP)
+    assert check_ack(load_acknowledgement(site), site, network) == []
+    fname = f"scope.{kind}"
+    old = (d / fname).read_bytes()
+    resp = post_list(client, app, kind=kind)
+    assert resp.status_code == 303
+    assert resp.headers["location"].split("&")[0] == f"/scans/new?site={FREE}"
+    assert (d / fname).read_bytes() == old + added("198.51.100.7/32")
+    site = load_site(FREE, tmp_path / "sites")
+    listed = site.scope().deny if kind == "deny" else site.scope().fragile
+    assert ipaddress.IPv4Network("198.51.100.7/32") in listed
+    assert check_ack(load_acknowledgement(site), site, network) == []
+    lines = web_scans._preview(site, "198.51.100.0/29")["lines"]
+    word = "excluded, scope.deny: " if kind == "deny" else "ports only, fragile: "
+    assert any(line.startswith(word) and "198.51.100.7" in line for line in lines), lines
+    page = client.get(resp.headers["location"]).text
+    assert "198.51.100.7/32" in page
+    records = [r for r in audit_records(tmp_path) if r.get("event") == "scope_list_added"]
+    assert [(r["site"], r["file"], r["cidrs"], r["ts"]) for r in records] == [
+        (FREE, fname, ["198.51.100.7/32"], STAMP_ISO)]
+
+
+@pytest.mark.parametrize("kind", ["deny", "fragile"])
+def test_an_entry_after_a_last_comment_line_with_no_newline_is_not_swallowed(tmp_path, monkeypatch, kind):
+    """G3 RED 2: a hand file whose last line is a comment with no final newline: the new CIDR goes on a
+    line of its own (a newline first), never inside that comment where load_cidrs would drop it."""
+    import ipaddress
+    files = {**FREE_FILES, f"scope.{kind}": "198.51.100.1/32   # gateway"}
+    app, _, client, d = build_free(tmp_path, monkeypatch, files)
+    old = (d / f"scope.{kind}").read_bytes()
+    assert post_list(client, app, kind=kind).status_code == 303
+    assert (d / f"scope.{kind}").read_bytes() == old + b"\n" + added("198.51.100.7/32")
+    scope = load_site(FREE, tmp_path / "sites").scope()
+    assert ipaddress.IPv4Network("198.51.100.7/32") in (scope.deny if kind == "deny" else scope.fragile)
+
+
+def _managed(tmp_path, d):
+    return SITE, {}
+
+
+def _template(tmp_path, d):
+    make_site(tmp_path / "sites", "example")
+    return "example", {}
+
+
+def _no_deny_list(tmp_path, d):
+    with open(d / "site.yml", "a", encoding="utf-8") as f:
+        f.write('no_deny_list: "lab bench: nothing to exclude"\n')
+    (d / "scope.deny").write_text("# nothing excluded\n", encoding="utf-8")
+    return FREE, {}
+
+
+def _symlinked_deny(tmp_path, d):
+    target = tmp_path / "shared.deny"
+    target.write_text("198.51.100.1/32\n", encoding="utf-8")
+    (d / "scope.deny").unlink()
+    (d / "scope.deny").symlink_to(target)
+    return FREE, {}
+
+
+def _entries(text):
+    return lambda tmp_path, d: (FREE, {"entries": text})
+
+
+REFUSALS = {
+    "managed site": (_managed, 400, MANAGED_WORDS),
+    "template site": (_template, 400, "template"),
+    "no_deny_list site, deny": (_no_deny_list, 400, NO_DENY_WORDS),
+    "symlinked scope.deny": (_symlinked_deny, 400, "not a plain file"),
+    "host bits": (_entries("198.51.100.7/24"), 400, "has host bits set"),
+    "netmask form": (_entries("198.51.100.0/255.255.255.0"), 400, "not an IPv4 address"),
+    "hostmask form": (_entries("198.51.100.0/0.0.0.255"), 400, "not an IPv4 address"),
+    "newline injection": (_entries("198.51.100.7\n198.51.100.8"), 400, "not an IPv4 address"),
+    "carriage return injection": (_entries("198.51.100.7\r198.51.100.8"), 400, "not an IPv4 address"),
+    "comment injection": (_entries("198.51.100.7 # 198.51.100.8"), 400, "not an IPv4 address"),
+    "comment glued": (_entries("198.51.100.7#"), 400, "not an IPv4 address"),
+    "ipv6": (_entries("2001:db8::1"), 400, "not an IPv4 address"),
+    "leading zero": (_entries("198.51.100.07"), 400, "not an IPv4 address"),
+    "octet over 255": (_entries("198.51.100.256"), 400, "not an IPv4 address"),
+    "prefix over 32": (_entries("198.51.100.7/33"), 400, "not an IPv4 address"),
+    "prefix leading zero": (_entries("198.51.100.0/024"), 400, "not an IPv4 address"),
+    "integer address": (_entries("3325256711"), 400, "not an IPv4 address"),
+    "hostname": (_entries("printer.example.com"), 400, "not an IPv4 address"),
+    "nothing given": (_entries(""), 400, "give at least one"),
+    "too many": (_entries(",".join(f"198.51.100.{i}" for i in range(100, 165))), 400, "at most 64"),
+    "bad kind allow": (lambda t, d: (FREE, {"kind": "allow"}), 400, "deny or fragile"),
+    "bad kind file name": (lambda t, d: (FREE, {"kind": "scope.deny"}), 400, "deny or fragile"),
+    "bad kind traversal": (lambda t, d: (FREE, {"kind": "../site.yml"}), 400, "deny or fragile"),
+    "bad kind repeated": (lambda t, d: (FREE, {"kind": ["deny", "fragile"]}), 400, "once"),
+    "entries repeated": (lambda t, d: (FREE, {"entries": ["198.51.100.7", "198.51.100.8"]}), 400, "once"),
+    "a removal field": (lambda t, d: (FREE, {"remove": "198.51.100.1/32"}), 400, "only adds"),
+    "site name not a name": (lambda t, d: ("Free_Site", {}), 400, "not a valid site name"),
+    "no such site": (lambda t, d: ("nosuchsite", {}), 400, "cannot be used"),
+    "bad token": (lambda t, d: (FREE, {"token": "x" * 43}), 403, ""),
+    "missing token": (lambda t, d: (FREE, {"token": None}), 403, ""),
+}
+
+
+@pytest.mark.parametrize("case", list(REFUSALS))
+def test_every_scope_list_refusal_changes_no_byte_and_shows_no_path(tmp_path, monkeypatch, case):
+    """G3 RED 3: each refusal is its own case: fixed words, no path or exception text, and every scope
+    file of every site byte-identical (the managed site's too)."""
+    setup, status, words = REFUSALS[case]
+    app, launcher, client, d = build_free(tmp_path, monkeypatch)
+    name, fields = setup(tmp_path, d)
+    before = {p: scope_bytes(p) for p in (tmp_path / "sites").iterdir() if p.is_dir()}
+    resp = post_list(client, app, name=name, **fields)
+    assert resp.status_code == status, resp.text
+    assert words in unescape(resp.text)
+    assert str(tmp_path) not in resp.text and "Traceback" not in resp.text and "Error" not in resp.text
+    assert {p: scope_bytes(p) for p in (tmp_path / "sites").iterdir() if p.is_dir()} == before
+    assert [r for r in audit_records(tmp_path, name) if r.get("event") == "scope_list_added"] == []
+    assert launcher.argvs == []
+
+
+def test_a_no_deny_list_site_may_still_add_to_its_fragile_list(tmp_path, monkeypatch):
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    _no_deny_list(tmp_path, d)
+    old = (d / "scope.fragile").read_bytes()
+    assert post_list(client, app, kind="fragile").status_code == 303
+    assert (d / "scope.fragile").read_bytes() == old + added("198.51.100.7/32")
+
+
+def test_entries_are_written_canonical_and_one_already_listed_is_not_written_again(tmp_path, monkeypatch):
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    old = (d / "scope.deny").read_bytes()
+    resp = post_list(client, app, entries="198.51.100.1, 198.51.100.64/27 198.51.100.7,198.51.100.7")
+    assert resp.status_code == 303
+    assert (d / "scope.deny").read_bytes() == old + added("198.51.100.64/27") + added("198.51.100.7/32")
+    page = unescape(client.get(resp.headers["location"]).text)
+    assert "2 added to scope.deny" in page and "1 already listed" in page
+    again = post_list(client, app, entries="198.51.100.70")          # inside the /27 just added
+    assert again.status_code == 303
+    assert (d / "scope.deny").read_bytes() == old + added("198.51.100.64/27") + added("198.51.100.7/32")
+
+
+def _run_of_this_site(app, monkeypatch):
+    app.state.manager.start(ScanRequest(site=FREE, engagement=None, range="198.51.100.0/29",
+                                        profile="quick", stages=["discover"], baseline=False))
+
+
+def _starting_call_with_no_site(app, monkeypatch):
+    monkeypatch.setattr(app.state.manager, "_running_locked",
+                        lambda: {"site": None, "run_id": "20261209_220000", "here": False})
+
+
+def _another_console_holds_the_slot(app, monkeypatch):
+    import fcntl
+    import os
+    qdir = app.state.manager.runs_root / ".quickstart"
+    qdir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(qdir / ".slot.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    app.state.manager.slot_lock_wait = 0.1
+    return fd
+
+
+@pytest.mark.parametrize("busy", [_run_of_this_site, _starting_call_with_no_site,
+                                  _another_console_holds_the_slot])
+def test_a_scan_running_or_starting_refuses_the_edit_with_409(tmp_path, monkeypatch, busy):
+    """G3 RED 4a: the running scan keeps the lists it started with, so the edit waits for it: 409,
+    file unchanged. A call with no site yet may be this site's: refused too."""
+    import os
+    app, launcher, client, d = build_free(tmp_path, monkeypatch)
+    before = scope_bytes(d)
+    held = busy(app, monkeypatch)
+    try:
+        resp = post_list(client, app)
+    finally:
+        if isinstance(held, int):
+            os.close(held)
+        for proc in launcher.procs:
+            proc.finish()
+    assert resp.status_code == 409
+    assert scope_bytes(d) == before
+    assert str(tmp_path) not in resp.text
+
+
+def test_a_run_of_another_site_does_not_stop_the_edit(tmp_path, monkeypatch):
+    app, launcher, client, d = build_free(tmp_path, monkeypatch)
+    app.state.manager.start(ScanRequest(site=SITE, engagement=EID, range=RANGE, profile="quick",
+                                        stages=["discover"], baseline=False))
+    try:
+        assert post_list(client, app).status_code == 303
+    finally:
+        for proc in launcher.procs:
+            proc.finish()
+    assert (d / "scope.deny").read_bytes().endswith(added("198.51.100.7/32"))
+
+
+def test_two_appends_at_once_both_land(tmp_path, monkeypatch):
+    """G3 RED 4b: two tabs posting at once never lose a line (read, write and check under one lock)."""
+    import time as _time
+    from scanengine import onboarding
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    old = (d / "scope.deny").read_bytes()
+    real = onboarding._replace_text
+
+    def slow(f, text):
+        _time.sleep(0.3)                     # a slow disk: the other POST arrives meanwhile
+        real(f, text)
+
+    monkeypatch.setattr(onboarding, "_replace_text", slow)
+    answers: list = []
+    threads = [threading.Thread(target=lambda e=e: answers.append(post_list(client, app, entries=e).status_code))
+               for e in ("198.51.100.7", "198.51.100.8")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert answers == [303, 303]
+    data = (d / "scope.deny").read_bytes()
+    assert data.startswith(old)
+    assert added("198.51.100.7/32") in data and added("198.51.100.8/32") in data
+
+
+def _reload_raises(monkeypatch):
+    from scanengine import scope
+    real = scope.load_cidrs
+
+    def load(path):
+        if b"198.51.100.7" in Path(path).read_bytes():
+            raise ValueError(f"{path}:9: forced reload failure")
+        return real(path)
+
+    monkeypatch.setattr(scope, "load_cidrs", load)
+
+
+def _reload_drops_the_entry(monkeypatch):
+    import ipaddress
+    from scanengine import scope
+    real = scope.load_cidrs
+    monkeypatch.setattr(scope, "load_cidrs", lambda path: [n for n in real(path)
+                                                           if n != ipaddress.IPv4Network("198.51.100.7/32")])
+
+
+def _write_fails(monkeypatch):
+    from scanengine import onboarding
+
+    def broken(f, text):
+        raise OSError(28, "No space left on device (test)", str(f))
+
+    monkeypatch.setattr(onboarding, "_replace_text", broken)
+
+
+def _audit_fails(monkeypatch):
+    from scanengine import auditlog
+
+    def broken(path, record):
+        raise OSError(28, "No space left on device (test)", str(path))
+
+    monkeypatch.setattr(auditlog, "append", broken)
+
+
+@pytest.mark.parametrize("fault", [_reload_raises, _reload_drops_the_entry, _write_fails, _audit_fails])
+def test_a_failure_after_the_write_puts_back_the_exact_old_file(tmp_path, monkeypatch, fault):
+    """G3 RED 5: a write that fails, a reload that refuses or does not hold the new entry, or an audit
+    line that cannot be written: the exact old bytes and mode are back and the page refuses in fixed words."""
+    import os
+    import stat
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    os.chmod(d / "scope.deny", 0o640)
+    before = scope_bytes(d)
+    fault(monkeypatch)
+    resp = post_list(client, app)
+    assert resp.status_code in (400, 500)
+    assert NOT_WRITTEN_WORDS in unescape(resp.text)
+    assert str(tmp_path) not in resp.text and "forced" not in resp.text and "No space" not in resp.text
+    assert scope_bytes(d) == before
+    assert stat.S_IMODE((d / "scope.deny").stat().st_mode) == 0o640
+    assert [p.name for p in d.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_a_restore_that_fails_too_says_so_in_fixed_words(tmp_path, monkeypatch):
+    from scanengine import onboarding
+    _reload_raises(monkeypatch)
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    real, calls = onboarding._replace_text, []
+
+    def first_only(f, text):
+        calls.append(text)
+        if len(calls) > 1:
+            raise OSError(28, "No space left on device (test)", str(f))
+        real(f, text)
+
+    monkeypatch.setattr(onboarding, "_replace_text", first_only)
+    resp = post_list(client, app)
+    assert resp.status_code == 500
+    assert "could not be put back" in unescape(resp.text) and str(tmp_path) not in resp.text
+
+
+def test_the_page_offers_the_add_form_only_where_adding_is_allowed(tmp_path, monkeypatch):
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    free = client.get(f"/scans/new?site={FREE}").text
+    assert 'action="/sites/free/scope-lists"' in free
+    assert "198.51.100.1/32" in free and "198.51.100.50/32" in free        # both lists shown
+    managed = unescape(client.get(f"/scans/new?site={SITE}").text)
+    assert "/scope-lists" not in managed
+    assert MANAGED_WORDS in managed and "192.0.2.250/32" in managed
