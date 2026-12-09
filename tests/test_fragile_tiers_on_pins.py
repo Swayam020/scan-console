@@ -249,7 +249,7 @@ CONTROL = "192.0.2.60"          # in scope, in no device's plan, not fragile: th
 def deep_calls(g, ip):
     """(tool, args) for each deep call a probe stage makes (test_guard_fragile.deep_calls' shapes), aimed at `ip`; the
     TLS sweep (testssl-mass) gets a one-line targets file. Output paths inside the run folder."""
-    out = lambda name: str(g.ctx.run_dir / name)                     # noqa: E731
+    out = lambda name: str(g.ctx.run_dir / name)
     return [("ssh-audit", ["-j", "-p", "22", ip]),
             ("testssl", ["--quiet", "--protocols", "--jsonfile", out("t.json"), f"{ip}:443"]),
             ("testssl-mass", None),
@@ -418,8 +418,9 @@ def cli_run(tmp_path, monkeypatch, w, site_text="", more=(), eng_keys=None, budg
     Only `cli.run_pipeline` is wrapped: it hands the CLI's own state and context (and so the CLI-built guard, with the
     fake `_run`) to the real pipeline with the stages before `fragile` faked (the ports stage writes the world into the
     CLI's run folder) and the real `fragile` stage. Returns (rc, guard, state, contact with every tiered address)."""
-    import yaml
     import test_cli as tc
+    import yaml
+
     from scanengine import cli, engagement, oui
     site = tc.use_site(tmp_path, monkeypatch)
     if site_text:
@@ -484,7 +485,7 @@ def test_a0_no_mode_or_leave_alone_reaches_nothing_more_with_the_tiers_on(tmp_pa
     assert "fragile" not in run_mod.budget_skipped(state)
 
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
-    rc, g_off, state_off, got_off, escaped = cli_run(tmp_path / "off", monkeypatch, on, site_text, more, eng_keys,
+    rc, _, state_off, got_off, escaped = cli_run(tmp_path / "off", monkeypatch, on, site_text, more, eng_keys,
                                                      budget_s=1)
     assert rc == 0 and escaped == [] and "fragile" not in state_off.stages
     assert got_on == got_off == {ip: NONE for ip in TIERED}
