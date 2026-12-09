@@ -30,9 +30,11 @@ def build_messages(pack: dict) -> list[dict]:
                                         f"<facts>\n{facts}\n</facts>"}]
 
 
-class Redirected(Exception):
+class Redirected(AnalystError):
     """The endpoint answered with a redirect. Following it would send the bearer key to a URL the
-    endpoint chose, so it is refused instead (audit 13); `ask` turns it into an AnalystError."""
+    endpoint chose, so it is refused instead (audit 13). It is an AnalystError, the client's own
+    refusal, so the doctor reads its sentence as the client's (`scanengine/doctor.py`:
+    `_format_failure`); `ask` re-raises it as a plain AnalystError."""
 
 
 REDIRECT_REFUSED = "the model endpoint redirected; refused"
