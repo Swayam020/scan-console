@@ -424,11 +424,16 @@ def _with_report(tmp_path):
     (tmp_path / "runs" / SITE / RUN_ID / "report.html").write_text("<!doctype html><p>Lab Org report</p>", encoding="utf-8")
 
 
+_STATIC_ETAG = "csec-f1-etag"         # replaced in the test by the file's real etag, so the reply is a 304
+
+
 @pytest.mark.parametrize("method,path,headers,code", [
     ("GET", "/ui", {}, 200),
     ("GET", f"/scans/new?site={SITE}&profile=quick", {}, 200),
     ("GET", "/static/ui/frame.js", {}, 200),
     ("GET", f"/runs/{SITE}/{RUN_ID}/report", {}, 200),
+    ("HEAD", f"/runs/{SITE}/{RUN_ID}/report", {}, 200),                                         # r1 N1
+    ("GET", "/static/ui/frame.js", {"if-none-match": _STATIC_ETAG}, 304),                       # r1 N1
     ("GET", "/", {}, 303),
     ("GET", "/no-such-page", {"accept": "text/html"}, 404),
     ("GET", "/ui", {"host": "evil.example:8765"}, 400),                                        # LocalOnly bad host
@@ -438,6 +443,8 @@ def _with_report(tmp_path):
 def test_csec_f1_every_loopback_response_refuses_to_be_framed(tmp_path, method, path, headers, code):
     _app, client = loopback_client(tmp_path)
     _with_report(tmp_path)
+    if headers.get("if-none-match") == _STATIC_ETAG:
+        headers = {"if-none-match": client.get(path).headers["etag"]}
     resp = client.request(method, path, headers=headers, follow_redirects=False)
     assert resp.status_code == code and _framing_refused(resp), (path, resp.status_code, resp.headers)
 
@@ -510,6 +517,11 @@ def _inner(headers):
      [b"frame-ancestors 'none' http://evil.example"]),                                           # not exactly 'none': added
     ([(b"content-security-policy", b"default-src 'none'")], [b"default-src 'none'"]),
     ([(b"content-security-policy", b"frame-ancestors \xff'none'")], [b"frame-ancestors \xff'none'"]),  # unparsable: added
+    ([(b"content-security-policy", b"frame-ancestors *; frame-ancestors 'none'")],
+     [b"frame-ancestors *; frame-ancestors 'none'"]),                                            # r1 D1: the first one wins
+    ([(b"content-security-policy", b"frame-ancestors 'self'; frame-ancestors 'none'")],
+     [b"frame-ancestors 'self'; frame-ancestors 'none'"]),                                       # r1 D2
+    ([(b"content-security-policy", b"frame-ancestors\x0b'none'")], [b"frame-ancestors\x0b'none'"]),  # r1 N2: VT is not CSP space
 ])
 def test_csec_f1_the_middleware_adds_its_refusal_and_never_weakens_one(given, kept_csp):
     sent, _send = _drive(security.FrameRefusal(_inner(given)), {"type": "http", "method": "GET", "path": "/", "headers": []})

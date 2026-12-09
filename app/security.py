@@ -197,6 +197,7 @@ class LocalOnly:
 # /scans/new and clickjack Start/Stop (the page's own token rides inside the frame). Both headers, for old and new browsers.
 FRAME_OPTIONS = (b"x-frame-options", b"DENY")
 FRAME_POLICY = (b"content-security-policy", b"frame-ancestors 'none'")
+_CSP_SPACE = re.compile(r"[ \t\n\f\r]+")             # CSP whitespace only (not str.split's VT or 0x1c-0x1f)
 
 
 class FrameRefusal:
@@ -232,14 +233,18 @@ def _unframeable(headers) -> list:
 
 def _refuses_framing(policy: bytes) -> bool:
     """Whether one policy header holds the exact directive `frame-ancestors 'none'` (case and spacing aside). A value that
-    is not ASCII, or a list of policies (a comma), is not read: it counts as not refusing, and the refusal is added."""
+    is not ASCII, or a list of policies (a comma), is not read; only the first frame-ancestors directive counts: it counts as not refusing, and the refusal is added."""
     try:
         text = policy.decode("ascii").lower()
     except UnicodeDecodeError:
         return False
     if "," in text:
         return False
-    return any(directive.split() == ["frame-ancestors", "'none'"] for directive in text.split(";"))
+    for directive in text.split(";"):                  # CSP3: the first frame-ancestors decides, later duplicates are ignored
+        tokens = [t for t in _CSP_SPACE.split(directive) if t]
+        if tokens and tokens[0] == "frame-ancestors":
+            return tokens == ["frame-ancestors", "'none'"]
+    return False
 
 
 class BasicPassword:
