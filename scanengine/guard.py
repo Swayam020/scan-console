@@ -78,7 +78,7 @@ audit into (the doctor's `--probe`).
 
 NEXT 343 T3 (FRAGILE-TIERS-1N, spec v6 §2.1, §2.5): `lightread(ip, port, kind)` is the guard's door to one light read of
 a fragile device (scanengine/lightwire.py, imported by the guard alone), built like `hvread`. It runs only when
-tiers.FRAGILE_TIERS_ON is exactly True (read at call time; shadow mode until T11), the run is not stopped and its window
+tiers.FRAGILE_TIERS_ON is exactly True (read at call time; on since T11, False = shadow mode), the run is not stopped and its window
 is open, the hand-off is not held, and the read is on the guard's own light plan (`_light_plan`: None on main, so every
 read is refused until T7a builds it; {(ip, port, kind): LightDevice}). Refused too (audited, the wire never reached): a
 never-port (tiers.NEVER_PORTS or the device's own printing ports), a pair off tiers' read table (ssh only on 22 or a port

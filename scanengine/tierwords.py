@@ -1,7 +1,7 @@
 """NEXT 343 T10 (FRAGILE-TIERS-1N, spec v6 5.3 and 6): the report's words for tier reads, from run.json `fragile` (the record
 scanengine.tierfind reads). Every sentence is true for any network: it says what this run recorded, never what a device is.
-`block(rec)` is None when the run has no tier record (every run before the stage is switched on, or a plan error: pen ruling,
-no words until T11), else a `data` block with one row per tiered device. Engine and device text is scrubbed and bounded."""
+`block(rec)` is None when the run has no tier record (every run before T11 switched the stage on, every run since whose
+fragile mode builds no tier plan, or a plan error: pen ruling, fix 2, kept after T11: no words without a tier record), else a `data` block with one row per tiered device. Engine and device text is scrubbed and bounded."""
 from __future__ import annotations
 
 from scanengine import estimate, tierfind
