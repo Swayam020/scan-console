@@ -728,28 +728,34 @@ def test_a_lone_start_record_keeps_its_id_taken_and_is_pruned(rec_manager, runs_
     assert not os.path.lexists(qdir / f"{RUN_ID}.start")
 
 
-CHILD_RECORD = ("import os, sys, time\nfrom pathlib import Path\nfrom scanengine import startrecord\n"
-                "run_dir = Path(sys.argv[-1])\n"
+CHILD_RECORD = ("import json, os, sys\nfrom pathlib import Path\nfrom scanengine import startrecord\n"
+                "run_dir = Path(sys.argv[1])\n"
                 "(run_dir / 'engine.pid').write_text(f'{os.getpid()}\\n')\n"
                 "startrecord.write_record(run_dir / 'engine.start', os.getpid())\n"
-                "(run_dir / 'ready').touch()\ntime.sleep(60)\n")
+                "os.execv(sys.executable, [sys.executable, *json.loads(os.environ['PLANT_ARGV'])])\n")
 
 
 @needs_proc
 def test_a_live_engines_own_start_record_reads_as_the_engine_on_real_proc(runs_root, tmp_path):
-    """csec F8 M4, no monkeypatch anywhere: a real child with the engine's argv shape writes engine.pid and its record
-    through the one scanengine helper, as cli.py does; the console's reader must call it the engine (a writer/reader
-    slip would make every live engine read reused, and recover would then kill a live scan's tools). The child lives
-    only inside this test (builder-pitfalls: an engine-looking command line)."""
+    """csec F8 M4, no monkeypatch anywhere: a real child writes engine.pid and its own record through the one
+    scanengine helper, as cli.py does, then execs into the module-form fake (an engine's argv, as plants.module_form;
+    exec keeps field 22). The console's reader must call it the engine: a writer/reader slip would make every live
+    engine read reused, and recover would then kill a live scan's tools. The child lives only inside this test."""
     run_dir = plant_run(runs_root, OLD_ID, state="running")
-    log = tmp_path / "child.log"
+    scratch, log = tmp_path / "plant", tmp_path / "child.log"
+    (scratch / "runs").mkdir(parents=True)
+    (scratch / "sites").mkdir()
+    ready = scratch / "ready"
+    fake = [FAKE, *build_argv(sys.executable, OLD_ID)[1:]]
     with open(log, "wb") as out:
-        child = subprocess.Popen([sys.executable, "-c", CHILD_RECORD, "-m", "scanengine.cli", "run", str(run_dir)],
-                                 cwd=REPO_ROOT, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
-                                 start_new_session=True)
+        child = subprocess.Popen([sys.executable, "-c", CHILD_RECORD, str(run_dir)], cwd=REPO_ROOT,
+                                 stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True,
+                                 env={"PATH": os.environ.get("PATH", ""), "SCAN_RUNS_DIR": str(scratch / "runs"),
+                                      "SCAN_SITES_DIR": str(scratch / "sites"), "FAKE_QS_HOLD": str(scratch / "never"),
+                                      "FAKE_WATCH_READY": str(ready), "PLANT_ARGV": json.dumps(fake)})
     try:
-        assert wait_until(lambda: (run_dir / "ready").is_file() or child.poll() is not None, 30)
-        assert (run_dir / "ready").is_file(), log.read_text(errors="replace")
+        assert wait_until(lambda: ready.is_file() or child.poll() is not None, 30)
+        assert ready.is_file(), log.read_text(errors="replace")
         assert (run_dir / "engine.start").read_text() == record_text(child.pid)
         assert ScanManager._engine_pid_state(run_dir) == (True, False, False)
         assert ScanManager._is_engine(child.pid, record=run_dir / "engine.start") is True
