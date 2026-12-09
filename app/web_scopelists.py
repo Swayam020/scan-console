@@ -1,8 +1,8 @@
-"""The scan builder's scope lists (P5 G3): POST /sites/{name}/scope-lists appends to a site's scope.deny or
+"""The scan builder's scope lists (P5 G3): POST /scans/scope-lists appends to a site's scope.deny or
 scope.fragile, and `panel` is what /scans/new shows of both lists.
 
-The route is allow-only: the form carries `token`, `kind` and `entries`, each exactly once, and nothing else
-(a field it does not know, such as a removal, refuses the whole POST); `name` must be a site name and is
+The route is allow-only: the form carries `token`, `site`, `kind` and `entries`, each exactly once, and nothing
+else (a field it does not know, such as a removal, refuses the whole POST); `site` must be a site name and is
 loaded with `load_site` before any path is built; `kind` is "deny" or "fragile", never a file name. The
 token is checked first, so a foreign page's POST is a 403 and nothing more. The append itself is
 `scanengine.scopelists.append_entries`, run under the manager's lock and slot lock
@@ -29,11 +29,11 @@ from scanengine.site import NAME_RE, Site, SiteError, load_site
 router = APIRouter()
 LOG = logging.getLogger("scan-console.scopelists")
 
-FIELDS = ("token", "kind", "entries")
+FIELDS = ("token", "site", "kind", "entries")
 LIST_SHOWN = 200                   # entries listed per file on the page; the rest are counted
 COUNT_RE = re.compile(r"[0-9]{1,3}")
 ONLY_ADDS = "this form only adds entries to scope.deny or scope.fragile; nothing else is changed here"
-ONCE = "the form must carry the list and the entries once each"
+ONCE = "the form must carry the site, the list and the entries once each"
 BAD_KIND = "the list must be deny or fragile"
 BAD_NAME = "the site is not a valid site name"
 SITE_UNUSABLE = "this site cannot be used here: its site.yml or a scope file does not load; the console's log has the detail"
@@ -47,18 +47,19 @@ def _refused(request: Request, c: Console, status: int, words: str, name: str | 
     return c.render(request, "scope_list_refused.html", {"words": words, "back": back}, status)
 
 
-@router.post("/sites/{name}/scope-lists")
-async def add_scope_entries(request: Request, name: str):
+@router.post("/scans/scope-lists")
+async def add_scope_entries(request: Request):
     """Append the posted entries to one of the site's two lists; see the module docstring for the order."""
     c = console(request)
     form = await request.form()
     tokens = form.getlist("token")
     check_token(c, tokens[0] if len(tokens) == 1 and isinstance(tokens[0], str) else None)
-    site_name = name if NAME_RE.fullmatch(name) else None
+    sites, kinds, entries = form.getlist("site"), form.getlist("kind"), form.getlist("entries")
+    name = sites[0] if len(sites) == 1 else None
+    site_name = name if isinstance(name, str) and NAME_RE.fullmatch(name) else None
     if any(key not in FIELDS for key in form.keys()):
         return _refused(request, c, 400, ONLY_ADDS, site_name)
-    kinds, entries = form.getlist("kind"), form.getlist("entries")
-    if len(kinds) != 1 or len(entries) != 1:
+    if len(sites) != 1 or len(kinds) != 1 or len(entries) != 1:
         return _refused(request, c, 400, ONCE, site_name)
     if site_name is None:
         return _refused(request, c, 400, BAD_NAME, None)

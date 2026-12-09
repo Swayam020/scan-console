@@ -99,7 +99,7 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
     app.include_router(unclassified_router)        # M7 Task 18: one run's devices with no role (until 458b)
     app.include_router(ui_router)                  # P1 Task 4: /ui, /api/sites, the run feed
     app.include_router(scan_ui_router)             # P3 Task 3: POST /ui/scan, GET /api/scan/state
-    app.include_router(scopelists_router)          # P5 G3: POST /sites/{name}/scope-lists, add-only
+    app.include_router(scopelists_router)          # P5 G3: POST /scans/scope-lists, add-only
 
     @app.api_route("/", methods=["GET", "HEAD"])
     def home():

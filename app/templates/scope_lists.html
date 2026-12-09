@@ -15,8 +15,9 @@
     {% if l.refusal %}
     <p class="help">Adding here is not offered: {{ l.refusal }}.</p>
     {% else %}
-    <form method="post" action="/sites/{{ site.name | urlencode }}/scope-lists" class="filters">
+    <form method="post" action="/scans/scope-lists" class="filters">
       {{ token_field() }}
+      <input type="hidden" name="site" value="{{ site.name }}">
       <input type="hidden" name="kind" value="{{ l.kind }}">
       <label>Add to {{ l.file }}
         <input name="entries" autocomplete="off" placeholder="198.51.100.7, 198.51.100.0/28"></label>

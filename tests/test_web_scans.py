@@ -914,9 +914,9 @@ def build_free(tmp_path, monkeypatch, files: dict | None = None, name: str = FRE
 
 
 def post_list(client, app, name: str = FREE, **fields):
-    data = {"token": app.state.console.token, "kind": "deny", "entries": "198.51.100.7"}
+    data = {"token": app.state.console.token, "site": name, "kind": "deny", "entries": "198.51.100.7"}
     data.update(fields)
-    return client.post(f"/sites/{name}/scope-lists", data={k: v for k, v in data.items() if v is not None},
+    return client.post("/scans/scope-lists", data={k: v for k, v in data.items() if v is not None},
                        follow_redirects=False)
 
 
@@ -1043,6 +1043,8 @@ REFUSALS = {
     "bad kind traversal": (lambda t, d: (FREE, {"kind": "../site.yml"}), 400, "deny or fragile"),
     "bad kind repeated": (lambda t, d: (FREE, {"kind": ["deny", "fragile"]}), 400, "once"),
     "entries repeated": (lambda t, d: (FREE, {"entries": ["198.51.100.7", "198.51.100.8"]}), 400, "once"),
+    "site repeated": (lambda t, d: (FREE, {"site": [FREE, SITE]}), 400, "once"),
+    "site missing": (lambda t, d: (FREE, {"site": None}), 400, "once"),
     "a removal field": (lambda t, d: (FREE, {"remove": "198.51.100.1/32"}), 400, "only adds"),
     "site name not a name": (lambda t, d: ("Free_Site", {}), 400, "not a valid site name"),
     "no such site": (lambda t, d: ("nosuchsite", {}), 400, "cannot be used"),
@@ -1247,7 +1249,7 @@ def test_a_restore_that_fails_too_says_so_in_fixed_words(tmp_path, monkeypatch):
 def test_the_page_offers_the_add_form_only_where_adding_is_allowed(tmp_path, monkeypatch):
     app, _, client, d = build_free(tmp_path, monkeypatch)
     free = client.get(f"/scans/new?site={FREE}").text
-    assert 'action="/sites/free/scope-lists"' in free
+    assert 'action="/scans/scope-lists"' in free and 'name="site" value="free"' in free
     assert "198.51.100.1/32" in free and "198.51.100.50/32" in free        # both lists shown
     managed = unescape(client.get(f"/scans/new?site={SITE}").text)
     assert "/scope-lists" not in managed
