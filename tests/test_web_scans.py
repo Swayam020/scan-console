@@ -1016,10 +1016,16 @@ def test_form_estimate_is_the_engines_own_figure_under_the_runs_resolved_intensi
 
 
 def test_form_estimate_later_stage_is_the_models_figure_with_every_address_answering():
+    """The exact keys (hosts, services, targets = the address count) win over the office shares, so the figure is the
+    bound on any network; the share form (with_open only) is smaller and would be a false 'every address' figure."""
     resolved, _ = resolve_intensity(SCALE_SITE)
-    counts = {"with_open": 6, "nuclei": True, "web_split": False}
-    got = dict(run_estimate(6, ["versions", "web", "tls"])["later"])
-    assert got == {s: estimate.duration_text(estimate.estimate(s, counts, resolved)) for s in ("versions", "web", "tls")}
+    every = {"hosts": 253, "services": 253, "targets": 253, "nuclei": True, "web_split": False}
+    share = {"with_open": 253, "nuclei": True, "web_split": False}
+    got = dict(run_estimate(253, ["versions", "web", "tls"])["later"])
+    assert got == {s: estimate.duration_text(estimate.estimate(s, every, resolved)) for s in ("versions", "web", "tls")}
+    for stage in ("versions", "web", "tls"):
+        assert estimate.estimate(stage, every, resolved) > estimate.estimate(stage, share, resolved)
+        assert got[stage] != estimate.duration_text(estimate.estimate(stage, share, resolved))
 
 
 @pytest.mark.parametrize("targets,stages", [(None, ["discover", "ports"]), (0, ["ports"]), (1, ["discover"])])
@@ -1059,17 +1065,31 @@ def test_get_shows_the_estimate_and_the_rates_the_engine_computes(tmp_path, monk
 
 
 def test_a_posted_range_and_profile_move_the_estimate(tmp_path, monkeypatch):
-    """A refused POST re-renders the figures for what was posted: a wider range is a bigger discover figure."""
+    """A refused POST re-renders the figures for what was posted: a wider range is a bigger discover figure, and another
+    profile is another ports line; the page also says the figures are for the form as it loaded."""
     app, _, client = build(tmp_path, monkeypatch)
-    write_engagement(tmp_path / "sites", EID_WIDE, ranges=(WIDE_RANGE,), start=NOW - timedelta(hours=1),
-                     end=NOW + timedelta(hours=1))
-    small = unescape(post(client, app, profile="quick", stages=["bogus"]).text)
-    wide = unescape(post(client, app, engagement=EID_WIDE, range=WIDE_RANGE, profile="quick", stages=["bogus"]).text)
-    assert "Finding devices" not in small          # the stage was not ticked: no discover figure on a refused form
-    wide2 = unescape(post(client, app, engagement=EID_WIDE, range=WIDE_RANGE, profile="quick",
-                          stages=["discover", "bogus"]).text)
-    assert "Finding devices (253 addresses)" in wide2    # /24 less the denied .250
-    assert "Estimated time" in wide
+    write_engagement(tmp_path / "sites", EID_WIDE, ranges=(WIDE_RANGE,), profiles=("quick", "standard"),
+                     start=NOW - timedelta(hours=1), end=NOW + timedelta(hours=1))
+
+    def page(**kw):
+        return unescape(post(client, app, stages=["discover", "ports", "bogus"], **kw).text)
+
+    def line(html, start):
+        return re.search(rf"<li>{start}[^<]*</li>", html).group(0)
+
+    small, wide = page(profile="quick"), page(engagement=EID_WIDE, range=WIDE_RANGE, profile="quick")
+    standard = page(engagement=EID_WIDE, range=WIDE_RANGE, profile="standard")
+    assert "Finding devices (253 addresses)" in wide      # /24 less the denied .250
+    assert line(small, "Finding devices") != line(wide, "Finding devices")
+    assert line(wide, "Ports:") != line(standard, "Ports:")
+    assert "as this page loaded" in wide and "Changing them here does not update the figures" in wide
+    assert "The versions figure includes a typical slowest call" not in wide
+
+
+def test_the_versions_footnote_appears_with_a_versions_figure(tmp_path, monkeypatch):
+    app, _, client = build(tmp_path, monkeypatch)
+    html = unescape(post(client, app, profile="standard", stages=["versions", "bogus"]).text)
+    assert "The versions figure includes a typical slowest call, so it is not a bound." in html
 
 
 @pytest.mark.parametrize("engagement,rng,why", [

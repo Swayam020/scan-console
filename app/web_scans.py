@@ -256,7 +256,7 @@ def _preview(site: Site, range_text: str) -> dict:
         return {"text": str(exc), "lines": []}
     text = f"{len(hosts)} in-scope target{'s' if len(hosts) != 1 else ''} in {net}"
     if net.num_addresses > PREVIEW_LIST_LIMIT:
-        return {"text": text, "lines": ["too wide a range to list the excluded addresses"]}
+        return {"text": text, "count": len(hosts), "lines": ["too wide a range to list the excluded addresses"]}
     denied, own, fragile, edged = [], [], [], []
     edges = link_edges(links)
     for addr in net.hosts():                     # the order the run itself would drop them in
@@ -284,7 +284,7 @@ def _preview(site: Site, range_text: str) -> dict:
         lines.append(named("excluded, link broadcast or network address", edged))
     if fragile:
         lines.append(named("ports only, fragile", fragile))
-    return {"text": text, "lines": lines}
+    return {"text": text, "count": len(hosts), "lines": lines}
 
 
 NO_ESTIMATE_RANGE = ("No range, so the estimated time is not known: the figures count a range's addresses, and a hostname "
@@ -292,21 +292,12 @@ NO_ESTIMATE_RANGE = ("No range, so the estimated time is not known: the figures 
 NO_ESTIMATE_READ = "The estimated time is not known: this range cannot be counted (see the line under the range)."
 
 
-def _target_count(site: Site, range_text: str) -> int | None:
-    """The address count `_preview` prints for the range (this machine and link edges out), None when it cannot be
-    counted (no range, not a CIDR, outside the scope, an unreadable scope or address list): never raised."""
-    try:
-        net = ipaddress.IPv4Network(range_text)
-        return len(site.scope().hosts(str(net), exclude=local_ips(), links=attached_links()))
-    except (ValueError, OSError):
-        return None
-
-
-def _estimate_panel(site: Site | None, values: dict) -> dict | None:
+def _estimate_panel(site: Site | None, values: dict, targets: int | None) -> dict | None:
     """The page's estimated time and effective rates for what the form holds now (P5 G1), from the engine's own
     functions (`prestart.form_estimate`: estimate.py's models under the run's resolved intensity, `resolve_intensity(site,
     engagement)` as `scan run` calls it). None without a site or an engagement that loads. `unknown` is the one fixed
-    sentence for a range that cannot be counted or a profile that cannot be read: no raw error text, never a 500."""
+    sentence for a range that cannot be counted or a profile that cannot be read: no raw error text, never a 500.
+    `targets` is the count `_preview` already made this render (None: no range, or one that cannot be counted)."""
     if site is None or not values.get("engagement") or not values.get("profile"):
         return None
     from scanengine import prestart                      # not at the top: it reads the estimate models, which read the guard
@@ -314,7 +305,6 @@ def _estimate_panel(site: Site | None, values: dict) -> dict | None:
         eng = load_engagement(site, values["engagement"])
     except (EngagementError, UnicodeDecodeError, OSError):
         return None
-    targets = _target_count(site, values["range"]) if values["range"] else None
     try:
         panel = prestart.form_estimate(
             targets, values["stages"], site_intensity=site.intensity, engagement_intensity=eng.intensity,
@@ -408,6 +398,7 @@ def _render(request: Request, status_code: int, *, site_name: str, site: Site | 
     still act on, and not a verdict on a submission that never happened."""
     c = console(request)
     loadable, broken = _sites(c)
+    preview = _preview(site, values["range"]) if site is not None and values["range"] else None
     return c.render(request, "new_scan.html", {
         "sites": loadable, "broken": broken, "site_name": site_name, "site": site,
         "engagements": engagements, "profiles": profiles, "range_offered": range_offered,
@@ -416,10 +407,9 @@ def _render(request: Request, status_code: int, *, site_name: str, site: Site | 
         # the other profiles this page can be re-rendered for (`GET /scans/new?site=…&profile=…`): the
         # form has no script, so a new profile's stages are a page load away, not a live update
         "other_profiles": [p for p in profiles if p != values["profile"]],
-        "preview": _preview(site, values["range"])
-                   if site is not None and values["range"] else None,
+        "preview": preview,
         "values": values,
-        "estimate": _estimate_panel(site, values),
+        "estimate": _estimate_panel(site, values, preview.get("count") if preview else None),
         "show_baseline": site is not None and site.baseline_file is not None,
         # the analyst box only for a site that has one; a site without one skips the stage anyway
         "show_analyst": site is not None and site.analyst is not None,

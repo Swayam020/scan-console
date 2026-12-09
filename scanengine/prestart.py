@@ -147,8 +147,10 @@ def form_estimate(targets: int | None, stages, *, site_intensity: Intensity, eng
         prof = engagement.load_profiles(Path(config_dir) / "profiles.yml")[profile_name]
     except (engagement.ProfileError, KeyError, OSError):
         prof = {}
-    # web_split False: the slower of web's two request counts, so the figure is never the low one
-    counts = {"with_open": targets, "nuclei": bool(prof.get("nuclei", False)), "web_split": False}
+    # every address answered with a service: the exact keys win over the model's office shares (estimate._share), so this is
+    # the bound on any network; web_split False is the slower of web's two request counts
+    counts = {"hosts": targets, "services": targets, "targets": targets, "with_open": targets,
+              "nuclei": bool(prof.get("nuclei", False)), "web_split": False}
     for stage in (s for s in LATER_STAGES if s in ticked):
         seconds = estimate.estimate(stage, counts, resolved)
         if seconds is None:
