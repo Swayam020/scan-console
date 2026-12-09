@@ -740,10 +740,18 @@ from scanengine.intensity import Intensity                          # noqa: E402
 SEQUENTIAL = Intensity(50, 10, 1)
 
 
+# what parsers._cert keeps from a full ssl-cert table: a port nmap read a certificate on carries it (NEXT 353 step 2)
+NMAP_CERT = {"not_before": "2024-01-01T00:00:00", "not_after": "2030-01-01T00:00:00", "key_type": "rsa", "key_bits": 2048,
+             "self_signed": False}
+
+
 def versions_json(tmp_path, table):
+    """`cert` True: nmap's ssl-cert ran and read a full certificate (dates, key size), so the tls stage holds the certificate
+    and makes no testssl cert read there (SPEC 353-S2); False: no certificate data, the port is a cert-read gap."""
     (tmp_path / "versions.json").write_text(json.dumps(
         {ip: {"ports": [{"port": n, "proto": "tcp", "service": svc, "product": "",
-                         "scripts": {"ssl-cert": "x"} if cert else {}, "cert_sha1": None}
+                         "scripts": {"ssl-cert": "x"} if cert else {}, "cert_sha1": None,
+                         **({"cert": NMAP_CERT} if cert else {})}
                         for n, svc, cert in ps], "hostscripts": {}} for ip, ps in table.items()}))
 
 

@@ -19,14 +19,16 @@ DANGEROUS = ["-iL", "-iR", "-T5", "-T4", "-Tinsane", "--min-rate", "--script", "
              "-per-host-rate-limit", "-bs", "25", "--max-rate", "--max-hostgroup",
              "--max-rate=100000", "--min-hostgroup", "--max-parallelism",
              "--localnet", "ldap", "-path", "--jsonfile", "-oX", "-jle", "--ip", "all",
-             "--connect-timeout", "--warnings", "off", "--file", "--mx", "--add-ca", "-U"]
+             "--connect-timeout", "--warnings", "off", "--file", "--mx", "--add-ca", "-U",
+             "--nodns", "--nodns=min", "--server_defaults", "-S", "--headers"]     # SPEC 353-S2 v2
 SAFE = ["192.0.2.5", "192.0.2.6", "http://192.0.2.5", "192.0.2.5:443", "-sT", "-Pn", "-n",
-        "smb", "-json", "100", "x.json", "--protocols", "--vulnerable", "192.0.2.6:8443", "http/technologies", "-as", "--quiet", "-j", "22",
+        "smb", "-json", "100", "x.json", "--protocols", "--vulnerable", "--server-defaults", "192.0.2.6:8443", "http/technologies", "-as", "--quiet", "-j", "22",
         "-host", "-sV", "default", "-I", "eth0", "--plain", "c", "16", "32", "256"]
 BANNED = {"-iL", "-iR", "-T4", "-T5", "-Tinsane", "--min-rate", "-oN", "-oG", "-oA", "-l",
           "-list", "-code", "-H", "-M", "--shares", "-x", "--exec-method", "-A", "--privileged",
           "-e", "-iserver", "-headless", "-tags", "--localnet", "-path", "vuln", "exploit",
-          "--file", "--mx", "--add-ca", "all", "off", "-per-host-rate-limit"}
+          "--file", "--mx", "--add-ca", "all", "off", "-per-host-rate-limit",
+          "--nodns=min", "--server_defaults", "-S", "--headers"}
 OUTPUT_FLAGS = {"-oX", "-jle", "-o", "--jsonfile", "--out"}
 RATE_FLAGS = {"-rl", "-rate", "-c", "-t"}
 
@@ -59,9 +61,10 @@ def assert_safe(tool, final, targets, ctx):
     if tool == "testssl":
         # the guard's options first (its forced ones plus the --ip pin, in that order), then the
         # caller's, and the one target last (URI comes last)
-        assert final[:8] == ["--warnings", "batch", "--connect-timeout", "10",
-                             "--openssl-timeout", "10", "--ip", "one"], final
+        assert final[:10] == ["--warnings", "batch", "--connect-timeout", "10",
+                              "--openssl-timeout", "10", "--nodns", "min", "--ip", "one"], final
         assert final.count("--ip") == 1 and final.count("--connect-timeout") == 1, final
+        assert final.count("--nodns") == 1, final          # SPEC 353-S2 v2: only the forced copy
         assert len(targets) == 1 and final[-1] == targets[0], final
     if tool == "nuclei":
         assert "-rl" not in final and "-c" not in final, final

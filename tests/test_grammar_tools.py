@@ -30,13 +30,12 @@ ALLOWED = [
                  "192.0.2.5:443"]),
     ("testssl", ["--quiet", "--jsonfile", "tls/192.0.2.5_389.json", "--starttls", "ldap",
                  "--protocols", "--vulnerable", "192.0.2.5:389"]),
-    # SPEC 353-S2: the cert read, only with --nodns min on the same call (no CAA walk, no PTR lookup)
+    # SPEC 353-S2 v2: the cert read is one more bare flag; --nodns min is the guard's own (forced_before), never the caller's
     ("testssl", ["--quiet", "--jsonfile", "tls/192.0.2.5_443.json", "--protocols", "--vulnerable",
-                 "--server-defaults", "--nodns", "min", "192.0.2.5:443"]),
-    ("testssl", ["--quiet", "--jsonfile", "tls/192.0.2.5_443.json", "--nodns", "min",
                  "--server-defaults", "192.0.2.5:443"]),
+    ("testssl", ["--quiet", "--jsonfile", "tls/192.0.2.5_443.json", "--server-defaults", "192.0.2.5:443"]),
     ("testssl", ["--quiet", "--jsonfile", "tls/192.0.2.5_389.json", "--starttls", "ldap",
-                 "--protocols", "--vulnerable", "--server-defaults", "--nodns", "min", "192.0.2.5:389"]),
+                 "--protocols", "--vulnerable", "--server-defaults", "192.0.2.5:389"]),
     ("ssh-audit", ["-j", "-p", "2222", "192.0.2.5"]),
 ]
 
@@ -104,20 +103,28 @@ REFUSED = [
     ("testssl", ["--starttls", "ldaps", "192.0.2.5:636"]),
     ("testssl", ["--starttls", "foo", "192.0.2.5:389"]),
     ("testssl", ["--starttls", "192.0.2.5:389"]),          # value must not be the target
-    # SPEC 353-S2: --server-defaults needs --nodns min on the same call; no other --nodns value, no short form
-    ("testssl", ["--server-defaults", "192.0.2.5:443"]),
-    ("testssl", ["--protocols", "--vulnerable", "--server-defaults", "192.0.2.5:443"]),
-    ("testssl", ["--server-defaults", "--nodns", "none", "192.0.2.5:443"]),
-    ("testssl", ["--server-defaults", "--nodns", "MIN", "192.0.2.5:443"]),
-    ("testssl", ["--server-defaults", "--nodns", "", "192.0.2.5:443"]),
-    ("testssl", ["--server-defaults", "--nodns", "min", "--nodns", "none", "192.0.2.5:443"]),
+    # SPEC 353-S2 v2: --nodns is the guard's (forced), so a caller's --nodns is refused in every spelling and with any
+    # value; testssl's aliases of the cert read (-S, --server_defaults) and of --nodns (-n) are refused: long form only
+    ("testssl", ["--server-defaults", "--nodns", "min", "192.0.2.5:443"]),
+    ("testssl", ["--protocols", "--vulnerable", "--nodns", "min", "192.0.2.5:443"]),
+    ("testssl", ["--nodns", "none", "192.0.2.5:443"]),
+    ("testssl", ["--nodns", "MIN", "192.0.2.5:443"]),
+    ("testssl", ["--nodns", "", "192.0.2.5:443"]),
+    ("testssl", ["--nodns", "192.0.2.5:443"]),
+    ("testssl", ["--nodns=min", "192.0.2.5:443"]),
     ("testssl", ["--server-defaults", "--nodns=min", "192.0.2.5:443"]),
-    ("testssl", ["--server-defaults", "--nodns", "192.0.2.5:443"]),    # value must not be the target
-    ("testssl", ["-S", "--nodns", "min", "192.0.2.5:443"]),             # long forms only
-    ("testssl", ["--server-defaults", "--nodns", "min", "--mx", "192.0.2.5:443"]),
-    ("testssl", ["--server-defaults", "--nodns", "min", "192.0.2.5:443", "192.0.2.6:443"]),
-    ("testssl", ["--server-defaults", "--nodns", "min", "198.51.100.5:443"]),          # out of scope
-    ("testssl", ["--server-defaults", "--nodns", "min", "192.0.2.1:443"]),             # denied
+    ("testssl", ["-n", "min", "192.0.2.5:443"]),
+    ("testssl", ["--server-defaults", "-n", "min", "192.0.2.5:443"]),
+    ("testssl", ["-S", "192.0.2.5:443"]),
+    ("testssl", ["--protocols", "--vulnerable", "-S", "192.0.2.5:443"]),
+    ("testssl", ["--server_defaults", "192.0.2.5:443"]),
+    ("testssl", ["--server-defaults=true", "192.0.2.5:443"]),
+    ("testssl", ["--server-defaults", "--mx", "192.0.2.5:443"]),
+    ("testssl", ["--server-defaults", "--headers", "192.0.2.5:443"]),
+    ("testssl", ["--server-defaults", "192.0.2.5:443", "192.0.2.6:443"]),
+    ("testssl", ["192.0.2.5:443", "--server-defaults"]),                              # URI comes last
+    ("testssl", ["--server-defaults", "198.51.100.5:443"]),                           # out of scope
+    ("testssl", ["--server-defaults", "192.0.2.1:443"]),                              # denied
     ("ssh-audit", ["198.51.100.5"]),
     ("ssh-audit", ["-p", "0", "192.0.2.5"]),
 ]
@@ -142,9 +149,9 @@ def test_testssl_forced_options_come_before_the_target(ctx):
     # it, so the guard's own options go first and the single target is the final token
     final, targets = GRAMMARS["testssl"].vet(
         ["--quiet", "--jsonfile", "tls/a.json", "--protocols", "--vulnerable", "192.0.2.5:443"], ctx)
-    assert final[:8] == ["--warnings", "batch", "--connect-timeout", "10", "--openssl-timeout",
-                         "10", "--ip", "one"]
-    assert final[8:] == ["--quiet", "--jsonfile", str((ctx.run_dir / "tls/a.json").resolve()),
+    assert final[:10] == ["--warnings", "batch", "--connect-timeout", "10", "--openssl-timeout",
+                          "10", "--nodns", "min", "--ip", "one"]           # SPEC 353-S2 v2: --nodns min forced
+    assert final[10:] == ["--quiet", "--jsonfile", str((ctx.run_dir / "tls/a.json").resolve()),
                          "--protocols", "--vulnerable", "192.0.2.5:443"]
     assert targets == ["192.0.2.5:443"]
 
@@ -157,8 +164,8 @@ def test_testssl_starttls_accepts_only_the_documented_protocols(ctx):
         final, targets = GRAMMARS["testssl"].vet(
             ["--quiet", "--jsonfile", "tls/a.json", "--starttls", proto,
              "--protocols", "--vulnerable", "192.0.2.5:389"], ctx)
-        assert final[:8] == ["--warnings", "batch", "--connect-timeout", "10", "--openssl-timeout",
-                             "10", "--ip", "one"]
+        assert final[:10] == ["--warnings", "batch", "--connect-timeout", "10", "--openssl-timeout",
+                              "10", "--nodns", "min", "--ip", "one"]
         i = final.index("--starttls")
         assert final[i:i + 2] == ["--starttls", proto]
         assert final[-1] == "192.0.2.5:389" and targets == ["192.0.2.5:389"]
@@ -207,13 +214,13 @@ def test_the_mass_call_still_forces_ip_one(ctx):
     # the pin leaves testssl's forced_before with the name targets, so the mass grammar has to
     # carry it itself: a mass call still tells testssl not to resolve anything. The mass argv is
     # the one the tls stage wrote before names existed — the stage's own --quiet comes first
-    # (scanengine/stages/tls.py:396), so the guard's forced globals are the run's first 8 tokens
+    # (scanengine/stages/tls.py:396), so the guard's forced globals are the run's first 10 tokens
     # and the caller's --quiet follows them (tests/test_grammar_mass.py:54 checks the same argv
     # from the other end) — so what is pinned here is the pin, not every token before --file.
     path = write_mass_targets(ctx, mass_line("192.0.2.5:443", None, ctx) + "\n")
     final, _ = GRAMMARS["testssl-mass"].vet(mass_args(path), ctx)
-    assert final[:8] == ["--warnings", "batch", "--connect-timeout", "10", "--openssl-timeout",
-                         "10", "--ip", "one"]
+    assert final[:10] == ["--warnings", "batch", "--connect-timeout", "10", "--openssl-timeout",
+                          "10", "--nodns", "min", "--ip", "one"]
     assert final.count("--ip") == 1 and final.index("--ip") < final.index("--file")
 
 
@@ -246,3 +253,35 @@ def test_a_nuclei_template_value_with_a_glob_is_refused(ctx, value):
     from scanengine.grammar import GRAMMARS, Refused
     with pytest.raises(Refused, match="glob"):
         GRAMMARS["nuclei"].vet(["-u", "http://192.0.2.5:80", "-t", value], ctx)
+
+
+# --- SPEC 353-S2 v2: --nodns min is forced on every testssl call, single and mass; the caller never gives it ------------
+
+def test_353s2_nodns_min_is_forced_once_on_every_testssl_call_and_never_taken_from_the_caller(ctx):
+    """testssl.sh 3.2.5 looks up the PTR of every target (lets_roll -> determine_rdns) and, with --server-defaults, walks DNS
+    CAA records label by label; `--nodns min` stops both and is allowed with `--ip one` (only `none` is fatal there). It is the
+    guard's: in forced_before, so every call, the mass parent included (its children inherit the parent's options), carries
+    it once, before the caller's options; a caller's --nodns in any spelling is refused (the REFUSED table)."""
+    assert GRAMMARS["testssl"].forced_before == ("--warnings", "batch", "--connect-timeout", "10",
+                                                 "--openssl-timeout", "10", "--nodns", "min")
+    assert "--nodns" not in GRAMMARS["testssl"].valued and "--nodns" not in GRAMMARS["testssl"].bare
+    for args in (["--quiet", "--jsonfile", "tls/a.json", "192.0.2.5:443"],
+                 ["--quiet", "--jsonfile", "tls/a.json", "--protocols", "--vulnerable", "--server-defaults",
+                  "192.0.2.5:443"]):
+        final, _ = GRAMMARS["testssl"].vet(args, ctx)
+        assert final.count("--nodns") == 1 and final[final.index("--nodns") + 1] == "min"
+        assert final.index("--nodns") < final.index("--quiet")
+    path = write_mass_targets(ctx, mass_line("192.0.2.5:443", None, ctx) + "\n")
+    final, _ = GRAMMARS["testssl-mass"].vet(mass_args(path), ctx)
+    assert final.count("--nodns") == 1 and final[final.index("--nodns") + 1] == "min"
+    assert final.index("--nodns") < final.index("--file")
+
+
+@pytest.mark.parametrize("extra", [["--nodns", "min"], ["--nodns", "none"], ["--nodns=min"], ["-n", "min"],
+                                   ["--server-defaults"], ["-S"], ["--server_defaults"]])
+def test_353s2_the_mass_parent_takes_no_nodns_and_no_cert_read_from_the_caller(ctx, extra):
+    """The mass parent's argv is `--quiet --file F --mode parallel` only: a --nodns (forced already) or a cert read on the
+    parent (it would reach every child) is refused; the cert read rides a targets-file line, one target at a time."""
+    path = write_mass_targets(ctx, mass_line("192.0.2.5:443", None, ctx) + "\n")
+    with pytest.raises(Refused):
+        GRAMMARS["testssl-mass"].vet([*mass_args(path), *extra], ctx)

@@ -205,7 +205,7 @@ def test_testssl_mass_with_good_lines_only_is_allowed(tmp_path):
     assert audit_lines(tmp_path)[-1]["result"] == "ALLOWED"
 
 
-CERTREAD = ["--server-defaults", "--nodns", "min"]                         # SPEC 353-S2
+CERTREAD = ["--server-defaults"]                # SPEC 353-S2 v2 (--nodns min is the guard's, forced on every call)
 
 
 def certread_line(ctx, target):
@@ -216,7 +216,7 @@ def certread_line(ctx, target):
 
 @pytest.mark.parametrize("mode", ["single", "mass"])
 def test_353s2_a_cert_read_on_a_fragile_target_is_refused_by_the_fragile_check(tmp_path, monkeypatch, mode):
-    """SPEC 353-S2: testssl with --server-defaults --nodns min passes the grammar and is still deep, so the guard refuses it
+    """SPEC 353-S2: testssl with --server-defaults passes the grammar and is still deep, so the guard refuses it
     on a fragile host with the fragile reason (not a grammar refusal), starts nothing, and audits it; on a plain host the
     same call runs."""
     ctx = make_ctx(tmp_path)

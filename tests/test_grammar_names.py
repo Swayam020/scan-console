@@ -148,6 +148,7 @@ def test_a_testssl_ip_one_call_still_vets_exactly_as_today(ctx):
     args = ["--quiet", "--jsonfile", "tls/192.0.2.5_443.json", "192.0.2.5:443"]
     final, targets = GRAMMARS["testssl"].vet(args, ctx)
     assert final == ["--warnings", "batch", "--connect-timeout", "10", "--openssl-timeout", "10",
+                     "--nodns", "min",                                  # SPEC 353-S2 v2: forced on every call
                      "--ip", "one", "--quiet", "--jsonfile",
                      str((ctx.run_dir / "tls/192.0.2.5_443.json").resolve()), "192.0.2.5:443"]
     assert targets == ["192.0.2.5:443"]

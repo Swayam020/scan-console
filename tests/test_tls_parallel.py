@@ -843,11 +843,11 @@ def test_name_call_and_mass_round_never_share_an_ip():
     budget.release(budget.acquire("testssl", name_ips, time.monotonic() + 0.05))
 
 
-# --- SPEC 353-S2: gap-fill cert read (--server-defaults --nodns min) only where no full nmap cert is held ---------------
+# --- SPEC 353-S2 v2: gap-fill cert read (--server-defaults) only where the scan holds no readable nmap cert ------------
 
 S2_FULL = {"not_before": "2024-01-01T00:00:00", "not_after": "2030-01-01T00:00:00", "key_type": "rsa", "key_bits": 2048,
            "self_signed": False}
-S2_READ = " --server-defaults --nodns min"
+S2_READ = " --server-defaults"
 
 
 def _s2_port(n, service, cert=None):
@@ -857,28 +857,148 @@ def _s2_port(n, service, cert=None):
 
 
 def s2_run(tmp_path):
-    """192.0.2.5:443 and 192.0.2.7:443 hold a full nmap cert (dates and key size): today's line. 192.0.2.5:389 (STARTTLS,
-    no ssl-cert), 192.0.2.6:8443 (nmap cert without a key size) and 192.0.2.3:443 (httpx only: no key size) get the read."""
+    """Read: certs' own notion (R2-4): a readable end date AND certs._key_read not None. 192.0.2.5:443 (rsa 2048),
+    192.0.2.7:443 (ed25519, no bits: read) and 192.0.2.8:443 (dsa, no bits: read) are held: today's line. Gaps, read:
+    192.0.2.5:389 (STARTTLS ldap, no ssl-cert), 192.0.2.6:8443 (nmap cert without a key size), 192.0.2.6:9443 (rsa 2048 but
+    no readable end date), 192.0.2.8:8443 (a cert value that is not an object) and 192.0.2.3:443 (httpx only: no key size).
+    192.0.2.9:3306 is a STARTTLS mysql gap: never read (max_connect_errors)."""
     (tmp_path / "versions.json").write_text(json.dumps({
         "192.0.2.5": {"ports": [_s2_port(443, "https", S2_FULL), _s2_port(389, "ldap")], "hostscripts": {}},
-        "192.0.2.6": {"ports": [_s2_port(8443, "https", S2_FULL | {"key_bits": None})], "hostscripts": {}},
-        "192.0.2.7": {"ports": [_s2_port(443, "https", S2_FULL)], "hostscripts": {}}}))
+        "192.0.2.6": {"ports": [_s2_port(8443, "https", S2_FULL | {"key_bits": None}),
+                                _s2_port(9443, "https", S2_FULL | {"not_after": "not a date"})], "hostscripts": {}},
+        "192.0.2.7": {"ports": [_s2_port(443, "https", S2_FULL | {"key_type": "ed25519", "key_bits": None})],
+                      "hostscripts": {}},
+        "192.0.2.8": {"ports": [_s2_port(443, "https", S2_FULL | {"key_type": "dsa", "key_bits": None}),
+                                _s2_port(8443, "https", "x")], "hostscripts": {}},
+        "192.0.2.9": {"ports": [_s2_port(3306, "mysql")], "hostscripts": {}}}))
     (tmp_path / "httpx.json").write_text(json.dumps(
         {"url": "https://192.0.2.3:443", "host": "192.0.2.3", "port": "443", "scheme": "https",
          "status_code": 200}) + "\n")
-    return {"192.0.2.5:443": False, "192.0.2.7:443": False,
-            "192.0.2.5:389": True, "192.0.2.6:8443": True, "192.0.2.3:443": True}
+    return {"192.0.2.5:443": False, "192.0.2.7:443": False, "192.0.2.8:443": False, "192.0.2.9:3306": False,
+            "192.0.2.5:389": True, "192.0.2.6:8443": True, "192.0.2.6:9443": True, "192.0.2.8:8443": True,
+            "192.0.2.3:443": True}
 
 
-def test_353s2_only_a_port_without_a_full_nmap_cert_gets_the_cert_read_in_the_mass_file(tmp_path):
+def _s2_proto(target):
+    return {"389": "ldap", "3306": "mysql"}.get(target.rpartition(":")[2])
+
+
+def test_353s2_only_a_port_without_a_readable_nmap_cert_gets_the_cert_read_in_the_mass_file(tmp_path):
     want = s2_run(tmp_path)
     guard, seen = play_mass(tmp_path)
     result = run_mass(tmp_path, guard, seen)
     lines = {ln.split(" ")[-1]: ln for ln in mass_targets_path(seen["ctx"]).read_text().splitlines()}
     assert set(lines) == set(want)
     for target, read in want.items():
-        today = mass_line(target, "ldap" if target.endswith(":389") else None, seen["ctx"])
+        today = mass_line(target, _s2_proto(target), seen["ctx"])
         expect = today.replace(" --vulnerable ", " --vulnerable" + S2_READ + " ") if read else today
         assert lines[target] == expect, target
-    assert result.state == "done" and result.counts["certread_targets"] == 3
+        assert lines[target] == mass_line(target, _s2_proto(target), seen["ctx"], certread=read), target
+    assert result.state == "done" and result.counts["certread_targets"] == 5
 
+
+def test_353s2_no_gap_means_no_cert_read_and_no_new_count(tmp_path):
+    """Every port held whole by nmap: the file is today's, byte for byte, and counts carry no certread_targets."""
+    three_targets(tmp_path)                       # versions_json cert=True: nmap read a full certificate on each
+    guard, seen = play_mass(tmp_path)
+    result = run_mass(tmp_path, guard, seen)
+    text = mass_targets_path(seen["ctx"]).read_text()
+    assert "--server-defaults" not in text and result.state == "done" and "certread_targets" not in result.counts
+
+
+def test_353s2_a_timed_out_cert_read_target_is_retried_without_the_cert_read(tmp_path):
+    """r1 #4(ii): the one retry of a target whose mass child timed out runs today's argv, never -S, so a -S-induced timeout
+    does not also cost the target's protocol and vulnerability rows twice."""
+    s2_run(tmp_path)
+    guard, seen = play_mass(tmp_path, bodies={"192.0.2.6:8443": "INTERRUPTED", "192.0.2.5:443": "INTERRUPTED"})
+    run_mass(tmp_path, guard, seen)
+    first = {ln.split(" ")[-1]: ln for ln in mass_targets_path(seen["ctx"]).read_text().splitlines()}
+    assert S2_READ in first["192.0.2.6:8443"] and S2_READ not in first["192.0.2.5:443"]
+    retries = {a[-1]: a for a in seen["retries"]}
+    assert set(retries) == {"192.0.2.6:8443", "192.0.2.5:443"}
+    assert retries["192.0.2.6:8443"] == tls._single_argv("tls/192.0.2.6_8443.retry", "192.0.2.6", 8443, None, None)
+    assert all("--server-defaults" not in a for a in seen["retries"])
+
+
+def test_353s2_the_sequential_path_reads_the_gap_target_and_leaves_the_rest(tmp_path):
+    """tls_parallel 1: one testssl per target; the gap target's own argv carries the read, the held one is today's, and a
+    STARTTLS mysql gap is not read."""
+    want = s2_run(tmp_path)
+    guard = play_testssl(tmp_path)
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
+    argv = {a[-1]: a for _tool, a in guard.calls}
+    assert set(argv) == set(want)
+    for target, read in want.items():
+        ip, _, port = target.partition(":")
+        assert argv[target] == tls._single_argv(f"tls/{ip}_{port}", ip, int(port), _s2_proto(target), None,
+                                                certread=read), target
+        assert ("--server-defaults" in argv[target]) is read, target
+    assert result.counts["certread_targets"] == 5
+
+
+def test_353s2_the_unwritable_check_reads_the_lines_the_stage_writes(tmp_path, monkeypatch):
+    """r1 #4(iii): _mass_unwritable builds the very lines the mass call writes, cert read included."""
+    s2_run(tmp_path)
+    built = []
+    real = tls.mass_line
+
+    def spy(target, starttls, ctx, certread=False):
+        built.append((target, certread))
+        return real(target, starttls, ctx, certread=certread)
+    monkeypatch.setattr(tls, "mass_line", spy)
+    guard, seen = play_mass(tmp_path)
+    run_mass(tmp_path, guard, seen)
+    checked = built[:len(built) // 2]                 # the unwritable check, then the one call's file
+    assert sorted(checked) == sorted(built[len(built) // 2:])
+    assert ("192.0.2.6:8443", True) in checked and ("192.0.2.5:443", False) in checked
+
+
+def test_353s2_a_name_target_gets_no_cert_read(tmp_path):
+    """A name target (an edge in scope only through a name) is never read: narrow by design."""
+    versions_json(tmp_path, {CDN_IP: [(443, "https", False)], "192.0.2.4": [(443, "https", False)]})
+    guard = play_testssl(tmp_path)
+    names = ((CDN, (CDN_IP,)),)
+    result = tls.run(name_tls_ctx(tmp_path, guard, names, intensity=SEQUENTIAL))
+    argv = {a[-1]: a for _tool, a in guard.calls}
+    assert "--server-defaults" not in argv[f"{CDN}:443"] and "--server-defaults" in argv["192.0.2.4:443"]
+    assert result.counts["certread_targets"] == 1
+
+
+def test_353s2_an_out_of_scope_or_fragile_address_never_gets_a_cert_read(tmp_path):
+    """r1 #3: the selection only toggles a flag on a target the stage built, and never for an address outside the run's
+    scope or a fragile one, even when handed one directly (a versions.json naming it by mistake). A fragile address in
+    versions.json is no target at all; an out-of-scope one gets no read."""
+    (tmp_path / "versions.json").write_text(json.dumps({
+        "192.0.2.50": {"ports": [_s2_port(443, "https")], "hostscripts": {}},
+        "198.51.100.5": {"ports": [_s2_port(443, "https")], "hostscripts": {}},
+        "192.0.2.1": {"ports": [_s2_port(443, "https")], "hostscripts": {}},
+        "192.0.2.5": {"ports": [_s2_port(443, "https")], "hostscripts": {}}}))
+    scope = make_scope(["192.0.2.0/24"], deny=["192.0.2.1/32"], fragile=["192.0.2.50/32"])
+    ctx = make_ctx(tmp_path, FakeGuard(tmp_path), scope=scope, tools=tool_infos("testssl"))
+    assert "192.0.2.50" not in {t[0] for t in tls.targets(ctx)}
+    start = [("192.0.2.50", 443, None, None), ("198.51.100.5", 443, None, None), ("192.0.2.1", 443, None, None),
+             ("192.0.2.5", 443, None, None)]
+    assert tls.cert_reads(ctx, start) == frozenset({("192.0.2.5", 443)})
+
+
+@pytest.mark.parametrize("body", ["{not json", "[1, 2]", '"x"', "null"])
+def test_353s2_a_versions_file_that_cannot_be_read_means_no_cert_read(tmp_path, body):
+    """Fail closed: when versions.json cannot be parsed the stage cannot say which ports it holds a cert for, so it reads
+    none (an extra probe only where the data says it is needed)."""
+    (tmp_path / "versions.json").write_text(body)
+    ctx = make_ctx(tmp_path, FakeGuard(tmp_path), tools=tool_infos("testssl"))
+    assert tls.cert_reads(ctx, [("192.0.2.5", 443, None, None)]) == frozenset()
+
+
+def test_353s2_no_versions_file_means_every_plain_target_is_a_gap(tmp_path):
+    """httpx-only runs: no nmap cert anywhere, so every plain target (not mysql, not a name) is read."""
+    ctx = make_ctx(tmp_path, FakeGuard(tmp_path), tools=tool_infos("testssl"))
+    start = [("192.0.2.5", 443, None, None), ("192.0.2.6", 3306, "mysql", None), ("192.0.2.7", 389, "ldap", None),
+             ("192.0.2.3", 443, None, CDN)]
+    assert tls.cert_reads(ctx, start) == frozenset({("192.0.2.5", 443), ("192.0.2.7", 389)})
+
+
+def test_353s2_single_argv_never_reads_for_a_name(tmp_path):
+    """Fail closed at the argv builder too: a name call never carries the read, whatever the caller asks."""
+    argv = tls._single_argv("tls/x", "192.0.2.3", 443, None, CDN, certread=True)
+    assert "--server-defaults" not in argv and argv[-1] == f"{CDN}:443"
