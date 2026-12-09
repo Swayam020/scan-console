@@ -249,6 +249,71 @@ def test_ask_by_default_never_follows_a_redirect_off_site(monkeypatch, no_socket
     assert wire.seen == [("POST", f"{CFG.url}/chat/completions", "Bearer s3cret")]   # no second
 
 
+# --- the key file: only a key a header can carry, and never the key in an error (r1 MF4) -------
+
+KEY = "s3cretKEYTEXT"
+BAD_KEYS = {"line feed inside": f"{KEY}\n# a comment", "crlf inside": f"{KEY}\r\nX-Other: 1",
+            "carriage return": f"{KEY}\rX", "nul": f"{KEY}\x00X", "tab": f"{KEY}\tX",
+            "space": f"{KEY} X", "del": f"{KEY}\x7fX", "vertical tab": f"{KEY}\x0bX",
+            "non-ascii": f"{KEY}\u00e9X", "unicode line separator": f"{KEY}\u2028X"}
+
+
+def _key_cfg(tmp_path, data: bytes) -> AnalystConfig:
+    key = tmp_path / "key"
+    key.write_bytes(data)
+    return AnalystConfig(url=CFG.url, model=CFG.model, api_key_file=key)
+
+
+def _says_no_key(exc: BaseException):
+    """Neither the error nor anything chained to it carries the key, or a piece of it."""
+    while exc is not None:
+        assert KEY not in str(exc) and "s3cret" not in str(exc) and KEY not in repr(exc)
+        exc = exc.__cause__ or exc.__context__
+
+
+def _never_posted(*_a, **_k):
+    raise AssertionError("a request was built with a key the header cannot carry")
+
+
+@pytest.mark.parametrize("text", BAD_KEYS.values(), ids=BAD_KEYS.keys())
+def test_ask_refuses_a_key_a_header_cannot_carry_without_saying_it(tmp_path, text):
+    cfg = _key_cfg(tmp_path, (text + "\n").encode("utf-8"))
+    with pytest.raises(AnalystError, match="key file") as caught:
+        ask(cfg, [], post=_never_posted)
+    _says_no_key(caught.value)
+
+
+@pytest.mark.parametrize("text", BAD_KEYS.values(), ids=BAD_KEYS.keys())
+def test_the_probe_refuses_a_key_a_header_cannot_carry_without_saying_it(tmp_path, text):
+    cfg = _key_cfg(tmp_path, (text + "\n").encode("utf-8"))
+    with pytest.raises(AnalystError, match="key file") as caught:
+        analyst_prompt.probe_response_format(cfg, post=_never_posted)
+    _says_no_key(caught.value)
+
+
+def test_an_empty_key_file_is_refused(tmp_path):
+    with pytest.raises(AnalystError, match="key file is empty"):
+        ask(_key_cfg(tmp_path, b" \n"), [], post=_never_posted)
+
+
+def test_a_key_file_that_is_not_utf8_is_refused_without_saying_it(tmp_path):
+    with pytest.raises(AnalystError, match="not UTF-8") as caught:
+        ask(_key_cfg(tmp_path, KEY.encode() + b"\xff\xfe"), [], post=_never_posted)
+    _says_no_key(caught.value)
+
+
+def test_an_unreadable_key_file_is_refused(tmp_path):
+    cfg = AnalystConfig(url=CFG.url, model=CFG.model, api_key_file=tmp_path / "missing")
+    with pytest.raises(AnalystError, match="cannot read the analyst key file"):
+        ask(cfg, [], post=_never_posted)
+
+
+def test_a_key_of_visible_ascii_is_sent_as_is(tmp_path):
+    post = FakePost(content="x")
+    ask(_key_cfg(tmp_path, b"  sk-A.b_c~d+e/f=g:1\r\n"), [], post=post)
+    assert post.calls[0][2]["Authorization"] == "Bearer sk-A.b_c~d+e/f=g:1"
+
+
 # --- a 400 to response_format: retry once without it (ANALYST-400) ------------------------------
 
 def _http_error(url, code):

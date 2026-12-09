@@ -1678,6 +1678,38 @@ def test_doctor_probe_behind_an_http_to_https_redirect_is_an_advisory_gap(tmp_pa
     assert len(wire.seen) == 1 and stock.seen == []
 
 
+def test_the_models_probe_refuses_a_key_with_a_line_break_without_saying_it(tmp_path, monkeypatch,
+                                                                             no_socket):
+    """r1 MF4: the `/models` probe builds its header with the analyst client's helper, so a key file
+    with a line break inside is refused before any request, and the refusal carries no key."""
+    site = analyst_site(tmp_path, monkeypatch, key_text=f"{ANALYST_KEY}\r\n# a comment\n")
+    stock = stock_wire(monkeypatch)
+    wire = _wire(monkeypatch)
+    with pytest.raises(Exception, match="key file") as caught:
+        cli._analyst_models(site)
+    assert ANALYST_KEY not in str(caught.value) and "s3cret" not in repr(caught.value)
+    assert wire.seen == [] and stock.seen == []
+
+
+def test_doctor_probe_never_prints_a_key_with_a_line_break(tmp_path, monkeypatch, no_socket,
+                                                           capsys):
+    """The same key file under `scan doctor --probe`: an advisory analyst row, no request made, and
+    the key nowhere in what the doctor printed, on either stream or in `--json`."""
+    site = analyst_site(tmp_path, monkeypatch, key_text=f"{ANALYST_KEY}\n# a comment\n")
+    approve(site)
+    stock = stock_wire(monkeypatch)
+    wire = _wire(monkeypatch)
+    assert cli.main(doctor_args("--probe")) == 0
+    out, err = capsys.readouterr()
+    [row] = said(out, "analyst")
+    assert not row.startswith("[ok ]") and "key file" in row
+    assert cli.main(doctor_args("--probe", "--json")) == 0
+    out_json, err_json = capsys.readouterr()
+    for text in (out, err, out_json, err_json):
+        assert ANALYST_KEY not in text and "s3cret" not in text
+    assert wire.seen == [] and stock.seen == []
+
+
 # --- the doctor's gate on `scan run`: what stops it, and what it records ---------------------------
 #
 # `scan run` asks this host and this site's folder the same questions `scan doctor` answers (Task 9,

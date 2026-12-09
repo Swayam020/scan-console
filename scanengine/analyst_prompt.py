@@ -63,15 +63,40 @@ def _post(url: str, body: dict, headers: dict, timeout: int) -> dict:
         return json.loads(response.read())
 
 
+KEY_UNUSABLE = ("the analyst key file holds a character a header cannot carry (a line break, a "
+                "space, a control or non-ASCII character); refused")
+
+
+def _key(path: Path) -> str:
+    """The key in the site's key file, read per call. Allow-only: after the ends are trimmed it must
+    be one run of visible ASCII (0x21-0x7E), the only thing a header line carries as it was written.
+    Anything else is refused before a request is built, in words that never hold the key or a piece
+    of it, and chained to nothing that does: http.client's own refusal of a header with a line
+    break echoes the whole value, key included (r1 safety review, p2)."""
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:              # an OSError holds the path and errno, never the contents
+        raise AnalystError(f"cannot read the analyst key file ({exc.strerror})") from exc
+    try:
+        key = raw.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        key = None                      # raised below, outside the handler: the decode error
+    if key is None:                     # holds the bytes, so it is not even the context
+        raise AnalystError("the analyst key file is not UTF-8 text")
+    if not key:
+        raise AnalystError("the analyst key file is empty")
+    if not all(0x21 <= ord(ch) <= 0x7E for ch in key):
+        raise AnalystError(KEY_UNUSABLE)
+    return key
+
+
 def _headers(cfg: AnalystConfig) -> dict:
     """The request headers: the key, if this site has one, read per call and sent only as a header
-    to the URL the site named."""
+    to the URL the site named. `ask`, the doctor's format probe and its `/models` probe
+    (`scanengine/cli.py`: `_analyst_models`) all build theirs here."""
     headers = {"Content-Type": "application/json"}
     if cfg.api_key_file:
-        try:
-            headers["Authorization"] = f"Bearer {cfg.api_key_file.read_text(encoding='utf-8').strip()}"
-        except OSError as exc:
-            raise AnalystError(f"cannot read the analyst key file ({exc.strerror})") from exc
+        headers["Authorization"] = f"Bearer {_key(cfg.api_key_file)}"
     return headers
 
 
