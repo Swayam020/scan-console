@@ -839,15 +839,17 @@ def test_without_the_format_probe_the_analyst_line_does_not_mention_response_for
 
 def test_an_unsupported_models_route_is_not_followed_by_the_format_probe(tmp_path):
     """The format probe rides on an endpoint that answered `/models`; one that refused the route
-    has answered already, and the check keeps that sentence alone."""
-    def not_owed():
-        raise AssertionError("the doctor asked response_format of an endpoint that did not list")
+    has answered already, and the check keeps that sentence alone. The probe records its calls,
+    since the check swallows whatever a probe raises (r1 m2)."""
+    calls = []
     lab = make_site(tmp_path / "sites", "analyst", analyst=analyst_block())
     checks = check_site(lab, now=NOW, selected=STANDARD, tools_infos=inventory(),
                         analyst_probe=raiser(ValueError("the model endpoint answered HTTP 404")),
-                        analyst_format_probe=not_owed, **provisioned(tmp_path))
+                        analyst_format_probe=lambda: calls.append("format") or True,
+                        **provisioned(tmp_path))
     got = one(checks, "analyst")
     assert got.ok is True and "response_format" not in got.detail
+    assert calls == []
 
 
 FORMAT_URL = f"{ANALYST_URL}/chat/completions"

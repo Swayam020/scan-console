@@ -1678,6 +1678,24 @@ def test_doctor_probe_behind_an_http_to_https_redirect_is_an_advisory_gap(tmp_pa
     assert len(wire.seen) == 1 and stock.seen == []
 
 
+def test_doctor_asks_the_analyst_only_when_probe_allows_it(tmp_path, monkeypatch, no_socket,
+                                                          capsys):
+    """Constraint 1 for the analyst endpoint (r1 m3): without `--probe` neither the `/models` GET
+    nor the response_format POST is asked and no analyst row is said; with it, both are, in that
+    order, once each."""
+    approve(analyst_site(tmp_path, monkeypatch))
+    asked = []
+    monkeypatch.setattr(cli, "_analyst_models", lambda site: asked.append("models") or [{"id": "m"}])
+    monkeypatch.setattr(cli, "_analyst_response_format", lambda site: asked.append("format") or True)
+    wire = _wire(monkeypatch)                          # and nothing reaches the client's opener
+    assert cli.main(doctor_args()) == 0
+    assert asked == [] and said(capsys.readouterr().out, "analyst") == []
+    assert cli.main(doctor_args("--probe")) == 0
+    assert asked == ["models", "format"]
+    assert said(capsys.readouterr().out, "analyst")
+    assert wire.seen == []
+
+
 def test_the_models_probe_refuses_a_key_with_a_line_break_without_saying_it(tmp_path, monkeypatch,
                                                                              no_socket):
     """r1 MF4: the `/models` probe builds its header with the analyst client's helper, so a key file
