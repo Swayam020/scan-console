@@ -2171,8 +2171,9 @@ def build_parser() -> argparse.ArgumentParser:
     # start although a run's stop was not confirmed (NEXT 190 b): recorded in pre_run_gaps; --allow-gaps never implies it
     r.add_argument("--despite-unconfirmed-stop", action="store_true")
     r.add_argument("--run-id")                      # the console names the run (20261112_145000)
-    # NEXT 343 T9: lowers the run's fragile mode (never raises it above the site or the engagement); hidden until T11
-    r.add_argument("--fragile", choices=FRAGILE_MODES, default=None, help=argparse.SUPPRESS)
+    # NEXT 343 T9, shown since T11: lowers the run's fragile mode (never raises it above the site or the engagement)
+    r.add_argument("--fragile", choices=FRAGILE_MODES, default=None,
+                   help="lowers the run's fragile-device mode, never raises it above the site or the engagement")
     r.set_defaults(func=cmd_run)
     # a client's first site (M7, spec §8d step 1); the siem type is refused by onboarding rather
     # than by argparse's own 2, as `purge --class` is, so one line says why
