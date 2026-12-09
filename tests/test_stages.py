@@ -2423,3 +2423,363 @@ def test_naabu_rate_by_host_count(tmp_path):
         argv = real.vet(*guard.calls[0])
         return argv[argv.index("-rate") + 1]
     assert naabu_rate_for(75) == "1000" and naabu_rate_for(1) == "20"
+
+
+# --- NEXT 345: httpx asks the open, confirmed ports nmap did not name http, in a call of its own ----------------
+# (web.probe_only; spec /data/agentic/briefs/lanes-9d/B/spec-345.md v2). A test may import tiers; web.py may not.
+from scanengine import tiers                                         # noqa: E402
+from scanengine.grammar import Refused                               # noqa: E402
+from scanengine.guard import QuietRefused, Stopped                   # noqa: E402
+
+P_IP = "192.0.2.2"
+PROBE_ARGS = [*HTTPX_JSON, "-o", "httpx-probe.json"]
+# the protocols nmap names from a probe match that are never asked once they carry a product (spec 2g); pinned whole
+NON_WEB = {"ssh", "microsoft-ds", "netbios-ssn", "msrpc", "ms-wbt-server", "mysql", "postgresql", "ms-sql-s",
+           "oracle-tns", "ldap", "kerberos-sec", "domain", "smtp", "imap", "pop3", "ftp", "telnet", "vnc", "rdp",
+           "redis", "mongodb", "amqp", "mqtt", "sip", "snmp", "ntp", "rpcbind", "nfs", "x11"}
+
+
+def vrow(port, service="", product="", ssl=False):
+    """One versions.json port row as parsers._port writes it."""
+    return {"port": port, "proto": "tcp", "service": service, "product": product,
+            "scripts": {"ssl-cert": "x"} if ssl else {}, "cert_sha1": None}
+
+
+def prow(port, proto="tcp", service="", unconfirmed=False):
+    """One ports.json row as the ports stage writes it (a None proto: the key left out)."""
+    row = {"port": port, "service": service, "product": "", "scripts": {}, "cert_sha1": None}
+    if proto is not None:
+        row["proto"] = proto
+    if unconfirmed:
+        row["unconfirmed"] = True
+    return row
+
+
+def vtable(table):
+    return {ip: {"ports": rows, "hostscripts": {}} for ip, rows in table.items()}
+
+
+def plant_probe(tmp_path, vers, ports=None):
+    """versions.json from `vers` ({ip: [vrow]}; None: no versions file, the quick profile) and ports.json: each
+    versions row's port, confirmed tcp, unless `ports` ({ip: [prow]}) says otherwise."""
+    if vers is not None:
+        (tmp_path / "versions.json").write_text(json.dumps(vtable(vers)))
+    if ports is None:
+        ports = {ip: [prow(r["port"]) for r in rows] for ip, rows in vers.items()}
+    (tmp_path / "ports.json").write_text(json.dumps(ports))
+
+
+def probe_plays(tmp_path, outs, probe_rc=0, probe_raises=None):
+    """web_plays, plus the probe call's own ending: it writes its file first (rows a failed call left behind must
+    not be used), then exits `probe_rc` or raises `probe_raises`."""
+    inner = web_plays(tmp_path, outs).handler
+
+    def handler(tool, args, log):
+        rc = inner(tool, args, log)
+        if log == "httpx-probe.log":
+            if probe_raises is not None:
+                raise probe_raises
+            return probe_rc
+        return rc
+    return FakeGuard(tmp_path, handler=handler)
+
+
+def asked(args):
+    return [args[i + 1] for i, a in enumerate(args) if a == "-u"]
+
+
+def httpx_calls(guard):
+    return [(args, log, t_out) for (tool, args), log, t_out in zip(guard.calls, guard.logs, guard.timeouts)
+            if tool == "httpx"]
+
+
+def first_nuclei(guard):
+    return next(asked(args) for tool, args in guard.calls if tool == "nuclei")
+
+
+def run_web_probe(tmp_path, guard, **over):
+    over.setdefault("profile", {"nuclei": True})
+    over.setdefault("tools", tool_infos("nuclei", "httpx"))
+    return web.run(make_ctx(tmp_path, guard, **over))
+
+
+PLAIN_80 = {"httpx.json": [hx_row(f"http://{P_IP}:80", P_IP, 80, "http")]}
+
+
+@pytest.mark.parametrize("port,service", [(9000, "cslistener"), (9999, "abyss"), (5601, "esmagent"),
+                                          (55000, "unknown")])
+@pytest.mark.parametrize("answer", ["http", "https", None])
+def test_345_t1_a_table_named_port_gets_its_own_httpx_call_and_nuclei_its_answer(tmp_path, port, service,
+                                                                                  answer):
+    """T1: a port -sV named from nmap's table (empty product) is asked in a call of its own, after today's, under
+    its own ceiling; nuclei gets it only if httpx answered, at the scheme httpx answered on (asked http://,
+    answered https:// -> https:// to nuclei), and the answered row joins httpx.json for every later reader."""
+    plant_probe(tmp_path, {P_IP: [vrow(80, "http"), vrow(port, service)]})
+    got = [hx_row(f"{answer}://{P_IP}:{port}", P_IP, port, answer)] if answer else []
+    guard = probe_plays(tmp_path, PLAIN_80 | {"httpx-probe.json": got})
+    result = run_web_probe(tmp_path, guard)
+    assert httpx_calls(guard) == [
+        (["-u", f"http://{P_IP}:80", *HTTPX_FLAGS], "httpx.log", web.HTTPX_TIMEOUT),
+        (["-u", f"http://{P_IP}:{port}", *PROBE_ARGS], "httpx-probe.log", web.PROBE_TIMEOUT)]
+    want = [f"http://{P_IP}:80"] + ([f"{answer}://{P_IP}:{port}"] if answer else [])
+    assert first_nuclei(guard) == want
+    assert result.state == "done", result
+    assert result.counts["probe_only"] == 1 and "probe_only_failed" not in result.counts
+    assert result.counts["probe_only_answered"] == (1 if answer else 0)
+    assert result.counts["urls"] == 1 and result.counts["confirmed"] == len(want)
+    rows, _dropped = httpx_pairs(tmp_path / "httpx.json")
+    assert sorted((r["scheme"], r["port"]) for r, _raw in rows) == sorted(
+        [("http", 80)] + ([(answer, port)] if answer else []))
+
+
+def test_345_t1_only_an_asked_socket_answers_and_a_failed_row_does_not(tmp_path):
+    """A row of the probe file for a socket the call never asked (another port, another address) or marked failed is
+    no answer: nuclei and httpx.json never see it (fail closed)."""
+    plant_probe(tmp_path, {P_IP: [vrow(80, "http"), vrow(9000, "cslistener")]})
+    stray = [hx_row(f"http://{P_IP}:9001", P_IP, 9001, "http"),
+             hx_row("http://192.0.2.3:9000", "192.0.2.3", 9000, "http"),
+             hx_row(f"http://{P_IP}:9000", P_IP, 9000, "http") | {"failed": True}]
+    guard = probe_plays(tmp_path, PLAIN_80 | {"httpx-probe.json": stray})
+    result = run_web_probe(tmp_path, guard)
+    assert first_nuclei(guard) == [f"http://{P_IP}:80"]
+    assert result.counts["probe_only"] == 1 and result.counts["probe_only_answered"] == 0
+    rows, _dropped = httpx_pairs(tmp_path / "httpx.json")
+    assert [(r["ip"], r["port"]) for r, _raw in rows] == [(P_IP, 80)]
+
+
+def test_345_t1_a_host_with_no_todays_candidate_still_gets_the_probe_call(tmp_path):
+    """No plain URL at all (no port named http): the probe call alone runs, and its answer reaches nuclei."""
+    plant_probe(tmp_path, {P_IP: [vrow(9000, "cslistener")]})
+    guard = probe_plays(tmp_path, {"httpx-probe.json": [hx_row(f"https://{P_IP}:9000", P_IP, 9000)]})
+    result = run_web_probe(tmp_path, guard)
+    assert [log for _a, log, _t in httpx_calls(guard)] == ["httpx-probe.log"]
+    assert first_nuclei(guard) == [f"https://{P_IP}:9000"]
+    assert result.counts["probe_only_answered"] == 1 and result.state == "done"
+
+
+def test_345_t2_a_fragile_host_gets_no_probe_only_url(tmp_path):
+    """T2: the fragile .4 has the same unnamed port as .2: only .2 is asked."""
+    plant_probe(tmp_path, {P_IP: [vrow(80, "http"), vrow(9000, "cslistener")],
+                           "192.0.2.4": [vrow(80, "http"), vrow(9000, "cslistener")]})
+    scope = make_scope(["192.0.2.0/24"], fragile=["192.0.2.4/32"])
+    guard = probe_plays(tmp_path, PLAIN_80)
+    result = run_web_probe(tmp_path, guard, scope=scope)
+    assert [asked(a) for a, log, _t in httpx_calls(guard) if log == "httpx-probe.log"] == [
+        [f"http://{P_IP}:9000"]]
+    assert not [a for _t, args in guard.calls for a in args if "192.0.2.4" in a]
+    assert result.counts["probe_only"] == 1
+
+
+def test_345_t2_a_fragile_only_host_makes_no_probe_call(tmp_path):
+    plant_probe(tmp_path, {"192.0.2.4": [vrow(9000, "cslistener")]})
+    scope = make_scope(["192.0.2.0/24"], fragile=["192.0.2.4/32"])
+    guard = probe_plays(tmp_path, {})
+    result = run_web_probe(tmp_path, guard, scope=scope)
+    assert guard.calls == [] and "probe_only" not in result.counts
+
+
+def _signature_ports():
+    """Every port a positive condition of the built-in printer, camera, OT/ICS and medical port signatures names."""
+    found = set()
+    for sig in rules.load(CONFIG / "rules.yml").fragile:
+        if sig.id in ("printer-ports", "camera-ports", "medical-ports") or sig.id.startswith("ot-ics-"):
+            for key in ("ports_any", "ports_all", "ports_only"):
+                found |= set(sig.when.get(key, []))
+    return found
+
+
+def test_345_t3_the_never_asked_ports_hold_tiers_and_every_signature_port():
+    """MF-1: web.py keeps a frozen copy (it may not import tiers); this pins it as a superset of tiers' never-read
+    ports, 5357 and every built-in signature port, and its service copy equal to tiers'."""
+    sig = _signature_ports()
+    assert {9100, 515, 631, 554, 37777, 502, 104} <= sig
+    assert isinstance(web.NO_HTTP_PORTS, frozenset) and isinstance(web.NEVER_SERVICES, frozenset)
+    assert web.NO_HTTP_PORTS >= tiers.NEVER_PORTS | {5357} | sig
+    assert web.NEVER_SERVICES == tiers.NEVER_SERVICES
+
+
+@pytest.mark.parametrize("port", sorted(tiers.NEVER_PORTS | {5357, 37777}))
+def test_345_t3_a_never_probe_port_is_never_asked(port):
+    """T3: a never-read port with an unnamed, product-less row is never a probe-only URL; 9000 beside it is."""
+    v = vtable({P_IP: [vrow(port, "unknown"), vrow(9000, "unknown")]})
+    assert web.probe_only(v, {P_IP: [prow(port), prow(9000)]}) == [(P_IP, f"http://{P_IP}:9000")]
+
+
+@pytest.mark.parametrize("service", sorted(tiers.NEVER_SERVICES))
+@pytest.mark.parametrize("where", ["versions", "ports", "versions-odd-case"])
+def test_345_t3_a_never_read_service_name_is_never_asked(service, where):
+    """T3: a jetdirect / ipp / printer / pdl-datastream name, in the versions row or in ports.json, on any port."""
+    vname = service if where == "versions" else service.upper() + " " if where == "versions-odd-case" else "unknown"
+    v = vtable({P_IP: [vrow(7000, vname), vrow(9000, "unknown")]})
+    p = {P_IP: [prow(7000, service=service if where == "ports" else ""), prow(9000)]}
+    assert web.probe_only(v, p) == [(P_IP, f"http://{P_IP}:9000")]
+
+
+def test_345_t3_a_udp_row_is_never_an_http_url():
+    """MF-6c: only tcp rows (a missing proto is tcp, as the parsers write it)."""
+    v = vtable({P_IP: [vrow(9000, "unknown"), vrow(9001, "unknown")]})
+    p = {P_IP: [prow(9000, proto="udp"), prow(9001, proto=None)]}
+    assert web.probe_only(v, p) == [(P_IP, f"http://{P_IP}:9001")]
+
+
+@pytest.mark.parametrize("service,product,is_asked", [
+    ("ssh", "OpenSSH 9.6p1", False), ("microsoft-ds", "Samba smbd 4", False),
+    ("ssh", "", True), ("microsoft-ds", "", True),
+    ("cslistener", "Some Server 1.0", True), ("docker", "Docker 24", True), ("unknown", "", True),
+    ("", "", True)])
+def test_345_t4_a_probe_matched_protocol_with_a_product_is_not_asked(service, product, is_asked):
+    """T4 (MF-6): only a listed protocol nmap identified by a probe match (a product) is skipped; the same name with
+    no product, or an unlisted name with one, is asked."""
+    v = vtable({P_IP: [vrow(9000, service, product)]})
+    assert web.probe_only(v, {P_IP: [prow(9000)]}) == ([(P_IP, f"http://{P_IP}:9000")] if is_asked else [])
+
+
+@pytest.mark.parametrize("service", sorted(NON_WEB))
+def test_345_t4_every_listed_protocol_with_a_product_is_not_asked(service):
+    assert web.NON_WEB_SERVICES == frozenset(NON_WEB)
+    v = vtable({P_IP: [vrow(9000, service, "X 1.0"), vrow(9001, service)]})
+    assert web.probe_only(v, {P_IP: [prow(9000), prow(9001)]}) == [(P_IP, f"http://{P_IP}:9001")]
+
+
+@pytest.mark.parametrize("tools", [tool_infos("nuclei"), tool_infos("nuclei", rejected=("httpx",))])
+def test_345_t5_without_httpx_nuclei_gets_todays_candidates_exactly(tmp_path, tools):
+    """T5: no httpx to answer: probe-only URLs are dropped, never handed to nuclei."""
+    plant_probe(tmp_path, {P_IP: [vrow(80, "http"), vrow(9000, "cslistener")]})
+    guard = probe_plays(tmp_path, {})
+    result = run_web_probe(tmp_path, guard, tools=tools)
+    assert [t for t, _a in guard.calls if t == "httpx"] == []
+    assert first_nuclei(guard) == [f"http://{P_IP}:80"]
+    assert "probe_only" not in result.counts
+
+
+@pytest.mark.parametrize("vers,ports,want", [
+    # MF-5a: the host's -sV failed (versions has others, not it): today's port-number fallback only
+    ({"192.0.2.3": [vrow(80, "http")]}, {P_IP: [prow(80), prow(9000)]}, []),
+    # the quick profile: no versions stage at all
+    (None, {P_IP: [prow(80), prow(9000)]}, []),
+    # [J] a host with an unconfirmed port: the device may be the one struggling (R29)
+    ({P_IP: [vrow(9000, "unknown")]}, {P_IP: [prow(9000), prow(22, unconfirmed=True)]}, []),
+    # an unconfirmed port itself is never asked either
+    ({P_IP: [vrow(9000, "unknown")]}, {P_IP: [prow(9000, unconfirmed=True)]}, []),
+    # 2h: a confirmed port with no row in its host's entry: asked, http
+    ({P_IP: [vrow(80, "http")]}, {P_IP: [prow(80), prow(9000)]}, [(P_IP, f"http://{P_IP}:9000")]),
+    # today's rule already picked it (named http, or a WEB_PORTS number): not asked twice
+    ({P_IP: [vrow(9000, "http-alt"), vrow(8080, "unknown")]}, {P_IP: [prow(9000), prow(8080)]}, []),
+    # a TLS row: https
+    ({P_IP: [vrow(9000, "unknown", ssl=True)]}, None, [(P_IP, f"https://{P_IP}:9000")]),
+    # a port only versions.json lists (not in ports.json): never asked
+    ({P_IP: [vrow(9000, "unknown")]}, {P_IP: []}, []),
+    # one port listed twice: one URL
+    ({P_IP: [vrow(9000, "unknown")]}, {P_IP: [prow(9000), prow(9000)]}, [(P_IP, f"http://{P_IP}:9000")]),
+    # an address that is no IPv4 (RFC 3849): no URL can be built for it safely
+    ({"2001:db8::2": [vrow(9000, "unknown")]}, None, []),
+])
+def test_345_t6_which_hosts_and_ports_get_a_probe_only_url(vers, ports, want):
+    """T6 + the input shapes: only a host -sV answered for, with every port confirmed, gets probe-only URLs."""
+    v = vtable(vers) if vers is not None else None
+    p = ports if ports is not None else {ip: [prow(r["port"]) for r in rows] for ip, rows in vers.items()}
+    assert web.probe_only(v, p) == want
+
+
+@pytest.mark.parametrize("vers,ports", [
+    ({P_IP: "not a mapping"}, {P_IP: [prow(9000)]}),
+    ({P_IP: {"ports": "not a list"}}, {P_IP: [prow(9000)]}),
+    ({P_IP: {"hostscripts": {}}}, {P_IP: [prow(9000)]}),
+    (vtable({P_IP: [vrow(9000, None)]}), {P_IP: [prow(9000)]}),
+    (vtable({P_IP: [vrow(9000, "unknown", None)]}), {P_IP: [prow(9000)]}),
+    (vtable({P_IP: [vrow(9000, "unknown") | {"port": "9000"}]}), {P_IP: [prow(9000)]}),
+    (vtable({P_IP: [vrow(9000, "unknown")]}), {P_IP: [prow("9000")]}),
+    (vtable({P_IP: [vrow(9000, "unknown")]}), {P_IP: [prow(True)]}),
+    (vtable({P_IP: [vrow(9000, "unknown")]}), {P_IP: [prow(70000)]}),
+    (vtable({P_IP: [vrow(9000, "unknown")]}), {P_IP: [prow(9000, service=None)]}),
+    (vtable({P_IP: [vrow(9000, "unknown")]}), {P_IP: [prow(9000, proto=7)]}),
+    (vtable({P_IP: [vrow(9000, "unknown")]}), {P_IP: "not a list"}),
+    (vtable({P_IP: [vrow(9000, "unknown")]}), {P_IP: ["not a row"]}),
+])
+def test_345_t6_a_row_it_cannot_read_gives_no_url(vers, ports):
+    """Fail closed: a host entry, a port row or a field the function cannot read gives that host no probe-only URL."""
+    assert web.probe_only(vers, ports) == []
+
+
+def test_345_t6_web_run_quick_profile_and_a_failed_sv_host_make_no_probe_call(tmp_path):
+    plant_probe(tmp_path, None, {P_IP: [prow(80), prow(9000)]})
+    guard = probe_plays(tmp_path, PLAIN_80)
+    result = run_web_probe(tmp_path, guard, profile={"nuclei": False})
+    assert [log for _a, log, _t in httpx_calls(guard)] == ["httpx.log"]
+    assert "probe_only" not in result.counts
+
+
+def test_345_t6_an_address_in_scope_only_through_a_name_gets_no_probe_only_url(tmp_path):
+    """Rule 3: the bare-address side only; .3 is reached only through NAME (its bare probe would meet the CDN's
+    default page), .4 is the site's own and keeps its probe-only URL."""
+    plant_probe(tmp_path, {"192.0.2.3": [vrow(443, "https", ssl=True), vrow(9000, "unknown")],
+                           "192.0.2.4": [vrow(9000, "unknown")]})
+    guard = probe_plays(tmp_path, {})
+    pairs = ((NAME, ("192.0.2.3",)),)
+    result = web.run(name_web_ctx(tmp_path, guard, pairs))
+    probe = [asked(a) for a, log, _t in httpx_calls(guard) if log == "httpx-probe.log"]
+    assert probe == [["http://192.0.2.4:9000"]]
+    assert result.counts["probe_only"] == 1
+    vet_calls(guard, scope=NAME_SCOPE, names=pairs)
+
+
+@pytest.mark.parametrize("rc,raises,reason", [
+    (1, None, "httpx exited 1"),
+    (0, subprocess.TimeoutExpired("httpx", 0), "timed out after 20 min"),
+    (0, Refused("a reason the guard gave"), "refused by the guard"),
+])
+def test_345_t7_a_failed_probe_call_keeps_the_stage_and_todays_services(tmp_path, rc, raises, reason):
+    """T7 (MF-3): the probe call times out, exits non-zero or is refused: the stage is done, nuclei gets today's
+    answered URLs exactly, the rows that call wrote are not used, and the counts say why in fixed words."""
+    plant_probe(tmp_path, {P_IP: [vrow(80, "http"), vrow(9000, "cslistener")]})
+    left = [hx_row(f"http://{P_IP}:9000", P_IP, 9000, "http")]
+    guard = probe_plays(tmp_path, PLAIN_80 | {"httpx-probe.json": left}, probe_rc=rc, probe_raises=raises)
+    result = run_web_probe(tmp_path, guard)
+    assert result.state == "done", result
+    assert first_nuclei(guard) == [f"http://{P_IP}:80"]
+    assert result.counts["probe_only"] == 1 and result.counts["probe_only_answered"] == 0
+    assert result.counts["probe_only_failed"] == reason
+    assert result.counts["confirmed"] == 1
+    rows, _dropped = httpx_pairs(tmp_path / "httpx.json")
+    assert [(r["ip"], r["port"]) for r, _raw in rows] == [(P_IP, 80)]
+
+
+def test_345_t7_a_stop_during_the_probe_call_still_ends_the_run(tmp_path):
+    plant_probe(tmp_path, {P_IP: [vrow(80, "http"), vrow(9000, "cslistener")]})
+    guard = probe_plays(tmp_path, PLAIN_80, probe_raises=Stopped())
+    with pytest.raises(Stopped):
+        run_web_probe(tmp_path, guard)
+    assert [t for t, _a in guard.calls] == ["httpx", "httpx"]
+
+
+def test_345_t7_the_probe_call_race_drops_the_quiet_address_and_recalls_once(tmp_path):
+    """The QuietRefused race at the probe call: .3 turns quiet as the call starts; ONE re-call asks .2 alone, and
+    its answer reaches nuclei; .3 is recorded not checked."""
+    plant_probe(tmp_path, {P_IP: [vrow(80, "http"), vrow(9000, "cslistener")],
+                           "192.0.2.3": [vrow(9000, "cslistener")]})
+    quiet: set = set()
+    inner = probe_plays(tmp_path, PLAIN_80 | {"httpx-probe.json": [hx_row(f"http://{P_IP}:9000", P_IP, 9000,
+                                                                          "http")]}).handler
+
+    def handler(tool, args, log):
+        if log == "httpx-probe.log" and not quiet:
+            quiet.add("192.0.2.3")
+            raise QuietRefused("192.0.2.3: the device is quiet: no further checks")
+        return inner(tool, args, log)
+    guard = FakeGuard(tmp_path, handler=handler)
+    guard.quiet_set = lambda: frozenset(quiet)
+    result = run_web_probe(tmp_path, guard)
+    probe = [asked(a) for a, log, _t in httpx_calls(guard) if log == "httpx-probe.log"]
+    assert probe == [[f"http://{P_IP}:9000", "http://192.0.2.3:9000"], [f"http://{P_IP}:9000"]]
+    assert first_nuclei(guard) == [f"http://{P_IP}:80", f"http://{P_IP}:9000"]
+    assert {"item": "192.0.2.3", "why": "quiet"} in result.counts["not_checked"]
+    assert result.counts["probe_only_answered"] == 1 and "probe_only_failed" not in result.counts
+
+
+def test_345_no_probe_only_url_keeps_todays_calls_and_counts(tmp_path):
+    """Every open port already a candidate: the stage's calls and counts are exactly today's."""
+    plant_probe(tmp_path, {P_IP: [vrow(80, "http")]})
+    guard = probe_plays(tmp_path, PLAIN_80)
+    result = run_web_probe(tmp_path, guard, profile={"nuclei": False})
+    assert httpx_calls(guard) == [(["-u", f"http://{P_IP}:80", *HTTPX_FLAGS], "httpx.log", web.HTTPX_TIMEOUT)]
+    assert result.counts == {"urls": 1, "confirmed": 1, "unparsed": 0}

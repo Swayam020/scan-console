@@ -1005,3 +1005,53 @@ def test_every_model_estimates_the_same_before_and_after_the_ceiling_clamp(stage
         assert raw is not None, (stage, intensity)
         clamped, _notes = clamp_to_ceiling(intensity)
         assert raw == estimate(stage, counts, clamped), (stage, intensity)
+
+
+# --- NEXT 345 T8: the web stage's probe-only httpx call is billed at the measured httpx rate -------------------
+from scanengine.estimate import HTTPX_S_PER_URL                     # noqa: E402
+
+WEB_PATHS = [{"services": 14, "web_split": True},                                    # services formula, scale
+             {"services": 14, "web_split": True, "device_urls": [3, 3, 3, 1, 1, 1, 1, 1]},   # per device
+             {"services": 5, "web_split": False},                                     # today's one call
+             {"services": 14, "nuclei": False},                                       # quick: httpx only
+             {"with_open": 54, "web_split": True}]                                    # the share path
+
+
+@pytest.mark.parametrize("base", WEB_PATHS)
+@pytest.mark.parametrize("intensity", [SCALE, TODAY], ids=["scale", "today"])
+@pytest.mark.parametrize("n", [1, 7, 190])
+def test_345_t8_probe_only_urls_are_billed_at_the_httpx_rate(base, intensity, n):
+    today = estimate("web", base, intensity)
+    assert estimate("web", base | {"probe_only": n}, intensity) == today + math.ceil(n * HTTPX_S_PER_URL)
+    assert estimate("web", base | {"probe_only": 0}, intensity) == today
+
+
+@pytest.mark.parametrize("bad", ["3", True, -1, None, 2.5, [3]])
+def test_345_t8_an_unreadable_probe_only_count_is_billed_nothing(bad):
+    base = {"services": 14, "web_split": True}
+    assert estimate("web", base | {"probe_only": bad}, SCALE) == estimate("web", base, SCALE)
+
+
+def test_345_t8_pipeline_counts_the_bare_probe_only_urls(tmp_path, monkeypatch):
+    """pipeline._exact_inputs("web") counts what web.run asks in its probe call: .1's unnamed 9000 and 5601; not
+    .2 (no versions entry: its -sV failed), not 198.51.100.7's 9000 (in scope only through a name)."""
+    other = lambda n, svc: {"port": n, "proto": "tcp", "service": svc, "scripts": "", "product": ""}  # noqa: E731
+    versions = {"192.0.2.1": {"ports": [WEB(80), other(9000, "cslistener"), other(5601, "esmagent"),
+                                        other(22, "ssh") | {"product": "OpenSSH 9.6"}]},
+                "198.51.100.7": {"ports": [WEB(80), other(9000, "cslistener")]}}
+    ports = {ip: [{"port": p["port"], "proto": "tcp"} for p in v["ports"]] for ip, v in versions.items()}
+    ports["192.0.2.2"] = [{"port": 80, "proto": "tcp"}, {"port": 9000, "proto": "tcp"}]
+    names = (("app.example.com", ("198.51.100.7",)),)
+    cin, counts = _seen_inputs(monkeypatch, _planted(tmp_path, ports, versions), "web", SCALE, names=names)
+    assert cin["probe_only"] == 2
+    assert counts["estimate_s"] == estimate("web", cin, SCALE)
+    assert counts["estimate_s"] == estimate("web", {k: v for k, v in cin.items() if k != "probe_only"}, SCALE) \
+        + math.ceil(2 * HTTPX_S_PER_URL)
+
+
+def test_345_t8_pipeline_with_no_probe_only_url_bills_todays_numbers(tmp_path, monkeypatch):
+    versions = {"192.0.2.1": {"ports": [WEB(80), WEB(8080)]}}
+    ports = {"192.0.2.1": [{"port": 80, "proto": "tcp"}, {"port": 8080, "proto": "tcp"}]}
+    cin, counts = _seen_inputs(monkeypatch, _planted(tmp_path, ports, versions), "web", SCALE)
+    assert cin["probe_only"] == 0
+    assert counts["estimate_s"] == estimate("web", {k: v for k, v in cin.items() if k != "probe_only"}, SCALE)
