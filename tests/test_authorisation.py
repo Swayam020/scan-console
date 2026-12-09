@@ -426,9 +426,9 @@ def test_raised_intensity_needs_ack(env):
 
 
 def test_an_entry_written_as_main_writes_it_still_passes_check_ack(env):
-    """NEXT 343 T8 review r1 MF-B option (2): `fragile_devices_parallel` is deferred to T11, so an acknowledgement entry
-    as main writes it (no such key) still matches the resolved intensity and passes `check_ack`: a free run on an
-    acknowledged site is not asked again for a key that bounds nothing while the tiers are off."""
+    """NEXT 343 T8 review r1 MF-B option (2), kept by the T11 lane decision: `fragile_devices_parallel` is no intensity
+    key, so an acknowledgement entry as main writes it (no such key) still matches the resolved intensity and passes
+    `check_ack`: a free run on an acknowledged site is not asked again after the tiers switched on."""
     sites, _ = env
     site = make_site(sites)
     n = net(**A)

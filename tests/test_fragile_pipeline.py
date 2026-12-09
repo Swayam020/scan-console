@@ -95,8 +95,8 @@ def test_tiers_off_plans_no_fragile_stage_and_touches_nothing(tmp_path, monkeypa
     assert "fragile" not in saved["stages"] and saved["fragile"] is None
 
 
-def test_tiers_off_by_default_today():
-    assert tiers.FRAGILE_TIERS_ON is False and tiers.EMBEDDED_LIVE is False
+def test_tiers_on_since_t11_and_the_embedded_ceiling_holds():
+    assert tiers.FRAGILE_TIERS_ON is True and tiers.EMBEDDED_LIVE is False
 
 
 def test_the_shadow_belt_behind_the_pop_answers_shadow_on_a_direct_call():

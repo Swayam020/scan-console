@@ -1,7 +1,7 @@
 """NEXT 343 T11 (spec v6 §2.2, §2.5, §3, §5.4, §8 T11, Rulings 2-3; v6.1 §A.2, I-CEIL-3): the fragile tiers switched on.
-Acceptance tests written before the switch: each fails while FRAGILE_TIERS_ON is False, `--fragile` is hidden and
-`fragile_devices_parallel` is no intensity key, and passes once T11 flips the flag (EMBEDDED_LIVE stays False), shows the
-flag and re-adds the key.
+Acceptance tests written before the switch: A1-A4 fail while FRAGILE_TIERS_ON is False or `--fragile` is hidden, and
+pass once T11 flips the flag (EMBEDDED_LIVE stays False) and shows the flag; A5 pins the lane decision that
+`fragile_devices_parallel` stays out of the intensity keys.
 
 None of these tests sets FRAGILE_TIERS_ON: they read the shipped value (`live` puts it back after the T7b `wire` fixture
 sets it True), so the end-to-end pins below run against what main ships. The world is the real Guard and the real
@@ -247,22 +247,21 @@ def test_a4_the_fragile_flag_is_shown_in_run_help_and_still_only_lowers(tmp_path
     assert rc == 0 and seen["ctx"].guard.tier_sources.mode == LIGHT                 # never raises the site's mode
 
 
-# --- A5: the intensity key --------------------------------------------------------------------------------------------------
-def test_a5_fragile_devices_parallel_is_an_intensity_key_with_presets_and_a_ceiling():
-    """Spec v6 §2.5: `fragile_devices_parallel` default 8, ceiling 16, lower-only like the other keys; the stage's own
-    PARALLEL_DEFAULT / PARALLEL_CEILING agree with the intensity module."""
+# --- A5: the fragile parallel bound stays the stage's own (T11 lane decision) ---------------------------------------------
+def test_a5_fragile_devices_parallel_stays_out_of_intensity_so_acknowledged_sites_are_not_asked_again():
+    """T11 lane decision (spec review SHOULD-6): `fragile_devices_parallel` is NOT an intensity key, preset value or
+    ceiling, so no acknowledged site acknowledges again (authorisation compares the acknowledged keys with KEYS); a site
+    cannot name it; the stage's own bound is v6 §2.5's numbers (default 8, ceiling 16) and the resolved intensity leaves
+    the field None, which the stage reads as its default."""
     key = "fragile_devices_parallel"
-    assert key in KEYS, "T11: fragile_devices_parallel is not an intensity key yet"
-    assert CEILINGS[key] == fragile.PARALLEL_CEILING == 16
-    assert SCALE.fragile_devices_parallel == fragile.PARALLEL_DEFAULT == 8
-    assert type(TODAY.fragile_devices_parallel) is int and 1 <= TODAY.fragile_devices_parallel <= 8
-    site = parse_intensity({key: 40}, "site.yml", required=True)                   # a site may name it
-    got, _ = resolve_intensity(site)
-    assert got.fragile_devices_parallel <= CEILINGS[key]
-    assert resolve_intensity(parse_intensity({key: 2}, "site.yml", required=True))[0].fragile_devices_parallel == 2
-    clamped, notes = clamp_to_ceiling(Intensity(**{key: CEILINGS[key] + 1}, preset="scale"))
-    assert clamped.fragile_devices_parallel == CEILINGS[key]
-    assert any(n.startswith(f"{key} {CEILINGS[key] + 1} exceeds product ceiling") for n in notes)
-    with pytest.raises(ValueError):
-        parse_intensity({key: 0}, "site.yml", required=True)
-    assert fragile._parallel(type("C", (), {"intensity": clamped})()) == CEILINGS[key]
+    assert key not in KEYS and key not in CEILINGS
+    assert (TODAY.fragile_devices_parallel, SCALE.fragile_devices_parallel) == (None, None)
+    with pytest.raises(ValueError, match=f"{key}.*unknown key"):
+        parse_intensity({key: 2}, "site.yml", required=True)
+    assert (fragile.PARALLEL_DEFAULT, fragile.PARALLEL_CEILING) == (8, 16)
+    got, notes = resolve_intensity(parse_intensity(None, "site.yml", required=True))
+    assert got.fragile_devices_parallel is None and not any(key in n for n in notes)
+    assert fragile._parallel(type("C", (), {"intensity": got})()) == fragile.PARALLEL_DEFAULT
+    assert fragile._parallel(type("C", (), {"intensity": Intensity(**{key: 40})})()) == fragile.PARALLEL_CEILING
+    clamped, notes = clamp_to_ceiling(Intensity(preset="scale"))                    # the guard's last cap adds no key
+    assert clamped.fragile_devices_parallel is None and not any(key in n for n in notes)

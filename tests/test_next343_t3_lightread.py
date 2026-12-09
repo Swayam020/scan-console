@@ -130,8 +130,8 @@ def refused(g, tmp_path, wire, args, match, exc=Refused):
 
 # --- shadow mode (I5, §5.4) ---------------------------------------------------------------------------------------------
 
-def test_while_fragile_tiers_are_off_a_planned_read_is_refused(tmp_path, clock, wire):
-    assert tiers.FRAGILE_TIERS_ON is False
+def test_while_fragile_tiers_are_off_a_planned_read_is_refused(tmp_path, monkeypatch, clock, wire):
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)          # on since T11: shadow mode is tested by patching it off
     guard = make_guard(tmp_path)
     plan(guard, D1)
     last = refused(guard, tmp_path, wire, (A, 22, "ssh"), "off")

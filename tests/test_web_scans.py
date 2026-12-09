@@ -28,7 +28,7 @@ from app import web_scans
 from app.main import create_app
 from app.manager import ScanRequest
 from scanengine import oui, hostscope
-from scanengine import tools
+from scanengine import tiers, tools
 from scanengine.doctor import INSTALL          # the doctor's own fix line, the words the page must show
 from scanengine.engagement import Credentialed, new_engagement
 from scanengine.pipeline import STAGE_ORDER as ENGINE_STAGE_ORDER
@@ -509,7 +509,8 @@ def test_the_standard_form_ticks_winreg_with_the_credentialed_clause(tmp_path, m
 
 def test_the_form_shows_no_fragile_box_while_tiers_are_off(tmp_path, monkeypatch):
     """NEXT 343 T8 review r0 MF-2 (spec v6 §5.4): in shadow mode there is no fragile stage, so the standard form offers
-    no box for it and the profile's own stage list, as the form reads it, leaves it out."""
+    no box for it and the profile's own stage list, as the form reads it, leaves it out. T11: on since, so patched off."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     app, _, client = build(tmp_path, monkeypatch)
     resp = client.get("/scans/new", params={"site": SITE, "profile": "standard"})
     assert resp.status_code == 200
@@ -519,7 +520,9 @@ def test_the_form_shows_no_fragile_box_while_tiers_are_off(tmp_path, monkeypatch
 
 def test_a_stale_post_naming_fragile_while_tiers_are_off_launches_no_fragile_stage(tmp_path, monkeypatch):
     """A page rendered before the stage was withdrawn can still post `fragile`; in shadow mode it is planned as no stage,
-    so the engine command line never names it (the CLI drops a profile's entry and refuses a hand-written one)."""
+    so the engine command line never names it (the CLI drops a profile's entry and refuses a hand-written one). T11: on
+    since, so patched off."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     app, launcher, client = build(tmp_path, monkeypatch)
     resp = post(client, app, profile="standard", stages=["ports", "fragile"])
     assert resp.status_code == 303
@@ -528,7 +531,9 @@ def test_a_stale_post_naming_fragile_while_tiers_are_off_launches_no_fragile_sta
 
 def test_the_stage_refusal_lines_offer_only_the_stages_shown_while_tiers_are_off(tmp_path, monkeypatch):
     """NEXT 343 T8 review r1 n2: the refusal lines that list the stages a run may choose do not offer `fragile` while
-    the tiers are off: choosing it there would only be dropped (a stale post) or refused (a hand-written --stages)."""
+    the tiers are off: choosing it there would only be dropped (a stale post) or refused (a hand-written --stages). T11:
+    on since, so patched off."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     app, _, client = build(tmp_path, monkeypatch)
     shown_now = ", ".join(web_scans._shown_stages())
     assert "fragile" not in shown_now
