@@ -537,3 +537,48 @@ def test_a_name_singles_race_is_not_checked_quiet_and_the_mass_targets_go_on(tmp
     assert result.counts["checked"] == 2 and result.counts["failed"] == 0   # the two mass targets
     assert "retried" not in result.counts
     assert {"item": CDN_IP, "why": "quiet"} in (result.counts.get("not_checked") or [])
+
+
+# --- SFH-9D ST6: "not a TLS server" when the TLS evidence cannot be read is a failure, never "no TLS" -------------------------
+def _goes_bad_during_the_call(tmp_path, which):
+    """`which` ("versions" or "httpx") becomes unreadable while testssl runs: versions.json not JSON any more, httpx.json a
+    directory (read_text raises IsADirectoryError). The single target was found from that same file by targets()."""
+    if which == "versions":
+        (tmp_path / "versions.json").write_text("{not json")
+    else:
+        (tmp_path / "httpx.json").unlink()
+        (tmp_path / "httpx.json").mkdir()
+
+
+@pytest.mark.parametrize("which, target", [("versions", SNI), ("httpx", HTTPX)], ids=["versions-json", "httpx-json"])
+def test_sfh9d_unreadable_tls_evidence_reads_not_tls_as_no_handshake(tmp_path, which, target):
+    """SFH-9D ST6 (tls.py seen_as_tls): a single testssl answers rc 245 with its "doesn't seem to be a TLS/SSL enabled
+    server" row, and the file that would say whether nmap or httpx saw TLS on that port cannot be read at that moment.
+    Contract: the target is FAILED with NO_HANDSHAKE (counts failed 1, errors {NO_HANDSHAKE: 1}, skipped 0), never
+    SKIPPED "this service did not offer TLS": evidence it cannot read is not evidence of no TLS (fail closed to the
+    failed reading). A file bad from the start fails the stage in targets() before any call, so the case is a read that
+    fails after targets() read the file; the fake testssl breaks it during its call."""
+    ip, port = target.split(":")
+    if which == "versions":
+        (tmp_path / "versions.json").write_text(json.dumps({ip: {"ports": [
+            {"port": int(port), "proto": "tcp", "service": "https", "product": "", "version": "", "scripts": {},
+             "cert_sha1": None}], "hostscripts": {}}}))
+    else:
+        (tmp_path / "versions.json").write_text(json.dumps({ip: {"ports": [
+            {"port": int(port), "proto": "tcp", "service": "http", "product": "", "version": "", "scripts": {},
+             "cert_sha1": None}], "hostscripts": {}}}))
+        (tmp_path / "httpx.json").write_text(json.dumps({"url": f"https://{target}", "host": ip, "port": port,
+                                                         "scheme": "https", "status_code": 200}) + "\n")
+    calls: list[str] = []
+
+    def handler(tool, args, log):
+        assert tool == "testssl", tool
+        calls.append(args[-1])
+        (tmp_path / args[args.index("--jsonfile") + 1]).write_text(_rows(not_tls(target)))
+        _goes_bad_during_the_call(tmp_path, which)
+        return 245
+    guard = FakeGuard(tmp_path, handler=handler)
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL, scope=SCOPE))
+    assert calls == [target]
+    assert (result.counts["failed"], result.counts["skipped"]) == (1, 0), result.counts
+    assert result.counts["errors"] == {NO_HANDSHAKE: 1}

@@ -349,6 +349,45 @@ def test_a_budget_setting_it_cannot_read_caps_everything_and_skips(g, wire, monk
     assert all(d["tier"] == "leave_alone" for d in g.tier_record()["devices"])
 
 
+class CapBroke(RuntimeError):
+    """A guard failure with a type name no other code path writes (SFH-9D ST1, ST2)."""
+
+
+def test_a_cap_that_raises_on_an_unreadable_budget_is_recorded_not_swallowed(g, wire, monkeypatch):
+    """SFH-9D ST1 (fragile.py cap()): the budget cannot be read AND guard.cap_tiers raises. The stage still skips with
+    BAD_BUDGET and calls no other door (fail closed as today), but the result must say the cap failed: contract,
+    `result.counts["cap_failed"]` is a string naming the exception's type (CapBroke here); the type name only is needed,
+    so no raw exception text has to reach a page. Today the except clause drops it and the result is silent."""
+    build(g)
+    calls = spy(g, monkeypatch, fail=lambda name, a: CapBroke("audit write failed") if name == "cap_tiers" else None)
+    result = fragile.run(ctx_of(g, site=site_with(None)))
+    assert (result.state, result.reason) == ("skipped", fragile.BAD_BUDGET)
+    assert [c[0] for c in calls] == ["cap_tiers"]                       # no door after the failed cap
+    assert "CapBroke" in str(result.counts.get("cap_failed", "")), result.counts
+
+
+def test_a_tier_record_that_cannot_be_read_at_the_end_says_so_in_the_record(g, wire, monkeypatch):
+    """SFH-9D ST2 (fragile.py _counts()): guard.tier_record() works when the stage starts but raises when the record is
+    made at the end. Each device row then falls back to the tier it had before the reads; the run record must say it is
+    stale: contract, `counts[RECORD]["error"]` contains "tier record unreadable" and the exception's type name. The
+    devices list stays (the report still shows every device)."""
+    build(g)
+    real = g.tier_record
+    asked = []
+
+    def record_then_broken():
+        asked.append(1)
+        if len(asked) > 1:
+            raise CapBroke("lock gone")
+        return real()
+    monkeypatch.setattr(g, "tier_record", record_then_broken)
+    result = fragile.run(ctx_of(g))
+    record = result.counts[fragile.RECORD]
+    assert len(asked) >= 2 and isinstance(record.get("devices"), list) and record["devices"]
+    error = str(record.get("error", ""))
+    assert "tier record unreadable" in error and "CapBroke" in error, record.keys()
+
+
 def test_budget_minutes_default_and_value():
     assert fragile.budget_minutes(SimpleNamespace(site=None)) == 5                 # no site: T9's default
     assert fragile.budget_minutes(SimpleNamespace(site=SimpleNamespace())) == 5    # a site from before T9

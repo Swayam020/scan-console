@@ -235,3 +235,67 @@ def test_stage_https_only_is_a_named_skip(tmp_path):
     entries = json.loads((run / "login.json").read_text())["entries"]
     assert entries[0]["verdict"] == "skipped" and entries[0]["why"] == "no-web"
     assert res.state == "done"
+
+
+# --- SFH-9D ST3, ST4: an input the stage cannot read is said, never read as "nothing there" -------
+
+def _login_ctx(run, calls):
+    ctx = make_ctx(run)
+    ctx.login_read = True
+    ctx.guard.login_table = _table([_row()])
+    ctx.guard.loginread = lambda *a: (calls.append(a) or (_ok_answer(), loginread.WORKS))
+    return ctx
+
+
+def test_stage_an_unreadable_httpx_json_is_a_skip_not_zero_candidates(tmp_path):
+    """SFH-9D ST3 (login.py _candidates): httpx.json exists but cannot be read (OSError; here a directory in its place).
+    Contract: StageResult("skipped") whose reason contains "no web results", and no door call; today it is "done" with
+    candidates=0, which reads as "no default login works" for a check that never ran.
+    A MISSING httpx.json is not this case: parsers.jsonl reads a missing file as no rows (httpx writes no -o file when
+    it finds nothing), so it never reaches the OSError clause; it is left as it is and not pinned here."""
+    from scanengine.stages import login as login_stage
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "hosts.json").write_text("[]")
+    (run / "httpx.json").mkdir()                          # exists, but read_text raises IsADirectoryError
+    calls = []
+    res = login_stage.run(_login_ctx(run, calls))
+    assert calls == []
+    assert res.state == "skipped" and "no web results" in (res.reason or ""), res
+
+
+def test_stage_an_empty_readable_httpx_json_is_still_done_with_no_candidates(tmp_path):
+    """SFH-9D ST3 guard: an empty but readable httpx.json (the web stage ran and answered nothing) stays "done" with
+    0 candidates; only an unreadable file becomes the skip."""
+    from scanengine.stages import login as login_stage
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "hosts.json").write_text("[]")
+    (run / "httpx.json").write_text("")
+    calls = []
+    res = login_stage.run(_login_ctx(run, calls))
+    assert calls == []
+    assert res.state == "done" and res.counts["candidates"] == 0
+
+
+@pytest.mark.parametrize("hosts, unreadable", [
+    ("{not json", True),                                  # corrupt
+    ('{"ip": "192.0.2.10"}', True),                       # JSON, but not the list discover writes
+    (None, True),                                         # missing
+    ("[]", False),                                        # readable, no hosts: nothing to say
+], ids=["corrupt", "not-a-list", "missing", "readable"])
+def test_stage_unreadable_hosts_json_is_noted_in_the_counts(tmp_path, hosts, unreadable):
+    """SFH-9D ST4 (login.py _hints): hosts.json gives the MAC maker hints. When it cannot be read the stage may still run
+    on the web answers' own hints, but the counts must say the MAC hints were missing: contract,
+    `counts["hints_unreadable"] is True` for a corrupt file, a file that is not a JSON list, and a missing file; absent
+    or false for a readable one. Missing counts as unreadable by choice: discover always writes hosts.json (an empty list
+    when nothing is live, discover.py:206) and ports.py:134 cannot run without it, so a missing file in a run that
+    reached `login` is lost data, not "no hosts"."""
+    from scanengine.stages import login as login_stage
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "httpx.json").write_text(_httpx_row() + "\n")
+    if hosts is not None:
+        (run / "hosts.json").write_text(hosts)
+    res = login_stage.run(_login_ctx(run, []))
+    assert res.counts.get("hints_unreadable", False) is unreadable, res.counts

@@ -436,6 +436,28 @@ def test_an_unreadable_extra_xml_fails_closed_and_keeps_the_top_result(tmp_path)
         A: [22], B: [445], C: [3389], D: [80]}
 
 
+def test_a_missing_extra_xml_after_a_zero_exit_fails_closed(tmp_path):
+    """SFH-9D ST7 (ports.py _nmap_extra): nmap exits 0 but its -oX file is not there. nmap writes -oX even when it finds
+    nothing, so a missing file is a failed call (as discover reads it through nmap_problem, NEXT 231), never "found 0".
+    Contract: counts["extra_ports"] is a "failed: ..." string (not the count 0), the signature-port fallback applies,
+    and the 0 exit is not retried; the top-ports result stands."""
+    setup(tmp_path)
+
+    def handler(tool, args, log):
+        if log == "ports.log":
+            (tmp_path / "ports.xml").write_text(xml_for(TOP_FOUND))
+        return 0                                            # the extra call writes no -oX file
+    guard = FakeGuard(tmp_path, handler=handler)
+    result = run(tmp_path, guard, PROFILES["quick"], naabu=False)
+    assert len(extra_calls(guard)) == 1
+    said = result.counts["extra_ports"]
+    assert isinstance(said, str) and said.startswith("failed:"), result.counts
+    assert_fallback(result)
+    saved = json.loads((tmp_path / "ports.json").read_text())
+    assert {ip: [p["port"] for p in ps] for ip, ps in saved.items()} == {
+        A: [22], B: [445], C: [3389], D: [80]}
+
+
 @pytest.mark.parametrize("exc", [ports.Refused("refused"), OSError("cannot start")],
                          ids=["Refused", "OSError"])
 @pytest.mark.parametrize("naabu", [True, False])
