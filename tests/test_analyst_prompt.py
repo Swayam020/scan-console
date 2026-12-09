@@ -1,7 +1,12 @@
-"""M4b Task 2: the system prompt and the model client. No network: post is always a fake."""
+"""M4b Task 2: the system prompt and the model client. No network: a fake post, or a fake wire."""
+import email
+import http.client
+import io
 import json
+import socket
 import urllib.error
 import urllib.request
+import urllib.response
 
 import pytest
 
@@ -165,6 +170,82 @@ def test_a_redirect_from_the_model_endpoint_is_refused_as_an_analyst_error(monke
         error=analyst_prompt.Redirected(analyst_prompt.REDIRECT_REFUSED)))
     with pytest.raises(AnalystError, match="the model endpoint redirected; refused"):
         ask(CFG, [], post=analyst_prompt._post)
+
+
+OFF_SITE = "http://192.0.2.66/steal"            # where a hostile endpoint would send the key
+
+
+class FakeTransport(urllib.request.HTTPHandler):
+    """The wire under a real opener: it records each request and answers from a script, so the
+    real redirect handler decides what happens next. No socket is ever opened."""
+
+    def __init__(self, *answers):
+        super().__init__()
+        self.answers, self.seen = list(answers), []
+
+    def http_open(self, req):
+        self.seen.append((req.get_method(), req.full_url, req.get_header("Authorization")))
+        code, location = self.answers.pop(0)
+        msg = email.message_from_string(f"Location: {location}\n\n" if location else "\n",
+                                        _class=http.client.HTTPMessage)
+        resp = urllib.response.addinfourl(io.BytesIO(b"{}"), msg, req.full_url, code)
+        resp.msg = "fake"
+        return resp
+
+
+@pytest.fixture
+def no_socket(monkeypatch):
+    def refused(*_a, **_k):
+        raise AssertionError("a test opened a socket")
+    monkeypatch.setattr(socket, "create_connection", refused)
+    monkeypatch.setattr(socket.socket, "connect", refused)
+
+
+def _wire(monkeypatch, *answers) -> FakeTransport:
+    """The module's opener rebuilt the way `_opener` builds it, over the fake wire."""
+    wire = FakeTransport(*answers)
+    monkeypatch.setattr(analyst_prompt, "OPENER",
+                        urllib.request.build_opener(analyst_prompt._NoRedirect(), wire))
+    return wire
+
+
+def test_the_probe_goes_through_the_module_opener_when_no_post_is_given(monkeypatch):
+    """r1 MF2: `probe_response_format`'s default post is the no-redirect one (the CLI calls it with
+    the default), pinned without injecting `post`."""
+    opener = FakeOpener(error=analyst_prompt.Redirected(analyst_prompt.REDIRECT_REFUSED))
+    monkeypatch.setattr(analyst_prompt, "OPENER", opener)
+    with pytest.raises(analyst_prompt.Redirected):
+        analyst_prompt.probe_response_format(CFG)
+    assert [r.full_url for r, _ in opener.requests] == [f"{CFG.url}/chat/completions"]
+
+
+def test_ask_goes_through_the_module_opener_when_no_post_is_given(monkeypatch):
+    opener = FakeOpener(error=analyst_prompt.Redirected(analyst_prompt.REDIRECT_REFUSED))
+    monkeypatch.setattr(analyst_prompt, "OPENER", opener)
+    with pytest.raises(AnalystError, match="the model endpoint redirected; refused"):
+        ask(CFG, [])
+    assert [r.full_url for r, _ in opener.requests] == [f"{CFG.url}/chat/completions"]
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_the_probe_by_default_never_follows_a_redirect_off_site(monkeypatch, no_socket, tmp_path, code):
+    key = tmp_path / "key"
+    key.write_text("s3cret\n")
+    wire = _wire(monkeypatch, (code, OFF_SITE))
+    with pytest.raises(analyst_prompt.Redirected):
+        analyst_prompt.probe_response_format(
+            AnalystConfig(url=CFG.url, model=CFG.model, api_key_file=key))
+    assert wire.seen == [("POST", f"{CFG.url}/chat/completions", "Bearer s3cret")]   # no second
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_ask_by_default_never_follows_a_redirect_off_site(monkeypatch, no_socket, tmp_path, code):
+    key = tmp_path / "key"
+    key.write_text("s3cret\n")
+    wire = _wire(monkeypatch, (code, OFF_SITE))
+    with pytest.raises(AnalystError, match="the model endpoint redirected; refused"):
+        ask(AnalystConfig(url=CFG.url, model=CFG.model, api_key_file=key), [])
+    assert wire.seen == [("POST", f"{CFG.url}/chat/completions", "Bearer s3cret")]   # no second
 
 
 # --- a 400 to response_format: retry once without it (ANALYST-400) ------------------------------
