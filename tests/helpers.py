@@ -233,13 +233,16 @@ class FakeGuard:
         # The real guard's caller-side env_extra gates, mirrored so a stage test cannot pass a call
         # the real guard refuses on every host (NEXT 623a minor 3, minor 4). The later check on the
         # vetted argv (NEXT 637) has no fake counterpart: a fake has no tool or resolved paths.
-        from scanengine.guard import (ENV_EXTRA_REFUSAL, SECRET_IN_ARGV, env_extra_bad_names,
-                                      secret_leaks)
-        from scanengine.grammar import Refused
+        # NEXT 637-carry (a): an extra only for a tool whose real grammar is exactly a CredGrammar.
+        from scanengine.guard import (ENV_EXTRA_CRED_ONLY, ENV_EXTRA_REFUSAL, SECRET_IN_ARGV,
+                                      env_extra_bad_names, secret_leaks)
+        from scanengine.grammar import GRAMMARS, CredGrammar, Refused
         if env_extra_bad_names(env_extra):
             raise Refused(ENV_EXTRA_REFUSAL)
         if any(secret_leaks(args, env_extra, log_name)):
             raise Refused(SECRET_IN_ARGV)
+        if env_extra and type(GRAMMARS.get(tool)) is not CredGrammar:
+            raise Refused(ENV_EXTRA_CRED_ONLY)
         self.calls.append((tool, list(args)))
         self.exclusive.append(exclusive)
         if self.vet:

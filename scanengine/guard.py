@@ -230,8 +230,8 @@ from urllib.parse import urlsplit
 
 from scanengine.auditlog import append
 from scanengine.budget import FAMILY, Budget, Slot
-from scanengine.grammar import (GRAMMARS, NUCLEI_RAW_KEYS, PINNED_CONFIG_DIR, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar,
-                                Refused, call_names, probe_depth, vet_siem_ssh)
+from scanengine.grammar import (GRAMMARS, NUCLEI_RAW_KEYS, PINNED_CONFIG_DIR, TESTSSL_MASS_MAX_WAIT, CredGrammar,
+                                Ctx, Grammar, Refused, call_names, probe_depth, vet_siem_ssh)
 from scanengine.intensity import (DEFAULT_INTENSITY, KEYS, Intensity, clamp_to_ceiling, httpx_limits,
                                   naabu_rate, nmap_limits, nmap_lone_rate, nmap_max_rate,
                                   nuclei_rl, slots_of, tls_parallel_of)
@@ -245,6 +245,13 @@ from scanengine.stages import confirmed_only
 
 WINDOW_ENDED = "authorised window ended"   # engagement end or the free run's 8 h (D-24a)
 SECRET_IN_ARGV = "a value passed by environment appears in the arguments"
+# NEXT 637-carry NIT-2: a refusal whose own reason held this call's env value is audited with this
+# fixed text instead; it says the reason was withheld, never which part held the value.
+SECRET_IN_REASON = "the refusal's reason is withheld: it held a value passed by environment"
+# NEXT 637-carry MINOR-1 (a): only a call whose tool's grammar is exactly a CredGrammar may pass
+# env_extra. Every other tool's refusal text (a path the guard built, a targets-file host) was never
+# checked against a secret, so an extra is refused before any of it is built (allow-only).
+ENV_EXTRA_CRED_ONLY = "only a credential reader's call may pass values by environment"
 REDACTED = "<redacted>"          # what an argument holding such a value is audited as
 # `env_extra` may add, or unset, only names in the product's own namespace: anything else could
 # override the guard's scrubbing, its caps or its pinned config (NEXT 623a minor 3). The one
@@ -3110,8 +3117,18 @@ class Guard:
         """NEXT 637 MINOR-1: a refusal reason can name a path the guard built — a grammar's `--file
         must be exactly <run>/tls/targets.txt`, the templates root — and this call's env secret can
         be a substring of that path. Audited raw, the value would reach the log, so such a reason is
-        replaced by the fixed SECRET_IN_ARGV text; no raw text, no host text."""
-        return SECRET_IN_ARGV if any(secret_leaks([reason], env_extra)) else reason
+        replaced by the fixed SECRET_IN_REASON text (NIT-2: its own text, since the arguments were
+        clean); no raw text, no host text."""
+        return SECRET_IN_REASON if any(secret_leaks([reason], env_extra)) else reason
+
+    def _takes_env_extra(self, tool: str) -> bool:
+        """NEXT 637-carry MINOR-1 (a): True only when the tool's grammar is exactly a CredGrammar
+        (allow-only: no grammar, any other grammar or a subclass is False). Its refusal reasons hold
+        only the caller's own args, which `call` has already checked, or fixed text. So the raised
+        exception, which a stage turns into stage.reason, run.json and the report's notes, can name
+        no path or host the guard built. The exception text itself is not replaced: a value that is
+        a piece of that fixed text is withheld only from the audit line (`_refused_reason`)."""
+        return type(self.grammars.get(tool)) is CredGrammar
 
     def call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None, *,
              exclusive: bool = False,
@@ -3127,7 +3144,9 @@ class Guard:
         environment — the route a secret takes. FIRST, before any REFUSED line can record the raw
         args: a call whose arguments carry any such value is refused and the line keeps a
         placeholder, so a stage bug cannot put the secret in the audit log or on the command line.
-        An `env_extra` key outside `SCAN_[A-Z0-9_]+` is refused first, by name only."""
+        An `env_extra` key outside `SCAN_[A-Z0-9_]+` is refused first, by name only. Then any
+        non-empty env_extra (a value, an empty value or an unset) on a tool whose grammar is not
+        exactly a CredGrammar is refused with ENV_EXTRA_CRED_ONLY, before the vet (NEXT 637-carry)."""
         leaks = secret_leaks(args, env_extra, log_name)
         redacted = [REDACTED if leak else a for a, leak in zip(args, leaks[:len(args)], strict=True)]
         bad = env_extra_bad_names(env_extra)
@@ -3139,6 +3158,10 @@ class Guard:
             self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
                          "reason": SECRET_IN_ARGV})
             raise Refused(SECRET_IN_ARGV)
+        if env_extra and not self._takes_env_extra(tool):
+            self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
+                         "reason": ENV_EXTRA_CRED_ONLY})
+            raise Refused(ENV_EXTRA_CRED_ONLY)
         return self._call(tool, args, log_name, timeout, exclusive=exclusive, quiet_gate=True,
                           env_extra=env_extra)
 
