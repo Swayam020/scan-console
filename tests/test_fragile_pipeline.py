@@ -144,8 +144,8 @@ def test_no_tier_sources_skips_before_any_budget_check(tmp_path, monkeypatch, bu
 
 def test_tier_sources_that_cannot_be_read_are_not_none_and_the_budget_still_caps(tmp_path, monkeypatch):
     """SHOULD-4's early skip is for sources that are exactly None; a guard whose `tier_sources` raises is not known to
-    have none, so the gate goes on to the budget checks: a short budget caps the plan to leave_alone and the run is
-    partial, as before the fix (fail closed: narrow, never the quiet skip)."""
+    have none: the read that raises is a budget the gate cannot judge, so the plan is capped to leave_alone and the run
+    is partial (fail closed: narrow, never the quiet skip)."""
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
     g = make_guard(tmp_path)
     real = type(g)
@@ -170,6 +170,7 @@ def test_tier_sources_that_cannot_be_read_are_not_none_and_the_budget_still_caps
     state, seen = run(tmp_path, g, budget_s=415, ssh_stage=ssh_arms)
     st = state.stages["fragile"]
     assert st.state == "skipped" and st.reason.startswith("time budget:") and "fragile" not in seen
+    assert "could not be judged (RuntimeError)" in st.reason
     assert "fragile" in budget_skipped(state) and state.state == "partial"
     assert [x["max_tier"] for x in audit(tmp_path) if x.get("result") == "CAPPED"] == ["leave_alone"]
 

@@ -583,6 +583,9 @@ def _tiers_on(guard) -> bool:
         return False
 
 
+_UNREAD = object()       # _fragile_gate: a guard without `tier_sources` (not None: the budget checks follow)
+
+
 def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> str | None:
     """NEXT 343 T8 (spec v6 §5.3, §5.4; I5, I17): why the `fragile` stage does not start, or None. In this order, after the
     Stop check, the auto-fragile block and DEPENDS: tiers off (`guard.tiers_on` not exactly True, or it raises) is SHADOW
@@ -593,21 +596,18 @@ def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> 
     not read leaves the run partial too, never "done"). T11 spec review SHOULD-4: a guard given no tier sources (exactly
     None: a site with no fragile mode, leave-alone, or settings that did not read) has no tier plan and the stage would
     touch nothing, so it is the stage's own NO_SOURCES skip before any budget is asked: no cap, no record, no budget
-    prefix, the run not made partial. A `tier_sources` that cannot be read is not None: it goes on to the budget checks,
-    which cap (narrow-only). Never raises."""
+    prefix, the run not made partial. A `tier_sources` that is missing is not None (the budget checks follow as before),
+    and one whose read raises is a budget that cannot be judged (capped, partial; fail closed). Never raises."""
     from scanengine.stages import fragile
     if not _tiers_on(ctx.guard):
         return fragile.SHADOW
-    try:
-        no_sources = ctx.guard.tier_sources is None
-    except Exception:  # broad: fail closed: sources it cannot read are not "none"; the budget checks below cap
-        no_sources = False
-    if no_sources:
-        return fragile.NO_SOURCES
     minutes = None
     why: str | None = None
     left_out: str = ""
     try:
+        # SHOULD-4: exactly None only; a missing attribute is not None, and a read that raises is the except below
+        if getattr(ctx.guard, "tier_sources", _UNREAD) is None:
+            return fragile.NO_SOURCES
         minutes = fragile.budget_minutes(ctx)
         if minutes is None:
             # review r0 nit 2: a setting that did not read is a stage left out like a time-budget skip, so the run is
