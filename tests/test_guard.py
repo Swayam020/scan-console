@@ -416,6 +416,20 @@ def test_fake_guard_refuses_a_secret_in_the_arguments_like_the_real_one(tmp_path
     assert g.calls == [] and g.logs == []
 
 
+def test_fake_guard_refuses_env_extra_on_a_tool_that_is_no_credential_reader(tmp_path):
+    """NEXT 637-carry (a), mirrored: the real guard refuses any non-empty env_extra unless the tool's
+    grammar is a CredGrammar, so a stage test on FakeGuard must not pass such a call either."""
+    import scanengine.guard as guard_mod
+    g = FakeGuard(tmp_path)
+    for extra in ({PW_ENV: "x"}, {PW_ENV: ""}, {PW_ENV: None}):
+        with pytest.raises(Refused) as caught:
+            g.call("nmap", ["192.0.2.5"], "a.log", env_extra=extra)
+        assert str(caught.value) == guard_mod.ENV_EXTRA_CRED_ONLY
+    assert g.calls == [] and g.logs == []
+    g.call("winreg-inv", ["--target", "192.0.2.5"], "w.log", env_extra={PW_ENV: "x"})
+    assert [tool for tool, _ in g.calls] == ["winreg-inv"]
+
+
 def test_fake_guard_refuses_an_env_name_outside_the_product_namespace(tmp_path):
     g = FakeGuard(tmp_path)
     with pytest.raises(Refused, match="environment variable the guard did not allow"):
