@@ -199,8 +199,9 @@ from scanengine import (accuracy as accuracy, analyst as analyst, devname as dev
                         report_vulns as report_vulns, rulestats as rulestats)
 from scanengine import (authorisation, authority, baseline, cdn, doctor, engagement, engineversion,
                         environment, estimate, hostscope, inventory, loadavg, onboarding, oui, purge,
-                        purge_delete, report, prestart, resolve, scopeprop, siem, startrecord, tools, vulns)
+                        purge_delete, report, prestart, resolve, scopeprop, siem, tools, vulns)
 from scanengine import exceptions as site_exceptions
+from scanengine import startrecord
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.authority import effective_time_budget
 from scanengine.grammar import Ctx
