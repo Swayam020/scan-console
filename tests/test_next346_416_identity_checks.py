@@ -28,8 +28,10 @@ TGI = "http/technologies/huggingface-tei-tgi-detect.yaml"
 LLAMACPP = "http/technologies/llamacpp-detect.yaml"
 PROM_UNAUTH = "http/misconfiguration/prometheus/prometheus-unauth.yaml"
 PROM_FLAGS = "http/misconfiguration/prometheus/prometheus-flags.yaml"
+# NEXT 564b: a Kubernetes API server answers / with a 401/403 JSON (no tech for httpx, no tag for Pass B); one GET /version
+K8S_VERSION = "http/technologies/kubernetes/kubernetes-version.yaml"
 NEW_AI = (VLLM, TGI, LLAMACPP)
-IDENTITY = (*NEW_AI, PROM_UNAUTH, PROM_FLAGS)
+IDENTITY = (*NEW_AI, PROM_UNAUTH, PROM_FLAGS, K8S_VERSION)
 # matchers that need `"status": "success"` with a space (and, for -config, a colon after it): Prometheus answers compact
 # JSON, so [J] they cannot match it; listing them would spend a request per service on nothing (trace, "Which template")
 DEAD = ("http/misconfiguration/prometheus/prometheus-config.yaml",
@@ -51,13 +53,22 @@ def test_the_monitoring_list_is_the_two_prometheus_api_checks_and_not_the_dead_o
         assert rel not in _a.PASS_A_MONITORING and rel not in pass_a_template_paths()
 
 
+def test_the_platform_list_is_the_kubernetes_version_check_alone():
+    """NEXT 564b: its own explicit list (not monitoring, not AI), and nothing else from the kubernetes dirs: no kubelet or
+    kube-api file rides along (a whole-dir inclusion would)."""
+    assert _a.PASS_A_PLATFORM == (K8S_VERSION,)
+    assert K8S_VERSION not in _a.PASS_A_MONITORING and K8S_VERSION not in _a.PASS_A_AI
+    assert not any(rel.startswith("http/technologies/kubernetes/") and rel != K8S_VERSION
+                   for rel in pass_a_template_paths())
+
+
 def test_the_full_list_carries_every_identity_check():
     """today (and the scale fallback): main's one -t list, now with the identity checks, in list order."""
     paths = pass_a_template_paths()
     for rel in IDENTITY:
         assert rel in paths, rel
     assert paths == [*_a.PASS_A_EXPOSURE_DIRS, *_a.PASS_A_API_DOCS, *_a.PASS_A_GENERIC_MISCONFIG, *_a.PASS_A_AI,
-                     *_a.PASS_A_MONITORING]
+                     *_a.PASS_A_MONITORING, *_a.PASS_A_PLATFORM]
 
 
 def _plant(root, rel, tags):
@@ -120,6 +131,7 @@ TABLE = {
     "192.0.2.13": [(29090, "http", False)],       # Prometheus 3.x: bare 302 to /query
     "192.0.2.14": [(30001, "https", True)],       # Prometheus 2.x behind TLS: bare 302 to /graph
     "192.0.2.15": [(18429, "http", False)],       # a vmagent-style scraper: 200 HTML, no tech
+    "192.0.2.16": [(16443, "https", True)],       # a Kubernetes API server: 401 JSON at / to an anonymous caller
     "192.0.2.50": [(18001, "http", False)],       # fragile, and saying exactly what .10 says
 }
 # what httpx writes for each (status, content type, server, location, tech); none of it names the product
@@ -130,6 +142,7 @@ SAYS = {
     "192.0.2.13": (302, "text/html; charset=utf-8", None, "/query", []),
     "192.0.2.14": (302, "text/html; charset=utf-8", None, "/graph", []),
     "192.0.2.15": (200, "text/html", None, None, []),
+    "192.0.2.16": (401, "application/json", None, None, []),
     "192.0.2.50": (404, "application/json", "uvicorn", None, ["Python", "Uvicorn"]),
 }
 
@@ -143,10 +156,13 @@ def _ts(args):
 
 
 class Vendors:
-    """httpx answers each URL as its vendor would (SAYS); nuclei records its argv and finds nothing."""
+    """httpx answers each URL as its vendor would (`says`, default SAYS); nuclei records its argv and finds nothing,
+    except that a template of `hits` handed over by -t answers each -u of that call with hits[template](url)."""
 
-    def __init__(self, run_dir):
+    def __init__(self, run_dir, says=None, hits=None):
         self.run_dir = run_dir
+        self.says = SAYS if says is None else says
+        self.hits = hits or {}
         self.httpx: list[list[str]] = []
         self.nuclei: list[list[str]] = []
 
@@ -159,7 +175,7 @@ class Vendors:
             rows = []
             for u in urls:
                 parts = urlsplit(u)
-                status, ctype, server, location, tech = SAYS[parts.hostname]
+                status, ctype, server, location, tech = self.says[parts.hostname]
                 row = {"url": u, "input": u, "host": parts.hostname, "port": str(parts.port), "scheme": parts.scheme,
                        "status_code": status, "content_type": ctype, "tech": tech,
                        "hash": {"body_sha256": "b" * 64},
@@ -173,16 +189,16 @@ class Vendors:
             out.write_text("".join(rows))
             return 0
         self.nuclei.append(list(args))
-        out.write_text("")
+        out.write_text("".join(self.hits[t](u) + "\n" for t in _ts(args) if t in self.hits for u in urls))
         if not nuclei_pass_b(args):
             (self.run_dir / log).parent.mkdir(parents=True, exist_ok=True)
             (self.run_dir / log).write_text(stats_line(10 * len(urls)))
         return 0
 
 
-def _run(tmp_path, intensity):
-    versions_json(tmp_path, TABLE)
-    play = Vendors(tmp_path)
+def _run(tmp_path, intensity, table=TABLE, **vendors):
+    versions_json(tmp_path, table)
+    play = Vendors(tmp_path, **vendors)
     guard = FakeGuard(tmp_path, handler=play)
     ctx = make_ctx(tmp_path, guard, scope=SCOPE, profile={"nuclei": True}, tools=tool_infos("nuclei", "httpx"),
                    intensity=intensity, templates_dir=pass_tree(tmp_path / "tpl"), target_range="192.0.2.0/24")
@@ -207,6 +223,38 @@ def test_a_fragile_host_saying_the_same_gets_no_probe_at_all(tmp_path, intensity
     play, _result = _run(tmp_path, intensity)
     every = [u for a in (*play.httpx, *play.nuclei) for u in _urls(a)]
     assert every and not any(urlsplit(u).hostname == "192.0.2.50" for u in every)
+
+
+# NEXT 564b end to end: a Kubernetes API on 6443 whose root gives httpx a 401 JSON and no tech, beside a fragile host saying
+# the same. nuclei answers kubernetes-version only when a call hands that template over (-t), as the real one would.
+K8S_TABLE = {"192.0.2.10": [(6443, "https", True)], "192.0.2.50": [(6443, "https", True)]}
+K8S_SAYS = {ip: (401, "application/json", None, None, []) for ip in K8S_TABLE}
+
+
+def _k8s_answer(url):
+    from test_next403_end_of_life import k8s
+    parts = urlsplit(url)
+    return k8s(parts.hostname, "v1.27.3", port=str(parts.port))
+
+
+@pytest.mark.parametrize("intensity", [SCALE, TODAY], ids=["scale", "today"])
+def test_a_kubernetes_api_naming_no_tech_yields_its_end_of_life_finding(tmp_path, intensity):
+    """The web stage hands kubernetes-version to the confirmed service's Pass A call; its extracted v1.27.3 reaches
+    nuclei.jsonl and analyse reads it against the pinned eol table (run start injected: 2026-12-01, so 1.27's 2024-07-16
+    is over 365 days back: high). The fragile twin is never asked, so it is in no finding."""
+    from test_next403_end_of_life import mine, run_all
+    from vuln_fixture import vport
+
+    (tmp_path / "web").mkdir()
+    _play, result = _run(tmp_path / "web", intensity, table=K8S_TABLE, says=K8S_SAYS,
+                        hits={K8S_VERSION: _k8s_answer})
+    assert result.state == "done", result.reason
+    lines = (tmp_path / "web" / web.MERGED_JSONL).read_text().splitlines()
+    hosts = {ip: [vport(6443, "https", "", "", [])] for ip in K8S_TABLE}
+    _run_dir, data = run_all(tmp_path / "analyse", lines, hosts=hosts)
+    f = mine(data)["end-of-life:kubernetes-1.27"]
+    assert [d["id"] for d in f["devices"]] == ["192.0.2.10"]
+    assert f["severity"] == "high" and "v1.27.3" in f["action"] and "2024-07-16" in f["action"]
 
 
 @pytest.mark.parametrize("intensity", [SCALE, TODAY], ids=["scale", "today"])
@@ -239,13 +287,17 @@ def test_an_identity_check_on_the_guards_exclusion_list_is_not_handed_over(tmp_p
 # --- the carry: a baseline from before the identity checks is no baseline ------------------------------------------
 
 def test_both_pass_a_rules_moved_so_no_older_baseline_is_carried():
-    """A carried service skips Pass A for up to 7 days; without the bump it would skip the new checks too."""
-    assert _a.PASS_A_RULE == "A-recommended/v11"
-    assert webcarry.PASS_A_SPLIT_RULE == "A-recommended/v12"
+    """A carried service skips Pass A for up to 7 days; without the bump it would skip the new checks too
+    (NEXT 346/416: v9 -> v11, v10 -> v12; NEXT 564b kubernetes-version: v11 -> v13, v12 -> v14)."""
+    assert _a.PASS_A_RULE == "A-recommended/v13"
+    assert webcarry.PASS_A_SPLIT_RULE == "A-recommended/v14"
 
 
-@pytest.mark.parametrize("old,new", [("A-recommended/v9", "A-recommended/v11"),
-                                     ("A-recommended/v10", "A-recommended/v12")], ids=["full", "split"])
+@pytest.mark.parametrize("old,new", [("A-recommended/v9", "A-recommended/v13"),
+                                     ("A-recommended/v10", "A-recommended/v14"),
+                                     ("A-recommended/v11", "A-recommended/v13"),
+                                     ("A-recommended/v12", "A-recommended/v14")],
+                         ids=["full-416", "split-416", "full-564b", "split-564b"])
 def test_a_baseline_under_the_old_rule_is_refused(tmp_path, old, new):
     from test_webcarry import NUCLEI, SCOPE as CARRY_SCOPE, TPL, current, hx, make_run
     from scanengine.nuclei_pass_b import PASS_B_AS_RULE

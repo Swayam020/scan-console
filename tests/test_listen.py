@@ -168,6 +168,84 @@ def test_a_bad_hint_table_gives_no_hints_at_all(raw, needle):
     assert any(needle in error for error in errors), errors
 
 
+# NEXT 644: what the office announced and the listener heard. (services, TXT strings, class, rule id); names are made up.
+SEEN_SHIPPED = [
+    (("_raop._tcp.local",), (), "other", "apple-device"),
+    (("_companion-link._tcp.local",), (), "other", "apple-device"),
+    (("_device-info._tcp.local",), ("model=Mac99,1",), "other", "apple-device-model"),
+    (("_device-info._tcp.local",), ("model=iPad99,1",), "other", "apple-device-model"),
+    (("_device-info._tcp.local",), ("model=AppleTV99,1",), "other", "apple-device-model"),
+    (("_airplay._tcp.local",), ("model=AudioAccessory99,1",), "other", "apple-device-model"),
+    (("_device-info._tcp.local",), ("model=iPAD99,1",), "other", "apple-device-model"),    # any case
+    (("_googlecast._tcp.local",), ("md=Cast-Unit",), "tv", "media-cast"),
+    (("_airplay._tcp.local",), ("model=Speaker-XYZ",), "tv", "media-cast"),
+    (("_airplay._tcp.local",), (), "tv", "media-cast"),
+    (("_psia._tcp.local",), (), "camera", "camera-service"),
+    (("_onvif._tcp.local",), (), "camera", "camera-service"),
+    (("_ipps._tcp.local",), (), "printer", "printer-service"),
+    (("_uscan._tcp.local",), (), "printer", "printer-service"),
+    (("_uscans._tcp.local",), (), "printer", "printer-service"),
+    (("_ipp._tcp.local",), (), "printer", "printer-service"),
+]
+
+
+# Ordering: (instance name, services, TXT, class, rule id). The first rule wins, so these pin the table's order.
+SEEN_ORDER = [
+    ("Alice-iPhone", ("_raop._tcp.local",), (), "phone", "phone-apple"),
+    ("Unit-A", ("_ipp._tcp.local",), ("model=Mac99,1",), "printer", "printer-service"),
+    ("Unit-A", ("_psia._tcp.local", "_airplay._tcp.local"), (), "camera", "camera-service"),
+    ("Unit-A", ("_googlecast._tcp.local", "_raop._tcp.local"), (), "tv", "media-cast"),
+    ("Unit-A", ("_airplay._tcp.local", "_raop._tcp.local"), ("model=Speaker-XYZ",), "tv", "media-cast"),
+    ("Unit-A", ("_airplay._tcp.local", "_raop._tcp.local"), ("model=AppleTV99,1",), "other", "apple-device-model"),
+]
+
+
+def heard(services, txt=(), name="Unit-A"):
+    """The listener's own record shape: an mDNS answer from a documentation address, decoded by listendecode."""
+    records = [rr(label(svc), 12, label(f"{name}.{svc}")) for svc in services]
+    records += [rr(label(f"{name}.{services[0]}"), 16, bytes([len(t)]) + t.encode()) for t in txt]
+    frame = udp_frame(SRC, 5353, 5353, mdns_answer(records), dst_ip="224.0.0.251")
+    result = listendecode.decode_bytes(pcap([frame]), targets=frozenset({SRC}))
+    assert len(result.facts) == 1
+    rules, errors = listen.load_hints(CONFIG / "seen-hints.yml")
+    assert errors == ()
+    return listen.match_hint(rules, result.facts[0])
+
+
+@pytest.mark.parametrize("services, txt, cls, rule_id", SEEN_SHIPPED)
+def test_shipped_hints_name_what_the_listener_heard(services, txt, cls, rule_id):
+    hit = heard(services, txt)
+    assert hit is not None and (hit.cls, hit.id) == (cls, rule_id)
+
+
+@pytest.mark.parametrize("name, services, txt, cls, rule_id", SEEN_ORDER)
+def test_shipped_hint_order_gives_the_first_rule(name, services, txt, cls, rule_id):
+    hit = heard(services, txt, name)
+    assert hit is not None and (hit.cls, hit.id) == (cls, rule_id)
+
+
+@pytest.mark.parametrize("model", ["model=Unit-XYZ", "model=MacroDevice", "model=Machine-7", "model=WatchGuard-T20",
+                                   "model=Watchdog", "model=xmodel=Mac1,1", "xmodel=Mac1,1", "model=Mac1"])
+def test_a_model_that_is_not_apples_says_nothing(model):
+    assert heard(("_device-info._tcp.local",), (model,)) is None
+
+
+@pytest.mark.parametrize("services", [(), ("_device-info._tcp.local",), ("_http._tcp.local",),
+                                      ("_workstation._tcp.local",)])
+def test_shipped_hints_say_nothing_without_a_matching_announcement(services):
+    rules, _ = listen.load_hints(CONFIG / "seen-hints.yml")
+    assert listen.match_hint(rules, listendecode.Fact(ip=SRC, source="mdns", services=services)) is None
+
+
+def test_seenview_accepts_every_class_and_id_the_shipped_table_gives(tmp_path):
+    rules, _ = listen.load_hints(CONFIG / "seen-hints.yml")
+    pairs = {(rule.cls, rule.id) for rule in rules}
+    devices = [{"id": f"192.0.2.{i}", "ips": [f"192.0.2.{i}"], "role": "unknown"} for i in range(len(pairs))]
+    rows = [{"ip": d["id"], "class": c, "rule": r, "arp": False} for d, (c, r) in zip(devices, sorted(pairs))]
+    seenview.attach(devices, rows)
+    assert [(d["seen"]["class"], d["seen"]["rule"]) for d in devices] == sorted(pairs)
+
+
 def test_hint_tokens_are_whole_words_case_folded_and_survive_scrub():
     raw = {"seen": [{"id": "phone", "class": "phone", "words": "w", "when": {"name_token_any": ["iphone"]}}]}
     rules, errors = listen.parse_hints(raw)
