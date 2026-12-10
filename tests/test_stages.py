@@ -921,11 +921,14 @@ def test_tls_maps_nmap_services_to_documented_starttls_protocols(tmp_path):
     guard = play_testssl(tmp_path)
     result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
     got = {a[-1]: _starttls_of(a) for _, a in guard.calls}
+    # 353-S2 r1 (SR 1): an xmpp ADDRESS target is skipped (testssl needs the XMPP domain, and the forced --nodns min
+    # leaves it none); a name target still gets --starttls xmpp (test_tls_parallel 353s2 xmpp tests)
     assert got == {"192.0.2.5:25": "smtp", "192.0.2.5:587": "smtp", "192.0.2.5:143": "imap",
-                   "192.0.2.5:110": "pop3", "192.0.2.5:21": "ftp", "192.0.2.5:5222": "xmpp",
+                   "192.0.2.5:110": "pop3", "192.0.2.5:21": "ftp",
                    "192.0.2.5:5432": "postgres", "192.0.2.5:3306": "mysql"}
     vet_calls(guard)
-    assert result.state == "done" and result.counts["checked"] == 8
+    assert result.state == "done" and result.counts["checked"] == 7 and result.counts["skipped"] == 1
+    assert result.counts["skip_reasons"] == ["192.0.2.5:5222 not checked: XMPP STARTTLS needs the server's domain name"]
 
 
 def test_tls_unknown_starttls_service_is_skipped_not_failed(tmp_path):

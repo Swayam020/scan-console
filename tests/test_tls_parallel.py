@@ -16,7 +16,7 @@ from scanengine.budget import FAMILY, Budget
 from scanengine.grammar import GRAMMARS, Ctx, mass_line, mass_targets_path
 from scanengine.guard import Guard, QuietRefused, _call_ips
 from scanengine.intensity import SCALE, TODAY, Intensity
-from scanengine.stages import tls
+from scanengine.stages import QUIET, tls
 from test_stages import (CDN, CDN_IP, SCANPROBLEM_ONLY, TESTSSL_JSON, name_tls_ctx, play_testssl,
                          versions_json)
 
@@ -1002,3 +1002,322 @@ def test_353s2_single_argv_never_reads_for_a_name(tmp_path):
     """Fail closed at the argv builder too: a name call never carries the read, whatever the caller asks."""
     argv = tls._single_argv("tls/x", "192.0.2.3", 443, None, CDN, certread=True)
     assert "--server-defaults" not in argv and argv[-1] == f"{CDN}:443"
+
+
+# --- 353-S2 fix round r1 ------------------------------------------------------------------------------------------------
+
+def _s2_cert_body(key="RSA 1024 bits (exponent is 65537)", not_after="2025-01-01 00:00"):
+    """TESTSSL_JSON plus hostCert#1's rows as testssl 3.2.5 writes them under --server-defaults."""
+    rows = json.loads(TESTSSL_JSON)
+    rows += [{"id": "cert_notBefore", "severity": "INFO", "finding": "2024-01-01 00:00"},
+             {"id": "cert_notAfter", "severity": "INFO", "finding": not_after},
+             {"id": "cert_keySize", "severity": "INFO", "finding": key},
+             {"id": "cert_caIssuers", "severity": "INFO", "finding": "selfsigned"}]
+    return json.dumps(rows)
+
+
+S2_WEAK = {"not_before": "2024-01-01T00:00:00Z", "not_after": "2025-01-01T00:00:00Z", "key_type": "rsa", "key_bits": 1024,
+           "self_signed": True}
+
+
+def test_353s2_the_mass_path_lands_a_cert_read_in_tls_json_and_counts_what_came_back(tmp_path):
+    """PTA 1-2, SFH 3, on the default (mass) path: the gap target's certificate lands in tls.json "certs"; the held port's
+    identical body does not (no read on its line); the issues count leaves "certs" out. Of the 5 chosen reads, 2 came back
+    with a certificate (certs_kept), 1 of them whole (certread_whole: an end date and a key certs can judge), 3 came back
+    with none (certread_lost)."""
+    s2_run(tmp_path)
+    guard, seen = play_mass(tmp_path, bodies={"192.0.2.6:8443": _s2_cert_body(), "192.0.2.5:443": _s2_cert_body(),
+                                              "192.0.2.5:389": _s2_cert_body(key="GOST 256 bits")})
+    result = run_mass(tmp_path, guard, seen)
+    assert seen.get("targets") and len(guard.calls) == 1 and guard.calls[0][0] == "testssl-mass"
+    saved = json.loads((tmp_path / "tls.json").read_text())
+    assert saved["certs"] == [{"ip": "192.0.2.5", "port": 389, "cert": S2_WEAK | {"key_type": "", "key_bits": None}},
+                              {"ip": "192.0.2.6", "port": 8443, "cert": S2_WEAK}]
+    assert result.counts["issues"] == sum(len(v) for k, v in saved.items() if k != "certs") > 0
+    c = result.counts
+    assert (c["certread_targets"], c["certs_kept"], c["certread_whole"], c["certread_lost"]) == (5, 2, 1, 3)
+
+
+def _stalling_guard(tmp_path, stall, retry="answer"):
+    """Sequential fake testssl: a target in `stall` runs out of time on its first call; its one retry (`<stem>.retry.json`)
+    answers, times out ("timeout") or meets the quiet gate ("quiet"). Every other call answers TESTSSL_JSON with a cert."""
+    def handler(tool, args, log):
+        assert tool == "testssl", tool
+        out = Path(args[args.index("--jsonfile") + 1])
+        is_retry = out.name.endswith(".retry.json")
+        if args[-1] in stall and (not is_retry or retry == "timeout"):
+            raise subprocess.TimeoutExpired(["testssl"], 300)
+        if args[-1] in stall and retry == "quiet":
+            raise QuietRefused(f"{args[-1]}: the device is quiet: no further checks")
+        (out if out.is_absolute() else tmp_path / out).write_text(_s2_cert_body())
+        return 0
+    return FakeGuard(tmp_path, handler=handler)
+
+
+def _gap_and_held(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True)], "192.0.2.6": [(8443, "https", False)]})
+
+
+def test_353s2_a_sequential_cert_read_that_times_out_is_retried_once_without_the_read(tmp_path):
+    """SFH 2 (spec v2 b): a cert-read target that runs out of time on the sequential path gets ONE retry, today's argv
+    (no -S) into <stem>.retry.json, counted as the mass path counts it (retried, recovered). Its answer is checked; the
+    retry never reads, so no certificate lands and the read is counted lost."""
+    _gap_and_held(tmp_path)
+    guard = _stalling_guard(tmp_path, {"192.0.2.6:8443"})
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
+    calls = [a for _t, a in guard.calls if a[-1] == "192.0.2.6:8443"]
+    assert calls == [tls._single_argv("tls/192.0.2.6_8443", "192.0.2.6", 8443, None, None, certread=True),
+                     tls._single_argv("tls/192.0.2.6_8443.retry", "192.0.2.6", 8443, None, None)]
+    assert "--server-defaults" in calls[0] and "--server-defaults" not in calls[1]
+    assert guard.logs[-1] == "tls/192.0.2.6_8443.retry.log" and set(guard.timeouts) == {tls.TARGET_TIMEOUT}
+    c = result.counts
+    assert result.state == "done" and (c["checked"], c["failed"], c["retried"], c["recovered"]) == (2, 0, 1, 1)
+    assert "errors" not in c and (c["certread_targets"], c["certs_kept"], c["certread_lost"]) == (1, 0, 1)
+    saved = json.loads((tmp_path / "tls.json").read_text())
+    assert saved["192.0.2.6"] and "certs" not in saved
+
+
+def test_353s2_a_sequential_cert_read_whose_retry_also_times_out_is_failed_with_the_timeout_name(tmp_path):
+    _gap_and_held(tmp_path)
+    guard = _stalling_guard(tmp_path, {"192.0.2.6:8443"}, retry="timeout")
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
+    assert [a[-1] for _t, a in guard.calls].count("192.0.2.6:8443") == 2              # once, then its one retry
+    c = result.counts
+    assert (c["checked"], c["failed"], c["retried"]) == (1, 1, 1) and "recovered" not in c
+    assert c["errors"] == {tls.TARGET_TIMED_OUT: 1}
+
+
+def test_353s2_a_sequential_target_without_the_read_that_times_out_is_failed_with_the_timeout_name_and_no_retry(tmp_path):
+    """SFH 2: every sequential timeout names itself; a target that carried no read already had a testssl to itself and
+    today's argv, so it is not retried."""
+    _gap_and_held(tmp_path)
+    guard = _stalling_guard(tmp_path, {"192.0.2.5:443"})
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
+    assert [a[-1] for _t, a in guard.calls].count("192.0.2.5:443") == 1
+    c = result.counts
+    assert (c["checked"], c["failed"]) == (1, 1) and c["errors"] == {tls.TARGET_TIMED_OUT: 1}
+    assert "retried" not in c and "recovered" not in c
+
+
+def test_353s2_a_name_target_that_times_out_is_failed_with_the_timeout_name_and_no_retry(tmp_path):
+    versions_json(tmp_path, {CDN_IP: [(443, "https", False)]})
+    names = ((CDN, (CDN_IP,)),)
+    guard = _stalling_guard(tmp_path, {f"{CDN}:443"})
+    result = tls.run(name_tls_ctx(tmp_path, guard, names, intensity=SEQUENTIAL))
+    assert len(guard.calls) == 1 and "--server-defaults" not in guard.calls[0][1]
+    assert result.counts["errors"] == {tls.TARGET_TIMED_OUT: 1} and "retried" not in result.counts
+
+
+def test_353s2_a_sequential_cert_read_retry_the_quiet_gate_refuses_is_not_checked_not_failed(tmp_path):
+    """The retry is a one-target call: the quiet gate's refusal there is "not checked" (a quiet row), never a failure and
+    never a second retry, as on the mass path."""
+    _gap_and_held(tmp_path)
+    guard = _stalling_guard(tmp_path, {"192.0.2.6:8443"}, retry="quiet")
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
+    assert [a[-1] for _t, a in guard.calls].count("192.0.2.6:8443") == 2
+    c = result.counts
+    assert (c["checked"], c["failed"]) == (1, 0) and "errors" not in c and "retried" not in c
+    assert c["not_checked"] == [{"item": "192.0.2.6", "why": QUIET}]
+
+
+def test_353s2_a_sequential_cert_read_already_quiet_before_its_retry_gets_no_retry(tmp_path):
+    """A mark that lands between the timed-out call and its retry: no retry call, a quiet row (as the mass path's)."""
+    _gap_and_held(tmp_path)
+    guard = _stalling_guard(tmp_path, {"192.0.2.6:8443"})
+    real = guard.handler
+
+    def handler(tool, args, log):
+        try:
+            return real(tool, args, log)
+        except subprocess.TimeoutExpired:
+            guard.quiet = frozenset({"192.0.2.6"})
+            raise
+    guard.handler = handler
+    guard.quiet_set = lambda: getattr(guard, "quiet", frozenset())
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
+    assert [a[-1] for _t, a in guard.calls].count("192.0.2.6:8443") == 1
+    c = result.counts
+    assert (c["checked"], c["failed"]) == (1, 0) and "retried" not in c and "errors" not in c
+    assert c["not_checked"] == [{"item": "192.0.2.6", "why": QUIET}]
+
+
+def test_353s2_a_lone_round_cert_read_that_times_out_in_a_mass_run_is_retried_without_the_read(tmp_path):
+    """SFH 2 on the commonest sequential case: under `scale` a host's 2nd TLS port, when the other hosts have one, is a
+    lone round run on the sequential path. Its timed-out read is retried without -S and counted with the batch's own."""
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True), (8443, "https", False)],
+                             "192.0.2.6": [(443, "https", True)]})
+    guard, seen = play_mass(tmp_path)
+    mass = guard.handler
+    single = _stalling_guard(tmp_path, {"192.0.2.5:8443"}).handler
+    guard.handler = lambda tool, args, log: (mass if tool == "testssl-mass" else single)(tool, args, log)
+    result = run_mass(tmp_path, guard, seen, intensity=SCALE)
+    singles = [a for t, a in guard.calls if t == "testssl"]
+    assert [a[-1] for a in singles] == ["192.0.2.5:8443", "192.0.2.5:8443"]
+    assert "--server-defaults" in singles[0] and singles[1] == tls._single_argv(
+        "tls/192.0.2.5_8443.retry", "192.0.2.5", 8443, None, None)
+    c = result.counts
+    assert (c["checked"], c["failed"], c["retried"], c["recovered"]) == (3, 0, 1, 1) and "errors" not in c
+
+
+XMPP_SKIP = "not checked: XMPP STARTTLS needs the server's domain name"
+
+
+@pytest.mark.parametrize("service", ["xmpp", "jabber", "xmpp-client"])
+def test_353s2_an_xmpp_address_target_is_skipped_with_an_honest_reason(tmp_path, service):
+    """SR 1: testssl needs the XMPP domain for `--starttls xmpp`; from an address it uses the PTR name, which the forced
+    `--nodns min` replaces with the text "(instructed to minimize DNS queries)" (testssl.sh:23115-23127), so the handshake
+    always fails and would read as "did not offer TLS". Skipped before any call, with that reason, in the stage and the
+    estimate (skip_reason); never a cert read."""
+    versions_json(tmp_path, {"192.0.2.5": [(5222, service, False), (443, "https", True)]})
+    guard = play_testssl(tmp_path)
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
+    assert [a[-1] for _t, a in guard.calls] == ["192.0.2.5:443"]
+    c = result.counts
+    assert (c["targets"], c["checked"], c["skipped"], c["failed"]) == (2, 1, 1, 0)
+    assert c["skip_reasons"] == [f"192.0.2.5:5222 {XMPP_SKIP}"]
+    assert tls.skip_reason(("192.0.2.5", 5222, service, None), frozenset()) == f"192.0.2.5:5222 {XMPP_SKIP}"
+
+
+def test_353s2_an_xmpp_address_target_is_skipped_on_the_mass_path_too(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(5222, "xmpp", False), (443, "https", True)],
+                             "192.0.2.6": [(443, "https", True)]})
+    guard, seen = play_mass(tmp_path)
+    result = run_mass(tmp_path, guard, seen)
+    assert seen["targets"] == [["192.0.2.5:443", "192.0.2.6:443"]]
+    assert result.counts["skip_reasons"] == [f"192.0.2.5:5222 {XMPP_SKIP}"] and result.counts["skipped"] == 1
+
+
+def test_353s2_an_xmpp_name_target_is_still_called_and_xmpp_rides_no_cert_read(tmp_path):
+    """A name target carries the name testssl sends as the XMPP domain, so it is still checked (never with a read); and
+    xmpp is out of CERT_READ_STARTTLS, so a planned xmpp address target is never chosen for a read either."""
+    versions_json(tmp_path, {CDN_IP: [(5222, "xmpp", False)]})
+    guard = play_testssl(tmp_path)
+    result = tls.run(name_tls_ctx(tmp_path, guard, ((CDN, (CDN_IP,)),), intensity=SEQUENTIAL))
+    [(_tool, args)] = guard.calls
+    assert args[-1] == f"{CDN}:5222" and args[args.index("--starttls") + 1] == "xmpp" and "--server-defaults" not in args
+    assert result.counts["checked"] == 1 and "skip_reasons" not in result.counts
+    assert "xmpp" not in tls.CERT_READ_STARTTLS
+    ctx = make_ctx(tmp_path / "x", FakeGuard(tmp_path), tools=tool_infos("testssl"))
+    assert tls.cert_reads(ctx, [("192.0.2.5", 5222, "xmpp", None)]) == frozenset()
+
+
+NESTED = "[" * 100000
+
+
+@pytest.mark.parametrize("path", ["sequential", "mass"])
+def test_353s2_nested_json_from_a_cert_read_fails_that_target_and_the_stage_goes_on(tmp_path, path):
+    """SR 2 / SFH 9: target-controlled certificate text can reach testssl's JSON unescaped (printf %b); a file nested past
+    json's recursion limit raises RecursionError, not ValueError. Every testssl JSON reader reads it as unreadable: that
+    one target fails, the other targets are checked and tls.json is written."""
+    s2_run(tmp_path)
+    bodies = {"192.0.2.6:8443": NESTED}
+    if path == "sequential":
+        guard = play_testssl(tmp_path, bodies=bodies)
+        result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
+    else:
+        guard, seen = play_mass(tmp_path, bodies=bodies)
+        result = run_mass(tmp_path, guard, seen)
+    c = result.counts
+    assert result.state == "done" and (c["checked"], c["failed"]) == (8, 1)
+    saved = json.loads((tmp_path / "tls.json").read_text())
+    assert "192.0.2.6" in saved and "192.0.2.5" in saved
+
+
+def test_353s2_every_testssl_json_reader_reads_nested_json_as_unreadable(tmp_path):
+    p = tmp_path / "tls" / "192.0.2.6_8443.json"
+    p.parent.mkdir()
+    p.write_text(NESTED)
+    from scanengine import parsers
+    assert parsers.read_testssl_json(p) is None
+    assert parsers.parse_testssl(p) == [] and parsers.parse_testssl_cert(p) is None
+    assert tls.usable_testssl_json(p) is False and tls.answered_testssl_json(p) is False
+    assert tls.interrupted_testssl_json(p) is False and tls._has_scanproblem(p) is False
+    assert tls.early_exit(p, "192.0.2.6:8443", set()) is None
+    (tmp_path / "versions.json").write_text(NESTED)
+    assert tls.held_certs(tmp_path) is None
+
+
+def test_353s2_no_versions_file_is_recorded_as_the_cert_read_basis(tmp_path):
+    """SFH 8: an httpx-only run reads every plain target (no nmap certificate anywhere), and says so in counts."""
+    (tmp_path / "httpx.json").write_text(json.dumps(
+        {"url": "https://192.0.2.3:443", "host": "192.0.2.3", "port": "443", "scheme": "https", "status_code": 200}) + "\n")
+    guard = play_testssl(tmp_path)
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
+    assert "--server-defaults" in guard.calls[0][1]
+    assert result.counts["certread_basis"] == "no versions.json" and result.counts["certread_targets"] == 1
+
+
+def test_353s2_an_unreadable_versions_file_reads_nothing_and_says_why(tmp_path, monkeypatch):
+    """SFH 4: when the stage cannot say which ports it holds a cert for, it reads none (fail closed) and records why, so
+    "no reads" and "could not choose" are told apart."""
+    _gap_and_held(tmp_path)
+    monkeypatch.setattr(tls, "held_certs", lambda run_dir: None)        # torn between targets() and the choice
+    guard = play_testssl(tmp_path)
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
+    assert all("--server-defaults" not in a for _t, a in guard.calls) and len(guard.calls) == 2
+    c = result.counts
+    assert c["certread_basis"] == "versions.json unreadable"
+    assert not {"certread_targets", "certs_kept", "certread_whole", "certread_lost"} & set(c)
+
+
+def test_353s2_a_readable_versions_file_records_no_basis(tmp_path):
+    _gap_and_held(tmp_path)
+    result = tls.run(make_ctx(tmp_path, play_testssl(tmp_path), tools=tool_infos("testssl"), intensity=SEQUENTIAL))
+    assert "certread_basis" not in result.counts and result.counts["certread_targets"] == 1
+
+
+def _long_run(tmp_path, over):
+    """A run dir whose cert-read line for 192.0.2.6:8443 is the first length past TESTSSL_MASS_MAX_LINE (`over` True) or
+    the last that fits (each run-dir character adds two: the --jsonfile and the --logfile), while the same target's line
+    without the read fits either way."""
+    from scanengine.grammar import TESTSSL_MASS_MAX_LINE
+    scope = make_scope(["192.0.2.0/24"])
+
+    def lens(n):
+        gc = Ctx(scope, tmp_path / ("r" * n), tmp_path / ("r" * n))
+        return (len(mass_line("192.0.2.6:8443", None, gc, certread=True)), len(mass_line("192.0.2.6:8443", None, gc)))
+    n = next(n for n in range(1, 250) if lens(n)[0] > TESTSSL_MASS_MAX_LINE) - (0 if over else 1)
+    read, plain = lens(n)
+    assert plain <= TESTSSL_MASS_MAX_LINE and (read > TESTSSL_MASS_MAX_LINE) is over
+    assert read >= TESTSSL_MASS_MAX_LINE - 1
+    run = tmp_path / ("r" * n)
+    run.mkdir()
+    return run
+
+
+def test_353s2_a_cert_read_line_too_long_for_the_mass_file_falls_back_to_one_testssl_per_target(tmp_path):
+    """SR 4: -S makes a line 18 characters longer; a line the guard would refuse as too long makes the stage take the
+    sequential path (relative paths), not fail the whole stage on the guard's refusal."""
+    run = _long_run(tmp_path, over=True)
+    _gap_and_held(run)
+    guard, seen = play_mass(run)
+    single = play_testssl(run).handler
+    mass = guard.handler
+    guard.handler = lambda tool, args, log: (mass if tool == "testssl-mass" else single)(tool, args, log)
+    result = run_mass(run, guard, seen)
+    assert {t for t, _a in guard.calls} == {"testssl"} and len(guard.calls) == 2
+    assert result.state == "done" and result.counts["parallel_fallback"] == tls.MASS_UNWRITABLE
+    assert "too long" in tls.MASS_UNWRITABLE
+
+
+def test_353s2_a_cert_read_line_at_the_limit_still_takes_the_mass_path(tmp_path):
+    run = _long_run(tmp_path, over=False)
+    _gap_and_held(run)
+    guard, seen = play_mass(run)
+    result = run_mass(run, guard, seen)
+    assert [t for t, _a in guard.calls] == ["testssl-mass"] and "parallel_fallback" not in result.counts
+
+
+def test_353s2_a_versions_cert_whose_key_type_is_not_a_string_is_a_gap_not_a_crash(tmp_path):
+    """SFH 5: a hand-edited or corrupt versions.json cert (key_type a list or dict) no longer fails the whole TLS stage
+    in the gap test; certs cannot judge that key, so the port gets the read."""
+    (tmp_path / "versions.json").write_text(json.dumps({
+        "192.0.2.5": {"ports": [_s2_port(443, "https", S2_FULL | {"key_type": ["rsa"]}),
+                                _s2_port(8443, "https", S2_FULL | {"key_type": {"t": "rsa"}})], "hostscripts": {}},
+        "192.0.2.6": {"ports": [_s2_port(443, "https", S2_FULL)], "hostscripts": {}}}))
+    guard = play_testssl(tmp_path)
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
+    argv = {a[-1]: a for _t, a in guard.calls}
+    assert result.state == "done" and result.counts["checked"] == 3
+    assert ["--server-defaults" in argv[t] for t in ("192.0.2.5:443", "192.0.2.5:8443", "192.0.2.6:443")] == [
+        True, True, False]

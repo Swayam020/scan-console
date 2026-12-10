@@ -518,8 +518,9 @@ S2_READ = "--server-defaults"
 
 def tjson(ip, port, *certs_):
     """A testssl --jsonfile with one protocol row and, per host cert, its rows as testssl 3.2.5 writes them (" <hostCert#N>"
-    after the id when there are several): keySize "RSA 2048 bits", caIssuers "selfsigned" or the issuer CN, a chain_of_trust
-    row (never read: it says "self signed" for a private root too), dates "%F %H:%M" (UTC)."""
+    after the id when there are several): keySize "RSA 2048 bits (exponent is 65537)" (testssl.sh:9466-9510 appends the
+    exponent, the curve or a named DH prime), caIssuers "selfsigned" or the issuer CN, a chain_of_trust row (never read: it
+    says "self signed" for a private root too), dates "%F %H:%M" (UTC)."""
     rows = [{"id": "TLS1_2", "ip": f"{ip}/{ip}", "port": str(port), "severity": "OK", "finding": "offered"}]
     for n, (nb, na, key, issuer) in enumerate(certs_, 1):
         sfx = f" <hostCert#{n}>" if len(certs_) > 1 else ""
@@ -537,7 +538,7 @@ def _utc(value):
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
-BAD = ("2024-01-01 00:00", "2025-01-01 00:00", "RSA 1024 bits", "selfsigned")
+BAD = ("2024-01-01 00:00", "2025-01-01 00:00", "RSA 1024 bits (exponent is 65537)", "selfsigned")
 
 
 def test_353s2_a_testssl_cert_on_a_port_without_an_nmap_cert_gives_findings_and_only_fills_gaps(tmp_path):
@@ -547,8 +548,8 @@ def test_353s2_a_testssl_cert_on_a_port_without_an_nmap_cert_gives_findings_and_
     full nmap cert: today's argv, no testssl cert row kept (the fake answers with a bad one anyway). 192.0.2.30:9443 returns
     three host certs: only hostCert#1 feeds the port, the others are never read."""
     bodies = {"192.0.2.10:8443": tjson("192.0.2.10", 8443, BAD), "192.0.2.21:443": tjson("192.0.2.21", 443, BAD),
-              "192.0.2.30:9443": tjson("192.0.2.30", 9443, ("2024-01-01 00:00", "2030-01-01 00:00", "EC 256 bits", "Test CA"),
-                                       ("2024-01-01 00:00", "2025-01-01 00:00", "RSA 512 bits", "selfsigned"),
+              "192.0.2.30:9443": tjson("192.0.2.30", 9443, ("2024-01-01 00:00", "2030-01-01 00:00", "EC 256 bits (curve P-256)", "Test CA"),
+                                       ("2024-01-01 00:00", "2025-01-01 00:00", "RSA 512 bits (exponent is 3)", "selfsigned"),
                                        ("2024-01-01 00:00", "2025-01-01 00:00", "DSA 1024 bits", "selfsigned"))}
     calls = {}
 
@@ -566,6 +567,9 @@ def test_353s2_a_testssl_cert_on_a_port_without_an_nmap_cert_gives_findings_and_
         guard = FakeGuard(run, handler=handler)
         result = tls.run(make_ctx(run, guard, scope=scope, tools=tool_infos("testssl"), intensity=S2_SEQUENTIAL))
         assert result.state == "done" and result.counts["certread_targets"] == 2
+        saved = json.loads((run / "tls.json").read_text())
+        assert len(saved["certs"]) == 2                     # the two reads' certificates, never an issue row
+        assert result.counts["issues"] == sum(len(v) for k, v in saved.items() if k != "certs")
 
     hosts = {"192.0.2.10": [cport(8443, "https")], "192.0.2.21": [cport(443, "https", cert())],
              "192.0.2.30": [cport(9443, "https")]}
@@ -609,7 +613,7 @@ def _row(rid, finding, **kw):
 
 
 GOOD_ROWS = [_row("cert_notBefore", "2024-01-01 00:00"), _row("cert_notAfter", "2030-06-30 23:59"),
-             _row("cert_keySize", "RSA 2048 bits"), _row("cert_caIssuers", "Test CA")]
+             _row("cert_keySize", "RSA 2048 bits (exponent is 65537)"), _row("cert_caIssuers", "Test CA")]
 GOOD_CERT = {"not_before": "2024-01-01T00:00:00Z", "not_after": "2030-06-30T23:59:00Z", "key_type": "rsa", "key_bits": 2048,
              "self_signed": False}
 
@@ -632,8 +636,58 @@ PARSE_TABLE = [
     ("date huge", _with("cert_notAfter", "x" * 600), {"not_after": None}),
     ("date missing", _with("cert_notAfter", None), {"not_after": None}),
     ("date not a string", _with("cert_notAfter", 20300630), {"not_after": None}),
+    ("date non-ASCII digits", _with("cert_notAfter", "\u0662\u0660\u0662\u0667-01-01 00:00"), {"not_after": None}),
+    ("date one non-ASCII digit", _with("cert_notAfter", "2027-01-0\u0661 00:00"), {"not_after": None}),
     # key: the closed map; bits only through parsers' bound (<= 65536), else None
     ("key ec", _with("cert_keySize", "EC 256 bits"), {"key_type": "ec", "key_bits": 256}),
+    # SFH 1: the suffix testssl 3.2.5 appends (testssl.sh:9466-9510), one closed form per key type, after " (Odd)"
+    ("key rsa without the exponent", _with("cert_keySize", "RSA 2048 bits"), {}),
+    ("key rsa 1024 with exponent", _with("cert_keySize", "RSA 1024 bits (exponent is 65537)"), {"key_bits": 1024}),
+    ("key rsa exponent 3", _with("cert_keySize", "RSA 2048 bits (exponent is 3)"), {}),
+    ("key rsa exponent 1", _with("cert_keySize", "RSA 2048 bits (exponent is 1)"), {}),
+    ("key rsa odd with exponent", _with("cert_keySize", "RSA 8192 bits (Odd) (exponent is 65537)"), {"key_bits": 8192}),
+    ("key ec nist curve", _with("cert_keySize", "EC 256 bits (curve P-256)"), {"key_type": "ec", "key_bits": 256}),
+    ("key ec oid curve", _with("cert_keySize", "EC 384 bits (curve secp384r1)"), {"key_type": "ec", "key_bits": 384}),
+    ("key ec brainpool curve", _with("cert_keySize", "EC 256 bits (curve brainpoolP256r1)"),
+     {"key_type": "ec", "key_bits": 256}),
+    ("key ec 160 curve", _with("cert_keySize", "EC 160 bits (curve secp160r1)"), {"key_type": "ec", "key_bits": 160}),
+    ("key dh named prime", _with("cert_keySize", "DH 2048 bits (RFC7919/ffdhe2048)"), {"key_type": "dh", "key_bits": 2048}),
+    ("key dh long prime name", _with("cert_keySize",
+                                     "DH 1024 bits (sun.security.provider/1024-bit DSA group with 160-bit prime order subgroup)"),
+     {"key_type": "dh", "key_bits": 1024}),
+    ("key dh odd with prime", _with("cert_keySize", "DH 8192 bits (Odd) (RFC7919/ffdhe8192)"),
+     {"key_type": "dh", "key_bits": 8192}),
+    ("key dsa odd", _with("cert_keySize", "DSA 8192 bits (Odd)"), {"key_type": "dsa", "key_bits": 8192}),
+    # ... and nothing else: an unknown or misplaced suffix leaves the key not checked
+    ("key unknown suffix", _with("cert_keySize", "RSA 2048 bits (something else)"), {"key_type": "", "key_bits": None}),
+    ("key rsa with a curve", _with("cert_keySize", "RSA 2048 bits (curve P-256)"), {"key_type": "", "key_bits": None}),
+    ("key ec with an exponent", _with("cert_keySize", "EC 256 bits (exponent is 65537)"), {"key_type": "", "key_bits": None}),
+    ("key ec with a prime name", _with("cert_keySize", "EC 256 bits (RFC7919/ffdhe2048)"), {"key_type": "", "key_bits": None}),
+    ("key rsa with a prime name", _with("cert_keySize", "RSA 2048 bits (RFC7919/ffdhe2048)"),
+     {"key_type": "", "key_bits": None}),
+    ("key dsa with a suffix", _with("cert_keySize", "DSA 1024 bits (exponent is 65537)"), {"key_type": "", "key_bits": None}),
+    ("key dh with a curve", _with("cert_keySize", "DH 2048 bits (curve P-256)"), {"key_type": "", "key_bits": None}),
+    ("key ec odd", _with("cert_keySize", "EC 256 bits (Odd)"), {"key_type": "", "key_bits": None}),
+    ("key odd after the exponent", _with("cert_keySize", "RSA 8192 bits (exponent is 65537) (Odd)"),
+     {"key_type": "", "key_bits": None}),
+    ("key two exponents", _with("cert_keySize", "RSA 2048 bits (exponent is 65537) (exponent is 3)"),
+     {"key_type": "", "key_bits": None}),
+    ("key exponent in hex", _with("cert_keySize", "RSA 2048 bits (exponent is 01:00:01)"), {"key_type": "", "key_bits": None}),
+    ("key exponent non-ASCII", _with("cert_keySize", "RSA 2048 bits (exponent is \u0663)"), {"key_type": "", "key_bits": None}),
+    ("key exponent too long", _with("cert_keySize", "RSA 2048 bits (exponent is " + "9" * 21 + ")"),
+     {"key_type": "", "key_bits": None}),
+    ("key curve with a space", _with("cert_keySize", "EC 256 bits (curve P 256)"), {"key_type": "", "key_bits": None}),
+    ("key curve with markup", _with("cert_keySize", "EC 256 bits (curve <b>)"), {"key_type": "", "key_bits": None}),
+    ("key curve too long", _with("cert_keySize", "EC 256 bits (curve " + "a" * 41 + ")"), {"key_type": "", "key_bits": None}),
+    ("key dh prime with markup", _with("cert_keySize", "DH 2048 bits (<b>)"), {"key_type": "", "key_bits": None}),
+    ("key dh empty name", _with("cert_keySize", "DH 2048 bits ()"), {"key_type": "", "key_bits": None}),
+    ("key dh name too long", _with("cert_keySize", "DH 2048 bits (" + "a" * 81 + ")"), {"key_type": "", "key_bits": None}),
+    ("key suffix without its space", _with("cert_keySize", "RSA 2048 bits(exponent is 65537)"),
+     {"key_type": "", "key_bits": None}),
+    ("key suffix trailing space", _with("cert_keySize", "RSA 2048 bits (exponent is 65537) "),
+     {"key_type": "", "key_bits": None}),
+    ("key suffix newline", _with("cert_keySize", "RSA 2048 bits (exponent is 65537)\n"), {"key_type": "", "key_bits": None}),
+    ("key bits non-ASCII digit", _with("cert_keySize", "RSA 2\u0660\u0664\u0668 bits"), {"key_type": "rsa", "key_bits": None}),
     ("key dsa", _with("cert_keySize", "DSA 1024 bits"), {"key_type": "dsa", "key_bits": 1024}),
     ("key dh", _with("cert_keySize", "DH 2048 bits"), {"key_type": "dh", "key_bits": 2048}),
     ("key rsa odd", _with("cert_keySize", "RSA 8192 bits (Odd)"), {"key_type": "rsa", "key_bits": 8192}),
@@ -716,6 +770,22 @@ MERGE_TABLE = [
     ("testssl only: its row whole", [cert(key_bits=1024, self_signed=True)], cert(key_bits=1024, self_signed=True)),
     ("nmap self_signed False is read: testssl True does not replace it",
      [cert(self_signed=False), cert(self_signed=True)], cert(self_signed=False)),
+    # PTA 3: the key is replaced only when certs cannot judge the held one (_key_read None), never because bits is None
+    ("nmap ed25519 without bits is read: testssl rsa 1024 never replaces it",
+     [cert(key_type="ed25519", key_bits=None), cert(key_bits=1024)], cert(key_type="ed25519", key_bits=None)),
+    ("nmap dsa without bits is read: testssl rsa 1024 never replaces it",
+     [cert(key_type="dsa", key_bits=None), cert(key_bits=1024)], cert(key_type="dsa", key_bits=None)),
+    # SFH 6: a date fills exactly where certs cannot read the held one (_epoch None): the gap test's own notion (R2-4)
+    ("nmap end date impossible (Feb 31); testssl's readable one fills it",
+     [cert(not_after="2025-02-31T00:00:00Z"), cert(not_after=PAST)], cert(not_after=PAST)),
+    ("nmap start date impossible; testssl's readable one fills it",
+     [cert(not_before="2024-02-30T00:00:00Z"), cert(not_before="2020-01-01T00:00:00Z")],
+     cert(not_before="2020-01-01T00:00:00Z")),
+    ("nmap end date empty; testssl fills it", [cert(not_after=""), cert(not_after=PAST)], cert(not_after=PAST)),
+    ("nmap end date not a string; testssl fills it", [cert(not_after=20250101), cert(not_after=PAST)], cert(not_after=PAST)),
+    ("neither end date readable: the held one stays", [cert(not_after="2025-02-31T00:00:00Z"), cert(not_after="x")],
+     cert(not_after="2025-02-31T00:00:00Z")),
+    ("held end date readable: an unreadable later one never replaces it", [cert(), cert(not_after="x")], cert()),
 ]
 
 
@@ -726,6 +796,17 @@ def test_353s2_cert_rows_merge_per_port_field_by_field_in_list_order(case, rows,
     before = json.dumps(d, sort_keys=True)
     assert certs._cert_rows(d) == {("192.0.2.10", 8443): want, ("192.0.2.10", 9443): cert()}, case
     assert json.dumps(d, sort_keys=True) == before                      # the device's rows are never changed in place
+
+
+@pytest.mark.parametrize("key_type", [["rsa"], {"t": "rsa"}, 5, None, True, ("rsa",)])
+def test_353s2_a_key_type_that_is_not_a_string_is_not_checked_and_never_crashes(key_type):
+    """SFH 5: a hand-edited or corrupt cert whose key_type is a list or dict (unhashable) reads as "key not checked" in
+    _key_read, cert_read (the tls stage's gap test) and certs.apply, never as a TypeError that fails the stage."""
+    c = cert(key_type=key_type)
+    assert certs._key_read(c) is None and certs.cert_read(c) is False
+    dev = {"id": "192.0.2.10", "ips": ["192.0.2.10"], "certs": [{"ip": "192.0.2.10", "port": 8443, "cert": c}]}
+    out, notes = certs.apply([], [dev], START)
+    assert out == [] and notes["nokey"] == 1
 
 
 def test_353s2_nmap_dates_without_a_key_size_plus_testssl_rsa_1024_gives_a_weak_key_finding():
@@ -772,6 +853,7 @@ def test_353s2_inventory_appends_tls_json_certs_after_nmap_rows_and_drops_what_i
         {"ip": "192.0.2.99", "port": 443, "cert": good},                              # no such device
         {"ip": "192.0.2.11", "port": 443, "cert": "x"},
         {"ip": "192.0.2.11", "port": 443, "cert": good | {"subject": "a.example.com"}},     # an unknown key: not whole
+        {"ip": "192.0.2.11", "port": 443, "cert": {k: v for k, v in good.items() if k != "self_signed"}},  # a key missing
         {"ip": "192.0.2.11", "port": 443},
         "not a row", None, 5]})
     scope = make_scope(["192.0.2.0/24"], fragile=[FRAGILE])
@@ -782,6 +864,37 @@ def test_353s2_inventory_appends_tls_json_certs_after_nmap_rows_and_drops_what_i
         "not_before": "2024-01-01T00:00:00Z", "not_after": None, "key_type": "", "key_bits": None, "self_signed": False}}]
     assert "certs" not in inv[FRAGILE] and inv[FRAGILE]["tls_issues"] == []
     assert inv["192.0.2.10"]["tls_issues"] == [] and inv["192.0.2.11"]["tls_issues"] == []     # "certs" is not an address
+
+
+def test_353s2_an_https_port_with_httpx_dates_and_a_testssl_read_keeps_httpx_dates_and_adds_the_key(tmp_path):
+    """PTA 5, where the two sources meet: an httpx-only https port (httpx has good dates, no key size; nmap read no cert)
+    is a gap, so the tls stage reads it; testssl says RSA 1024 with an end date already past. httpx wins the dates and
+    flags on an https port (certs.apply), testssl adds only the key: one weak-key finding, no expired finding."""
+    def handler(tool, args, log):
+        out = Path(args[args.index("--jsonfile") + 1])
+        (out if out.is_absolute() else run_dir[0] / out).write_text(tjson("192.0.2.10", 443, BAD))
+        return 0
+
+    run_dir = []
+
+    def stage(run, scope):
+        run_dir.append(run)
+        guard = FakeGuard(run, handler=handler)
+        result = tls.run(make_ctx(run, guard, scope=scope, tools=tool_infos("testssl"), intensity=S2_SEQUENTIAL))
+        assert result.state == "done" and result.counts["certread_targets"] == 1
+        assert S2_READ in guard.calls[0][1]
+
+    run, data = run_all(tmp_path, {"192.0.2.10": [cport(443, "https")]}, [hrow("192.0.2.10", 443, htls())], stage=stage)
+    assert [f["rule"] for f in mine(data)] == ["tls-cert-weak-key"]
+    assert "1024" in mine(data)[0]["key_note"]
+
+
+def test_353s2_nmap_cert_dates_are_ascii_digits_only():
+    """SR 5: _cert_date's pattern is ASCII digits only; a non-ASCII digit is never stored as a date."""
+    assert parsers._cert_date("2027-01-01T00:00:00Z") == "2027-01-01T00:00:00Z"
+    assert parsers._cert_date("\u0662\u0660\u0662\u0667-01-01T00:00:00Z") is None
+    assert parsers._cert_date("2027-01-01T00:00:0\u0660Z") is None
+    assert parsers._bits("2\u0660\u0664\u0668") is None and parsers._bits("2048") == 2048
 
 
 @pytest.mark.parametrize("certs_value", ["x", 5, None, {"192.0.2.10": []}, True])
