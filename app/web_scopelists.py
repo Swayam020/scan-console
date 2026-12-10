@@ -1,5 +1,6 @@
-"""The scan builder's scope lists (P5 G3): POST /scans/scope-lists appends to a site's scope.deny or
-scope.fragile, and `panel` is what /scans/new shows of both lists.
+"""The scan builder's scope lists (P5 G3): GET /scans/scope-lists?site=<name> is the add page and POST
+/scans/scope-lists appends to a site's scope.deny or scope.fragile; `panel` is what both pages show of the
+two lists (read-only on /scans/new).
 
 The route is allow-only: the form carries `token`, `site`, `kind` and `entries`, each exactly once, and nothing
 else (a field it does not know, such as a removal, refuses the whole POST); `site` must be a site name and is
@@ -7,7 +8,7 @@ loaded with `load_site` before any path is built; `kind` is "deny" or "fragile",
 token is checked first, so a foreign page's POST is a 403 and nothing more. The append itself is
 `scanengine.scopelists.append_entries`, run under the manager's lock and slot lock
 (`ScanManager.while_site_idle`): refused with 409 while a scan of this site runs or starts. Success is a
-303 back to /scans/new?site=<name> carrying only counts; a refusal is a small page with fixed words and a
+303 back to the add page (GET /scans/scope-lists?site=<name>) carrying only counts; a refusal is a small page with fixed words and a
 link back (400, 409, or 500 when the write itself failed), never a path or an exception's text (NEXT 582).
 """
 import logging
@@ -30,8 +31,11 @@ router = APIRouter()
 LOG = logging.getLogger("scan-console.scopelists")
 
 FIELDS = ("token", "site", "kind", "entries")
+QUERY = ("site", "scope_kind", "scope_added", "scope_listed")   # the add page's query keys, nothing else
 LIST_SHOWN = 200                   # entries listed per file on the page; the rest are counted
 COUNT_RE = re.compile(r"[0-9]{1,3}")
+PAGE = "/scans/scope-lists"        # GET: the add page; POST: the append
+BAD_QUERY = "this page takes a site name and nothing else"
 ONLY_ADDS = "this form only adds entries to scope.deny or scope.fragile; nothing else is changed here"
 ONCE = "the form must carry the site, the list and the entries once each"
 BAD_KIND = "the list must be deny or fragile"
@@ -42,12 +46,38 @@ NO_MANAGER = "this console has no scan manager, so it cannot change a site's lis
 SCOPE_UNREADABLE = "this site's scope files cannot be read; the console's log has the detail"
 
 
+def _page_url(name: str, **counts) -> str:
+    return f"{PAGE}?{urlencode({'site': name, **counts})}"
+
+
 def _refused(request: Request, c: Console, status: int, words: str, name: str | None):
-    back = f"/scans/new?{urlencode({'site': name})}" if name is not None else "/scans/new"
+    back = _page_url(name) if name is not None else "/scans/new"
     return c.render(request, "scope_list_refused.html", {"words": words, "back": back}, status)
 
 
-@router.post("/scans/scope-lists")
+@router.get(PAGE)
+def scope_lists_page(request: Request):
+    """The add page: the site's two lists, and per list the add form or why adding is not offered. Its
+    query is allow-only (QUERY, each key once); the site is checked against NAME_RE and loaded before
+    anything about it is read. The new-scan page shows the same lists read-only (`panel`): the /ui
+    Advanced view copies that page through advanced.js's lists, which take no form but its own two."""
+    c = console(request)
+    keys = [k for k, _ in request.query_params.multi_items()]
+    names = request.query_params.getlist("site")
+    name = names[0] if len(names) == 1 and NAME_RE.fullmatch(names[0]) else None
+    if len(keys) != len(set(keys)) or any(k not in QUERY for k in keys):
+        return _refused(request, c, 400, BAD_QUERY, name)
+    if name is None:
+        return _refused(request, c, 400, BAD_NAME, None)
+    try:
+        site = _load(c, name)
+    except ScopeListRefused as exc:
+        return _refused(request, c, exc.status, exc.words, None)
+    return c.render(request, "scope_lists_page.html",
+                    {"site": site, "scope_lists": panel(site, request.query_params)})
+
+
+@router.post(PAGE)
 async def add_scope_entries(request: Request):
     """Append the posted entries to one of the site's two lists; see the module docstring for the order."""
     c = console(request)
@@ -76,7 +106,7 @@ async def add_scope_entries(request: Request):
         return _refused(request, c, exc.status, exc.words, site_name)
     query = {"site": site_name, "scope_kind": kind, "scope_added": len(done.added),
              "scope_listed": len(done.already)}
-    return RedirectResponse(url=f"/scans/new?{urlencode(query)}", status_code=303)
+    return RedirectResponse(url=f"{PAGE}?{urlencode(query)}", status_code=303)
 
 
 def _load(c: Console, name: str) -> Site:
@@ -109,14 +139,15 @@ def _append(c: Console, name: str, kind: str, nets) -> scopelists.Added:
 
 
 def panel(site: Site, query) -> dict:
-    """What /scans/new shows of the site's two lists: the entries (LIST_SHOWN of each, the rest counted),
-    whether the add form is offered and why not, and the note a successful append redirected with
-    (counts only, read from the query and shown only when they are plain small numbers)."""
+    """The site's two lists as the guard reads them now: the entries (LIST_SHOWN of each, the rest
+    counted), why adding is not offered (None where it is), the add page's address, and the note a
+    successful append redirected with (counts only, read from the query and shown only when they are
+    plain small numbers). /scans/new shows the lists read-only; the add page shows the forms."""
     try:
         scope = site.scope()                    # read now: the files can change under a loaded site
     except (ValueError, OSError) as exc:
         LOG.warning("site %r scope cannot be read: %s", site.name, exc)
-        return {"error": SCOPE_UNREADABLE, "lists": [], "note": None}
+        return {"error": SCOPE_UNREADABLE, "lists": [], "note": None, "page": _page_url(site.name)}
     lists = []
     for kind, fname in KINDS.items():
         nets = [str(n) for n in (scope.deny if kind == "deny" else scope.fragile)]
@@ -126,7 +157,7 @@ def panel(site: Site, query) -> dict:
             refusal = exc.words
         lists.append({"kind": kind, "file": fname, "shown": nets[:LIST_SHOWN],
                       "more": max(0, len(nets) - LIST_SHOWN), "count": len(nets), "refusal": refusal})
-    return {"error": None, "lists": lists, "note": _note(query)}
+    return {"error": None, "lists": lists, "note": _note(query), "page": _page_url(site.name)}
 
 
 def _note(query) -> str | None:

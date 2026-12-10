@@ -959,7 +959,7 @@ def test_an_appended_entry_is_what_the_guard_reads_and_keeps_the_acknowledgement
     old = (d / fname).read_bytes()
     resp = post_list(client, app, kind=kind)
     assert resp.status_code == 303
-    assert resp.headers["location"].split("&")[0] == f"/scans/new?site={FREE}"
+    assert resp.headers["location"].split("&")[0] == f"/scans/scope-lists?site={FREE}"   # the add page
     assert (d / fname).read_bytes() == old + added("198.51.100.7/32")
     site = load_site(FREE, tmp_path / "sites")
     listed = site.scope().deny if kind == "deny" else site.scope().fragile
@@ -970,6 +970,7 @@ def test_an_appended_entry_is_what_the_guard_reads_and_keeps_the_acknowledgement
     assert any(line.startswith(word) and "198.51.100.7" in line for line in lines), lines
     page = client.get(resp.headers["location"]).text
     assert "198.51.100.7/32" in page
+    assert "198.51.100.7/32" in client.get(f"/scans/new?site={FREE}").text     # the builder lists it, read-only
     records = [r for r in audit_records(tmp_path) if r.get("event") == "scope_list_added"]
     assert [(r["site"], r["file"], r["cidrs"], r["ts"]) for r in records] == [
         (FREE, fname, ["198.51.100.7/32"], STAMP_ISO)]
@@ -1246,11 +1247,56 @@ def test_a_restore_that_fails_too_says_so_in_fixed_words(tmp_path, monkeypatch):
     assert "could not be put back" in unescape(resp.text) and str(tmp_path) not in resp.text
 
 
-def test_the_page_offers_the_add_form_only_where_adding_is_allowed(tmp_path, monkeypatch):
+def test_the_new_scan_page_shows_both_lists_read_only_with_no_form(tmp_path, monkeypatch):
+    """/scans/new is what the /ui Advanced view copies (advanced.js takes no form but the page's own two, and no
+    field name of its own): the lists are text there, and the add page's address is text, not a form or a link."""
     app, _, client, d = build_free(tmp_path, monkeypatch)
     free = client.get(f"/scans/new?site={FREE}").text
-    assert 'action="/scans/scope-lists"' in free and 'name="site" value="free"' in free
     assert "198.51.100.1/32" in free and "198.51.100.50/32" in free        # both lists shown
+    assert 'action="/scans/scope-lists"' not in free and 'name="entries"' not in free and 'name="kind"' not in free
+    assert 'href="/scans/scope-lists' not in free
+    assert f"<code>/scans/scope-lists?site={FREE}</code>" in free
     managed = unescape(client.get(f"/scans/new?site={SITE}").text)
-    assert "/scope-lists" not in managed
     assert MANAGED_WORDS in managed and "192.0.2.250/32" in managed
+    assert "/scans/scope-lists" not in managed                             # nothing to add there: no address
+
+
+def test_the_add_page_offers_a_form_per_list_where_adding_is_allowed(tmp_path, monkeypatch):
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    page = client.get(f"/scans/scope-lists?site={FREE}")
+    assert page.status_code == 200
+    html = page.text
+    assert html.count('action="/scans/scope-lists"') == 2 and 'name="site" value="free"' in html
+    assert 'name="kind" value="deny"' in html and 'name="kind" value="fragile"' in html
+    assert f'value="{app.state.console.token}"' in html
+    assert "198.51.100.1/32" in html and "198.51.100.50/32" in html
+
+
+@pytest.mark.parametrize("case", ["managed", "template", "no_deny_list"])
+def test_the_add_page_says_why_adding_is_not_offered(tmp_path, monkeypatch, case):
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    if case == "managed":
+        name, words, forms = SITE, [MANAGED_WORDS, MANAGED_WORDS], 0
+    elif case == "template":
+        make_site(tmp_path / "sites", "example")
+        name, words, forms = "example", ["this is the template site"], 0
+    else:
+        _no_deny_list(tmp_path, d)
+        name, words, forms = FREE, [NO_DENY_WORDS], 1                      # fragile is still offered
+    html = unescape(client.get(f"/scans/scope-lists?site={name}").text)
+    assert all(w in html for w in words), html
+    assert html.count('action="/scans/scope-lists"') == forms
+
+
+@pytest.mark.parametrize("query, status, words", [
+    ("site=Free_Site", 400, "not a valid site name"),
+    ("", 400, "not a valid site name"),
+    ("site=nosuchsite", 400, "cannot be used"),
+    ("site=free&site=lab", 400, "a site name and nothing else"),
+    ("site=free&remove=198.51.100.1", 400, "a site name and nothing else"),
+])
+def test_the_add_page_refuses_a_query_it_does_not_take(tmp_path, monkeypatch, query, status, words):
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    resp = client.get(f"/scans/scope-lists?{query}")
+    assert resp.status_code == status
+    assert words in unescape(resp.text) and str(tmp_path) not in resp.text and 'name="entries"' not in resp.text
