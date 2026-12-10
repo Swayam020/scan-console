@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {# P5 G3: a refused append to a site's scope.deny or scope.fragile (app/web_scopelists.py). The words are
-   fixed sentences, never a path or an exception's text; nothing was changed. #}
+   fixed sentences, never a path or an exception's text. #}
 {% block title %}Can't do that · SecureWatch Scan{% endblock %}
 {% block content %}
 <div class="page-head">
   <h1>Can't do that</h1>
   <p class="lede">{{ words }}</p>
 </div>
-<p>Back to the <a href="{{ back }}">new scan page</a>.</p>
+<p>Back to the <a href="{{ back }}">{{ label }}</a>.</p>
 {% endblock %}

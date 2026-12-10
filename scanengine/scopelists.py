@@ -18,12 +18,19 @@ covers is "already listed" and not written.
 
 The write: the file is read once (no link followed), the would-be text is parsed exactly as load_cidrs
 parses a file and must hold every old network and every new one, `onboarding._replace_text` puts it in
-place (temp file, fsync, os.replace, mode kept), then the site is loaded again and its scope must hold
-every new entry and still cover every old one; then one audit line. Anything that fails after the write
-puts the exact old bytes back and refuses (fail closed); a restore that fails too is said in its own
-words, and the site then refuses to load until the file is fixed by hand. The caller holds the console
-manager's lock and slot lock (app/manager.py `while_site_idle`), so two edits never lose a line and no
-scan of this site starts or runs meanwhile.
+place (temp file, fsync, os.replace, mode kept) once the file is read again and still holds the old bytes,
+then the site is loaded again and its scope must hold every new entry and still cover every old one; then
+one audit line (who, on which host, the scope hash after the write). Anything that fails after the write
+puts the exact old bytes back, but only over exactly the bytes this edit wrote: a file someone changed
+meanwhile is left as it is and the refusal says so; a restore that fails is said in its own words, and the
+site then refuses to load until the file is fixed by hand. A file with a second name (a hard link), or
+still the template's sample list (onboarding/sitecover recognise that copy by its bytes), is refused.
+The caller holds the console manager's lock, its slot lock and this site's lock exclusive (app/manager.py
+`while_site_idle`), and the edit is refused while any scan of this site may be live: two edits never lose
+a line, no console start begins meanwhile, and a CLI run of this site cannot take the site lock, which it
+holds shared from before its run folder to its end. A CLI run that read its scope before the edit and takes
+the lock after it refuses itself (scanengine/cli.py: the scope files hashed before the read and again under
+the lock).
 
 Every refusal is a fixed sentence: never a path or an exception's text (NEXT 582); the detail goes to the
 log.
@@ -32,14 +39,15 @@ import ipaddress
 import logging
 import os
 import re
+import socket
 import stat
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from scanengine import auditlog, onboarding
+from scanengine import auditlog, authorisation, onboarding
 from scanengine.scope import Net, host_bits_refusal, parse_cidrs, parse_ipv4
-from scanengine.site import Site, load_site
+from scanengine.site import Site, load_site, scope_sha256
 
 LOG = logging.getLogger("scan-console.scopelists")
 
@@ -65,8 +73,16 @@ TOO_MANY = f"at most {MAX_ENTRIES} entries at a time: add the rest in another go
 BAD_CHARS = ("an entry is not an IPv4 address or network: write addresses (198.51.100.7) or networks "
              "(198.51.100.0/24), separated by commas or spaces")
 NOT_WRITTEN = "the list could not be written; nothing was changed; the console's log has the detail"
+CHANGED_BEFORE = "the list changed while this edit was being prepared; nothing was written: try again"
+CHANGED_DURING = ("the list changed while it was being written, so it was left as it is: check {fname} by "
+                  "hand; the console's log has the detail")
 NOT_RESTORED = ("the list could not be written and the old file could not be put back: this site will not "
                 "load until its {fname} is fixed by hand; the console's log has the detail")
+
+
+def template_copy(fname: str) -> str:
+    return (f"this site's {fname} is still the template's sample list: replace the template's sample lines by "
+            "hand first, then add entries here")
 
 
 def not_plain(fname: str) -> str:
@@ -143,7 +159,20 @@ def site_refusal(site: Site, kind: str) -> str | None:
         return MANAGED
     if kind == "deny" and site.no_deny_list is not None:
         return NO_DENY
+    if kind in KINDS and _is_template_copy(site.dir / KINDS[kind]):
+        return template_copy(KINDS[kind])
     return None
+
+
+def _is_template_copy(f: Path) -> bool:
+    """Still the committed template's own sample list, byte for byte (the test onboarding.write_proposed_scope and
+    sitecover._is_template_copy make): appending would hide it from both, so its documentation addresses would be
+    bound into the next acknowledgement and printed in a client report."""
+    template = onboarding.TEMPLATE_DIR / f.name
+    try:
+        return template.is_file() and not f.is_symlink() and f.read_bytes() == template.read_bytes()
+    except OSError:
+        return False
 
 
 def _read_plain(f: Path) -> bytes:
@@ -154,7 +183,8 @@ def _read_plain(f: Path) -> bytes:
         LOG.warning("%s: cannot be opened as a plain file: %s", f, exc)
         raise ScopeListRefused(not_plain(f.name)) from None
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:     # a second name would keep the old bytes
             raise ScopeListRefused(not_plain(f.name))
         chunks, size = [], 0
         while chunk := os.read(fd, 65536):
@@ -170,26 +200,43 @@ def _read_plain(f: Path) -> bytes:
         os.close(fd)
 
 
+def _covered(net: Net, members: set) -> bool:
+    """`net` is one of `members` or inside one: each of its at most 32 supernets looked up in the set, so a long list
+    costs a lookup per prefix length, never a comparison per entry (r1 minor 4: this runs under the manager's lock)."""
+    return net in members or any(net.supernet(new_prefix=p) in members for p in range(net.prefixlen))
+
+
 def _holds(nets, new: list[Net], old: list[Net]) -> bool:
     """Every new network listed as itself, and every old one still covered: nothing was lost."""
-    listed = list(nets)
-    return all(n in listed for n in new) and all(any(o.subnet_of(c) for c in listed) for o in old)
+    members = set(nets)
+    return all(n in members for n in new) and all(_covered(o, members) for o in old)
 
 
-def _restore(f: Path, old: bytes) -> bool:
-    """The exact old bytes back in place (mode kept by _replace_text); True once they are read back."""
+def _undo(f: Path, old: bytes, written: bytes) -> str:
+    """After a failure past the write: the words to refuse with. The old bytes go back only over exactly what
+    this edit wrote (mode kept by _replace_text); a file that already holds the old bytes is left; a file holding
+    anything else was changed by someone meanwhile and is left as it is (never undo their edit)."""
     try:
-        if f.read_bytes() == old:
-            return True
+        current = _read_plain(f)
+    except ScopeListRefused:
+        LOG.error("%s: cannot be read back after a failed append; left as it is", f)
+        return CHANGED_DURING.format(fname=f.name)
+    if current == old:
+        return NOT_WRITTEN
+    if current != written:
+        LOG.error("%s: changed by someone else during the append; left as it is", f)
+        return CHANGED_DURING.format(fname=f.name)
+    try:
         onboarding._replace_text(f, old.decode("utf-8"))
-        return f.read_bytes() == old
+        if f.read_bytes() == old:
+            return NOT_WRITTEN
     except (OSError, UnicodeDecodeError) as exc:
         LOG.error("%s: the old file could not be put back: %s", f, exc)
-        return False
+    return NOT_RESTORED.format(fname=f.name)
 
 
 def append_entries(site: Site, kind: str, nets: list[Net], *, now: datetime, audit: Path) -> Added:
-    """Append `nets` to `site`'s `kind` list; the caller holds the manager's lock and slot lock."""
+    """Append `nets` to `site`'s `kind` list; the caller holds the manager's locks and the site lock exclusive."""
     if kind not in KINDS:
         raise ScopeListRefused("the list must be deny or fragile")
     if now.tzinfo is None:
@@ -206,7 +253,8 @@ def append_entries(site: Site, kind: str, nets: list[Net], *, now: datetime, aud
     except ValueError as exc:                    # UnicodeDecodeError is a ValueError too
         LOG.warning("site %s: %s cannot be parsed: %s", site.name, fname, exc)
         raise ScopeListRefused(unreadable(fname)) from None
-    new = [n for n in nets if not any(n.subnet_of(o) for o in old_nets)]
+    members = set(old_nets)
+    new = [n for n in nets if not _covered(n, members)]
     already = tuple(str(n) for n in nets if n not in new)
     if not new:
         return Added(kind, (), already)
@@ -215,16 +263,18 @@ def append_entries(site: Site, kind: str, nets: list[Net], *, now: datetime, aud
             + "".join(f"{n}{COMMENT}{stamp}\n" for n in new))
     if not text.encode("utf-8").startswith(old) or not _holds(parse_cidrs(text, fname), new, old_nets):
         raise ScopeListRefused(NOT_WRITTEN, 500)          # cannot happen: the two checks the write keeps
+    if _read_plain(f) != old:                   # a hand edit since the read would be lost by the replace
+        raise ScopeListRefused(CHANGED_BEFORE, 409)
     try:
         onboarding._replace_text(f, text)
         _verify(site, kind, f, text, new, old_nets)
         auditlog.append(audit, {"ts": stamp, "event": AUDIT_EVENT, "site": site.name, "file": fname,
-                                "cidrs": [str(n) for n in new], "by": "console"})
+                                "cidrs": [str(n) for n in new], "by": "console",
+                                "by_user": authorisation._this_user(), "on_host": socket.gethostname(),
+                                "scope_sha256": scope_sha256(site.dir)})
     except Exception as exc:  # noqa: BLE001  # broad: any failure after the write puts the old bytes back (fail closed)
-        LOG.error("site %s: appending to %s failed, putting the old file back: %s", site.name, fname, exc)
-        if not _restore(f, old):
-            raise ScopeListRefused(NOT_RESTORED.format(fname=fname), 500) from None
-        raise ScopeListRefused(NOT_WRITTEN, 500) from None
+        LOG.error("site %s: appending to %s failed: %s", site.name, fname, exc)
+        raise ScopeListRefused(_undo(f, old, text.encode("utf-8")), 500) from None
     LOG.info("site %s: added %s to %s from the console", site.name, ", ".join(str(n) for n in new), fname)
     return Added(kind, tuple(str(n) for n in new), already)
 

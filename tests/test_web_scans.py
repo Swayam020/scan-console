@@ -895,7 +895,7 @@ FREE_FILES = {"scope.allow": "198.51.100.0/24\n", "scope.deny": "# hand list\n19
 MANAGED_WORDS = ("this site has an approval (engagement): edit its scope files by hand, then write a "
                  "new engagement")
 NO_DENY_WORDS = "this site says it excludes nothing; remove no_deny_list from site.yml by hand first"
-RUNNING_WORDS = "a scan of this site is running or starting: add entries after it ends"
+RUNNING_WORDS = "a scan of this site is running or starting, or its run data is in use: add entries after it ends"
 NOT_WRITTEN_WORDS = "nothing was changed"
 
 
@@ -1112,8 +1112,9 @@ def _run_of_this_site(app, monkeypatch):
 
 
 def _starting_call_with_no_site(app, monkeypatch):
-    monkeypatch.setattr(app.state.manager, "_running_locked",
-                        lambda: {"site": None, "run_id": "20261209_220000", "here": False})
+    """A quickstart call's slot in this console, before its engine named a site (r1: was a patched _running_locked)."""
+    monkeypatch.setattr(app.state.manager, "_active", {"kind": "quickstart", "site": None,
+                                                         "run_id": "20261209_220000", "proc": FakeProc()})
 
 
 def _another_console_holds_the_slot(app, monkeypatch):
@@ -1404,7 +1405,20 @@ def _hand_edit_then_audit_fails(monkeypatch, d):
     monkeypatch.setattr(auditlog, "append", broken)
 
 
-@pytest.mark.parametrize("race", [_hand_edit_after_the_replace, _hand_edit_then_audit_fails])
+def _link_after_the_replace(monkeypatch, d):
+    from scanengine import onboarding
+    real = onboarding._replace_text
+
+    def replace_then_link(f, text):
+        real(f, text)
+        f.rename(f.with_name("scope.deny.moved"))
+        f.with_name("scope.deny.moved").write_bytes(f.with_name("scope.deny.moved").read_bytes() + b"203.0.113.9/32\n")
+        f.symlink_to(f.with_name("scope.deny.moved"))      # what is there now cannot be read back as a plain file
+
+    monkeypatch.setattr(onboarding, "_replace_text", replace_then_link)
+
+
+@pytest.mark.parametrize("race", [_hand_edit_after_the_replace, _hand_edit_then_audit_fails, _link_after_the_replace])
 def test_a_hand_edit_during_the_append_is_never_undone(tmp_path, monkeypatch, race):
     """r1 minor 3: the old bytes go back only over exactly what this edit wrote; a file someone else changed
     meanwhile is left as it is, and the page says so (never "nothing was changed")."""
@@ -1461,3 +1475,161 @@ def test_the_audit_line_says_who_where_and_the_scope_hash_after_the_write(tmp_pa
     (record,) = [r for r in audit_records(tmp_path) if r.get("event") == "scope_list_added"]
     assert record["by_user"] == "operator" and record["on_host"] == "scanner-1.example.com"
     assert record["scope_sha256"] == scope_sha256(d)
+
+
+def _marker(app, run_id: str, body: bytes | None):
+    qdir = app.state.manager.runs_root / ".quickstart"
+    qdir.mkdir(parents=True, exist_ok=True)
+    if body is None:
+        (qdir / f"{run_id}.pid").mkdir()               # there, but not a file a pid can be read from
+    else:
+        (qdir / f"{run_id}.pid").write_bytes(body)
+
+
+def _identity(monkeypatch, answer):
+    from app.manager import ScanManager
+    monkeypatch.setattr(ScanManager, "_engine_identity", staticmethod(lambda pid: answer if pid == FAKE_ENGINE else False))
+
+
+def _marker_live_engine_no_site_yet(app, monkeypatch):
+    _identity(monkeypatch, True)
+    _marker(app, "20261209_210000", f"{FAKE_ENGINE}\n".encode())     # another console's call, no run folder yet
+
+
+def _marker_live_engine_this_site(app, monkeypatch):
+    fake_engine(app, monkeypatch, FREE, "20261209_210000", "running")
+    _marker(app, "20261209_210000", f"{FAKE_ENGINE}\n".encode())
+
+
+def _marker_engine_cannot_be_told(app, monkeypatch):
+    _identity(monkeypatch, None)
+    _marker(app, "20261209_210000", f"{FAKE_ENGINE}\n".encode())
+
+
+def _marker_unreadable(app, monkeypatch):
+    _marker(app, "20261209_210000", None)
+
+
+def _marker_names_no_pid(app, monkeypatch):
+    _marker(app, "20261209_210000", b"")
+
+
+def _quickstart_folder_unlistable(app, monkeypatch):
+    import os
+    real = os.scandir
+    qdir = str(app.state.manager.runs_root / ".quickstart")
+
+    def scandir(path="."):
+        if str(path) == qdir:
+            raise PermissionError(13, "Permission denied (test)", qdir)
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+
+def _engine_pid_cannot_be_told(app, monkeypatch):
+    fake_engine(app, monkeypatch, FREE, "20261209_210000", "running")
+    _identity(monkeypatch, None)
+
+
+def _engine_pid_unreadable(app, monkeypatch):
+    run_dir = app.state.manager.runs_root / FREE / "20261209_210000"
+    (run_dir / "engine.pid").mkdir(parents=True)
+
+
+def _site_runs_folder_is_a_link(app, monkeypatch):
+    elsewhere = app.state.manager.runs_root.parent / "elsewhere"
+    elsewhere.mkdir()
+    (app.state.manager.runs_root / FREE).symlink_to(elsewhere, target_is_directory=True)
+
+
+def _site_runs_folder_unlistable(app, monkeypatch):
+    import os
+    (app.state.manager.runs_root / FREE).mkdir(parents=True, exist_ok=True)
+    real = os.scandir
+    base = str(app.state.manager.runs_root / FREE)
+
+    def scandir(path="."):
+        if str(path) == base:
+            raise PermissionError(13, "Permission denied (test)", base)
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+
+@pytest.mark.parametrize("busy", [_marker_live_engine_no_site_yet, _marker_live_engine_this_site,
+                                  _marker_engine_cannot_be_told, _marker_unreadable, _marker_names_no_pid,
+                                  _quickstart_folder_unlistable, _engine_pid_cannot_be_told, _engine_pid_unreadable,
+                                  _site_runs_folder_is_a_link, _site_runs_folder_unlistable])
+def test_a_scan_that_cannot_be_ruled_out_refuses_the_edit(tmp_path, monkeypatch, busy):
+    """r1 MF1, fail closed: each source the busy check reads refuses on its own when it names this site, no site yet,
+    or cannot be read or told."""
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    before = scope_bytes(d)
+    busy(app, monkeypatch)
+    resp = post_list(client, app)
+    assert resp.status_code == 409, resp.text
+    assert RUNNING_WORDS in unescape(resp.text)
+    assert scope_bytes(d) == before
+
+
+def _marker_of_another_site(app, monkeypatch):
+    fake_engine(app, monkeypatch, SITE, "20261209_210000", "running")
+    _marker(app, "20261209_210000", f"{FAKE_ENGINE}\n".encode())
+
+
+def _marker_of_a_dead_engine(app, monkeypatch):
+    _identity(monkeypatch, False)
+    _marker(app, "20261209_210000", f"{FAKE_ENGINE}\n".encode())
+
+
+def _run_folder_of_a_dead_engine(app, monkeypatch):
+    fake_engine(app, monkeypatch, FREE, "20261209_210000", "running")
+    _identity(monkeypatch, False)                          # a run.json still `running`, its engine gone
+
+
+@pytest.mark.parametrize("idle", [_marker_of_another_site, _marker_of_a_dead_engine, _run_folder_of_a_dead_engine])
+def test_what_is_proved_not_a_live_scan_of_this_site_lets_the_edit_through(tmp_path, monkeypatch, idle):
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    idle(app, monkeypatch)
+    assert post_list(client, app).status_code == 303
+    assert added("198.51.100.7/32") in (d / "scope.deny").read_bytes()
+
+
+def test_a_site_lock_that_cannot_be_taken_for_another_reason_writes_nothing(tmp_path, monkeypatch):
+    """The site lock's own open failing (not a holder: a disk error) refuses as an error, nothing written."""
+    from scanengine import sitelock
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    before = scope_bytes(d)
+
+    def broken(site_dir, *, shared, block=False):
+        raise OSError(5, "Input/output error (test)", str(site_dir))
+
+    monkeypatch.setattr(sitelock, "acquire", broken)
+    resp = post_list(client, app)
+    assert resp.status_code == 500
+    assert NOT_WRITTEN_WORDS in unescape(resp.text) and str(tmp_path) not in resp.text
+    assert scope_bytes(d) == before
+
+
+def test_a_hand_edit_between_the_read_and_the_write_refuses_and_is_kept(tmp_path, monkeypatch):
+    """r1 minor 3 (optional part): the file is read again just before the replace; bytes other than the ones the new
+    text was built on refuse (409, try again) and nothing is written over them."""
+    from scanengine import scopelists
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    real = scopelists._holds
+
+    def edit_then_hold(*args):
+        if not (d / "scope.deny.edited").exists():
+            (d / "scope.deny.edited").touch()
+            with open(d / "scope.deny", "a", encoding="utf-8") as out:
+                out.write("203.0.113.9/32\n")
+        return real(*args)
+
+    monkeypatch.setattr(scopelists, "_holds", edit_then_hold)
+    before = (d / "scope.deny").read_bytes()
+    resp = post_list(client, app)
+    assert resp.status_code == 409
+    assert "the list changed while this edit was being prepared" in unescape(resp.text)
+    assert (d / "scope.deny").read_bytes() == before + b"203.0.113.9/32\n"
+    assert not [r for r in audit_records(tmp_path) if r.get("event") == "scope_list_added"]

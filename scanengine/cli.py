@@ -218,7 +218,7 @@ from scanengine.run import (COUNTS_NOT_SHOWN, PROBLEM_STATES, RUN_ID_RE, RunStat
 from scanengine.scope import NameMap, host_bits_refusal, load_cidrs
 from scanengine.scope import link_edges as scope_link_edges
 from scanengine.site import (AnalystConfig, NAME_RE, FragileSettings, Retention, Site, SiteError, load_site,
-                             scope_sha256, sites_dir)
+                             SCOPE_FILES, scope_sha256, sites_dir)
 from scanengine.sitelock import PRINT_ORPHAN_HINT, LockHeld, acquire, acquire_print
 from scanengine.stages import StageContext, discover, ports, versions
 
@@ -317,6 +317,31 @@ def _site_lock(site_runs: Path):
         return acquire(site_runs, shared=True, block=False), None
     except LockHeld as held:
         return None, str(held)
+
+
+SCOPE_CHANGED = ("this site's scope files changed while this run was starting (a list was edited, perhaps from "
+                 "the console): nothing was scanned; start the run again")
+
+
+def _scope_files_digest(site_dir: Path) -> str | None:
+    """A sha256 over the three files `Scope.load` reads (name, then "missing" or the length and the bytes), or None when
+    one is there but cannot be read. Taken just before `cmd_run` reads its scope and again once it holds the site lock:
+    the console appends to scope.deny / scope.fragile only while it holds that lock exclusive (app/manager.py
+    `while_site_idle`), so an append this run's scope missed landed between the two, and the run refuses (P5 G3 r1
+    minor 2) rather than scan with a list the site no longer has."""
+    h = hashlib.sha256()
+    for fname in SCOPE_FILES:
+        h.update(fname.encode("ascii") + b"\n")
+        try:
+            data = (Path(site_dir) / fname).read_bytes()
+        except FileNotFoundError:
+            h.update(b"missing\n")
+            continue
+        except OSError:
+            return None
+        h.update(b"%d\n" % len(data))
+        h.update(data)
+    return h.hexdigest()
 
 
 def _site_clock(state_time: str, site: Site) -> str:
@@ -487,7 +512,8 @@ def cmd_run(args) -> int:
             return _refused(refusal)
     # the run's one Scope: a free run's acknowledgement is judged against this object, its ranges
     # are taken from it, and the guard is handed it (narrowed below), so nothing between the check
-    # and the run can widen what is scanned [R:S2]
+    # and the run can widen what is scanned [R:S2]. The files are hashed first, and again under the site lock below.
+    scope_digest = _scope_files_digest(site.dir)
     scope = site.scope()
     mine = local_ips()
     links = attached_links()        # NEXT 434: no link's broadcast or network address is ever a target
@@ -628,6 +654,10 @@ def cmd_run(args) -> int:
     if error:
         return _refused(error)
     try:
+        # P5 G3 r1 minor 2: the scope this run holds is still what the site's files say, now that no console append can
+        # land until the run ends (it needs this lock exclusive); refused before the run folder and before the guard
+        if scope_digest is None or _scope_files_digest(site.dir) != scope_digest:
+            return _refused(SCOPE_CHANGED)
         if args.run_id is None:
             run_dir = new_run_dir(site_runs, now)
         else:   # the console picked the id, so it knows the folder to watch before run.json appears

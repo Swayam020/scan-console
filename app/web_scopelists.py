@@ -41,7 +41,7 @@ ONCE = "the form must carry the site, the list and the entries once each"
 BAD_KIND = "the list must be deny or fragile"
 BAD_NAME = "the site is not a valid site name"
 SITE_UNUSABLE = "this site cannot be used here: its site.yml or a scope file does not load; the console's log has the detail"
-RUNNING = "a scan of this site is running or starting: add entries after it ends"
+RUNNING = "a scan of this site is running or starting, or its run data is in use: add entries after it ends"
 NO_MANAGER = "this console has no scan manager, so it cannot change a site's lists"
 SCOPE_UNREADABLE = "this site's scope files cannot be read; the console's log has the detail"
 
@@ -51,8 +51,8 @@ def _page_url(name: str, **counts) -> str:
 
 
 def _refused(request: Request, c: Console, status: int, words: str, name: str | None):
-    back = _page_url(name) if name is not None else "/scans/new"
-    return c.render(request, "scope_list_refused.html", {"words": words, "back": back}, status)
+    back, label = (_page_url(name), "scope lists page") if name is not None else ("/scans/new", "new scan page")
+    return c.render(request, "scope_list_refused.html", {"words": words, "back": back, "label": label}, status)
 
 
 @router.get(PAGE)
@@ -134,8 +134,11 @@ def _append(c: Console, name: str, kind: str, nets) -> scopelists.Added:
     try:
         return manager.while_site_idle(name, lambda: scopelists.append_entries(
             _load(c, name), kind, nets, now=now, audit=audit))
-    except RunInProgress:
+    except RunInProgress:                       # any scan of this site that may be live, or its site lock held
         raise ScopeListRefused(RUNNING, 409) from None
+    except OSError as exc:                      # before the write (append_entries answers for every failure after it)
+        LOG.error("site %s: the append could not start: %s", name, exc)
+        raise ScopeListRefused(scopelists.NOT_WRITTEN, 500) from None
 
 
 def panel(site: Site, query) -> dict:
