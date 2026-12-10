@@ -385,3 +385,195 @@ def test_the_check_reads_the_re_vetted_argv_not_the_first_vet(tmp_path, monkeypa
     assert lines[-1]["result"] == "REFUSED" and lines[-1]["args"] == [REDACTED]
     assert not any(line["result"] == "ALLOWED" for line in lines)
     assert SECRET not in raw
+
+
+# --- NIT-4 (Swayam's ruling (b)): the audit writer redacts env values in every field ---------------
+# Looked up at run time, so a missing name fails its own test, not the module.
+
+def too_short():
+    return _guard.ENV_EXTRA_TOO_SHORT
+
+
+def secret_min():
+    return _guard.AUDIT_SECRET_MIN
+
+
+def run_ctx(tmp_path, run_dir):
+    """A Ctx over `run_dir` (made, with its `winreg/` folder) and one approved credentialed host."""
+    (run_dir / "winreg").mkdir(parents=True)
+    return Ctx(make_scope(["192.0.2.0/24"]), run_dir, tmp_path / "tpl", cred_hosts=frozenset({IP}))
+
+
+def assert_nowhere(tmp_path, secret):
+    """The value is in no field of any line: parsed (every field) and raw (every byte)."""
+    raw, lines = audit(tmp_path)
+    assert lines, "the call wrote no audit line"
+    assert secret not in raw
+    for line in lines:
+        assert secret not in json.dumps(line)
+    return lines
+
+
+def test_a_password_equal_to_the_run_id_is_redacted_in_the_run_field(tmp_path, monkeypatch):
+    """NIT-4 P2: the run folder's name is the password. The argv check refuses (the resolved --out
+    holds it), and the REFUSED line's own `run` field must not hold it either."""
+    ctx = run_ctx(tmp_path, tmp_path / SECRET)
+    started = spy_popen(monkeypatch)
+    g = cred_guard(ctx, tmp_path)
+    with pytest.raises(Refused):
+        g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: SECRET})
+    assert started == []
+    lines = assert_nowhere(tmp_path, SECRET)
+    assert all(line["run"] == REDACTED for line in lines)
+
+
+def test_a_password_equal_to_the_site_name_is_redacted_in_the_site_field(tmp_path, monkeypatch):
+    """NIT-4: `site` comes from audit_extra (cli.py) and rides every line; the call itself is clean
+    and runs. Fields that do not hold the value are written unchanged."""
+    ctx = cred_ctx(tmp_path)
+    started = spy_popen(monkeypatch)
+    g = Guard(ctx, tmp_path / "audit.jsonl", {"winreg-inv": ECHO},
+              {"winreg-inv": GRAMMARS["winreg-inv"]},
+              audit_extra={"site": SECRET, "engagement": "eng-7"})
+    assert g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: SECRET}) == 0
+    assert len(started) == 1
+    lines = assert_nowhere(tmp_path, SECRET)
+    assert lines[-1]["result"] == "ALLOWED" and lines[-1]["site"] == REDACTED
+    assert lines[-1]["engagement"] == "eng-7" and lines[-1]["run"] == "run"
+    assert lines[-1]["args"][:2] == ["--target", IP]
+
+
+def test_a_symlinked_run_folder_named_after_the_password_is_redacted(tmp_path, monkeypatch):
+    """NIT-4 P3: the run folder is a link named after the password. --out resolves through it, so
+    the argv is clean and the call runs; the `run` field (the link's name) must not hold it."""
+    real = tmp_path / "real-run"
+    (real / "winreg").mkdir(parents=True)
+    (tmp_path / SECRET).symlink_to(real)
+    ctx = Ctx(make_scope(["192.0.2.0/24"]), tmp_path / SECRET, tmp_path / "tpl",
+              cred_hosts=frozenset({IP}))
+    started = spy_popen(monkeypatch)
+    g = cred_guard(ctx, tmp_path)
+    assert g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: SECRET}) == 0
+    assert len(started) == 1 and not any(SECRET in a for a in started[0])
+    lines = assert_nowhere(tmp_path, SECRET)
+    assert lines[-1]["result"] == "ALLOWED" and lines[-1]["run"] == REDACTED
+
+
+def test_a_password_inside_the_run_name_redacts_that_field(tmp_path, monkeypatch):
+    """NIT-4: a substring is enough: the run id `scan-<password>-1` holds it."""
+    ctx = run_ctx(tmp_path, tmp_path / f"scan-{SECRET}-1")
+    spy_popen(monkeypatch)
+    g = cred_guard(ctx, tmp_path)
+    with pytest.raises(Refused):
+        g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: SECRET})
+    lines = assert_nowhere(tmp_path, SECRET)
+    assert lines[-1]["run"] == REDACTED
+
+
+def test_a_fixed_refusal_text_holding_the_password_is_redacted(tmp_path, monkeypatch):
+    """NIT-4, review P5b: the window has ended and the password is "authorised window". The
+    `_still_running` line's reason is the fixed WINDOW_ENDED text, written raw before."""
+    from datetime import datetime, timedelta, timezone
+    secret = "authorised window"
+    ctx = cred_ctx(tmp_path)
+    started = spy_popen(monkeypatch)
+    g = Guard(ctx, tmp_path / "audit.jsonl", {"winreg-inv": ECHO},
+              {"winreg-inv": GRAMMARS["winreg-inv"]},
+              not_after=datetime.now(timezone.utc) - timedelta(minutes=1))
+    with pytest.raises(Exception):
+        g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: secret})
+    assert started == []
+    lines = assert_nowhere(tmp_path, secret)
+    assert lines[-1]["result"] == "REFUSED" and lines[-1]["reason"] == REDACTED
+
+
+def test_every_field_of_a_later_line_is_redacted_nested_and_numeric(tmp_path, monkeypatch):
+    """NIT-4: once a call has passed the value, every later line of this guard is redacted in every
+    field: a reason, a list item, a nested key and value, a number whose digits hold it. Keys and
+    values that do not hold it are written unchanged."""
+    digits = "48151623"
+    ctx = cred_ctx(tmp_path)
+    spy_popen(monkeypatch)
+    g = cred_guard(ctx, tmp_path)
+    assert g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: SECRET}) == 0
+    assert g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: digits}) == 0
+    g._audit({"result": "NOTED", "tool": "probe", "reason": f"x {SECRET} y",
+              "args": ["keep", f"a{SECRET}b"], "devices": {SECRET: [1, 2], "kept": {"in": SECRET}},
+              "bytes_read": int(f"9{digits}0"), "port": 445, "ok": True, "none": None})
+    lines = assert_nowhere(tmp_path, SECRET)
+    assert digits not in (tmp_path / "audit.jsonl").read_text()
+    rec = lines[-1]
+    assert rec["reason"] == REDACTED and rec["args"] == ["keep", REDACTED]
+    assert rec["devices"] == {REDACTED: [1, 2], "kept": {"in": REDACTED}}
+    assert rec["bytes_read"] == REDACTED
+    assert rec["port"] == 445 and rec["ok"] is True and rec["none"] is None
+    assert rec["result"] == "NOTED" and rec["tool"] == "probe" and rec["run"] == "run"
+
+
+def test_a_line_without_the_value_is_written_byte_for_byte_as_before(tmp_path, monkeypatch):
+    """No mangling: with a value registered, a line holding none of it is unchanged."""
+    ctx = cred_ctx(tmp_path)
+    spy_popen(monkeypatch)
+    g = cred_guard(ctx, tmp_path)
+    assert g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: SECRET}) == 0
+    record = {"result": "NOTED", "tool": "probe", "reason": "plain", "args": ["a", "b"],
+              "n": 3, "nested": {"k": ["v"]}}
+    g._audit(dict(record))
+    rec = audit(tmp_path)[1][-1]
+    rec.pop("ts")
+    assert rec == {"run": "run", **record}
+
+
+@pytest.mark.parametrize("value", ["a", "ab", "seven7!"])
+def test_a_value_too_short_to_redact_is_refused_before_anything(tmp_path, monkeypatch, value):
+    """The minimum-length rule: a non-empty value shorter than AUDIT_SECRET_MIN cannot be redacted
+    without mangling every line, so the call carrying it is refused (fixed reason, args as given,
+    nothing started) and the value is never registered for redaction."""
+    ctx = cred_ctx(tmp_path)
+    started = spy_popen(monkeypatch)
+    g = cred_guard(ctx, tmp_path)
+    assert len(value) < secret_min()
+    with pytest.raises(Refused) as caught:
+        g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: value})
+    assert str(caught.value) == too_short() and started == []
+    raw, lines = audit(tmp_path)
+    assert len(lines) == 1 and lines[0]["reason"] == too_short()
+    assert lines[0]["run"] == "run" and lines[0]["tool"] == "winreg-inv"   # nothing mangled
+
+
+def test_a_value_of_the_minimum_length_runs(tmp_path, monkeypatch):
+    """The boundary: exactly AUDIT_SECRET_MIN characters is long enough. "" (no value) and None
+    (an unset) are no secret and pass, as before."""
+    ctx = cred_ctx(tmp_path)
+    started = spy_popen(monkeypatch)
+    g = cred_guard(ctx, tmp_path)
+    for value in ("x" * secret_min(), "", None):
+        assert g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: value}) == 0
+    assert len(started) == 3
+
+
+@pytest.mark.parametrize("tool", sorted(GRAMMARS))
+def test_fake_guard_and_the_real_guard_agree_on_the_env_gates_for_every_tool(tmp_path, monkeypatch,
+                                                                             tool):
+    """nit2: FakeGuard and Guard share `takes_env_extra` and the length rule; this pins their
+    parity over every tool in GRAMMARS (a stage test on the fake never passes a call the real
+    guard's env gates refuse)."""
+    from helpers import FakeGuard
+    assert _guard.takes_env_extra(GRAMMARS[tool]) == (type(GRAMMARS[tool]) is CredGrammar)
+    for extra in ({PW_ENV: NEUTRAL}, {PW_ENV: "short"}):
+        ctx = cred_ctx(tmp_path / tool / str(len(extra[PW_ENV])))
+        spy_popen(monkeypatch)
+        real = Guard(ctx, tmp_path / "audit.jsonl", {tool: ECHO}, GRAMMARS)
+        fake = FakeGuard(tmp_path, vet=False)
+        outcomes = []
+        for guard in (real, fake):
+            try:
+                guard.call(tool, [IP], "x.log", env_extra=extra)
+                outcomes.append(None)
+            except Refused as exc:
+                outcomes.append(str(exc) if str(exc) in (cred_only(), too_short()) else "other")
+        if _guard.takes_env_extra(GRAMMARS[tool]):
+            assert outcomes[1] == (too_short() if extra[PW_ENV] == "short" else None)
+            assert outcomes[0] in (outcomes[1], "other")   # the real one may refuse later, in its vet
+        else:                                        # the CredGrammar gate comes before the length rule
+            assert outcomes == [cred_only(), cred_only()]
