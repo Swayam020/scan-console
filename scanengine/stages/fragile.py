@@ -78,6 +78,11 @@ WINDOW = "skipped: authorised window ended"
 WORKER_FAILED = "skipped: a fragile worker thread could not start (nobody stopped the run)"   # lane r1 sfh MINOR-4
 LEAVE_ALONE = "leave_alone"
 NO_SOURCES = "no tier plan: the guard was given no tier sources"     # pipeline._tier_build's own words for today's runs
+# lane r1 sfh MINOR-3: why the guard has no tier sources, from run.json fragile_settings (the pipeline's gate picks one; the
+# site's own leave-alone choice is area_words.FRAGILE_LEFT_ALONE, a "not part of this scan" reason):
+SETTINGS_UNREAD = "no tier plan: the fragile settings did not read"                 # + ": <the settings' error>"
+NO_PLAN_BUILD = "no tier plan: the guard's tier sources could not be built"         # + ": <the CLI's build error>"
+UNEXPLAINED = "no tier plan: the guard was given no tier sources and the run's fragile settings do not say why"
 LIGHT = "light reads"                   # the light step's name in the record (T10's report reads it)
 TEXT_CAP = 255                          # a banner or Server header kept in the record, at most (T10 scrubs it again)
 EC_BITS = {"P-256": 256, "P-384": 384, "P-521": 521}

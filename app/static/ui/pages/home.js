@@ -38,7 +38,7 @@ const STEP_WORD = { done: 'done', partial: 'partly done', stopped: 'stopped', fa
 // NEXT 351 (pen 3 Dec): a stage the site's settings leave out (scanengine/area_words.py CONFIGURED_OFF's keys, the stage's WHOLE
 // reason; the same test as configured_off) is not part of this scan: a step's word leaves it out, and a step made of nothing else
 // says so, never "skipped" (tests/test_next351_nosiem_words.py ties the list to the Python keys)
-const CONFIGURED_OFF = ['site has no SIEM configured'];
+const CONFIGURED_OFF = ['site has no SIEM configured', 'fragile mode leave-alone: this site leaves every device judged fragile alone'];
 const offStage = (x) => x.state === 'skipped' && CONFIGURED_OFF.includes(x.reason);
 
 export function mount(host, feed, ctx) {

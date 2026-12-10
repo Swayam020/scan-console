@@ -452,9 +452,9 @@ def _stages(state, ctx, oui_table: dict, registry: dict, blocked: str | None,
             if cin.get("extra_error"):
                 extra["estimate_extra_error"] = cin["extra_error"]
         if name == "fragile":               # NEXT 343 T8: shadow mode, its own budget setting, its phase bound
-            skip = _fragile_gate(state, ctx, budget_s, used)
-            if skip is not None:
-                stage.state, stage.reason = "skipped", skip
+            gate = _fragile_gate(state, ctx, budget_s, used)
+            if gate is not None:
+                stage.state, stage.reason = gate
                 state.save(ctx.run_dir)
                 continue
         elif budget_s is not None and name in BUDGET_STAGES:
@@ -593,8 +593,9 @@ def _no_plan(record) -> bool:
     return type(record) is dict and "devices" not in record
 
 
-def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> str | None:
-    """NEXT 343 T8 (spec v6 §5.3, §5.4; I5, I17): why the `fragile` stage does not start, or None. In this order, after the
+def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> tuple[str, str] | None:
+    """NEXT 343 T8 (spec v6 §5.3, §5.4; I5, I17): (the stage's state, why) when the `fragile` stage does not start, or
+    None; the state is "skipped" except where lane r1 sfh MINOR-3 below says "failed". In this order, after the
     Stop check, the auto-fragile block and DEPENDS: tiers off (`guard.tiers_on` not exactly True, or it raises) is SHADOW
     and touches nothing: no cap, no budget asked, no record. A fragile_budget_minutes the stage cannot read, or a site time
     budget (or the authorised window) with less left than the phase bound (`_over_budget(minutes*60 + TIER_PHASE_OVERHEAD_S)`, R3-MF-2): the
@@ -608,19 +609,22 @@ def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> 
     the skip also needs the guard to have no plan (`_no_plan` of its tier record); sources gone after a plan was built,
     or a record that raises or is not a dict without `devices`, go through the budget checks (the cap path). Lane r1 sfh
     MUST-1: the authorised window is asked even when the site has no time budget (the window alone against the bound).
-    Never raises."""
+    Lane r1 sfh MINOR-3: the no-sources reason says why (`_no_sources`); a gap fails the stage. NIT-2: a tier record
+    that raises is worded as the plan, not the budget. Never raises."""
     from scanengine.stages import fragile
     if not _tiers_on(ctx.guard):
-        return fragile.SHADOW
+        return "skipped", fragile.SHADOW
     minutes = None
     why: str | None = None
     left_out: str = ""
+    judged = "the guard's tier plan"                # NIT-2: what a read that raises was judging, for its words
     try:
         # SHOULD-4: exactly None only; a missing attribute is not None, and a read that raises is the except below.
         # Safety review r1 nit 2: and only with no plan (the guard's record a dict without `devices`); a plan built
         # before the sources went, or a record it cannot read, is narrowed by the budget checks below (fail closed)
         if getattr(ctx.guard, "tier_sources", _UNREAD) is None and _no_plan(cast(Guard, ctx.guard).tier_record()):
-            return fragile.NO_SOURCES
+            return _no_sources(state)
+        judged = "the phase budget"
         minutes = fragile.budget_minutes(ctx)
         if minutes is None:
             # review r0 nit 2: a setting that did not read is a stage left out like a time-budget skip, so the run is
@@ -633,14 +637,41 @@ def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> 
             limit, spent = (budget_s, used) if budget_s is not None else (float("inf"), 0.0)
             why, left_out = _over_budget(fragile.phase_bound_s(minutes), limit, spent, ctx.guard), fragile.TIME
     except Exception as exc:  # broad: fail closed: a budget it cannot judge starts nothing
-        left_out = f"the phase budget could not be judged ({type(exc).__name__}): no fragile device was touched"
+        left_out = f"{judged} could not be judged ({type(exc).__name__}): no fragile device was touched"
         why = f"{BUDGET_REASON}: {left_out}"     # review r0 nit 2: partial, not "done", for the same reason
     if why is None:
         return None
     fragile.cap(ctx.guard)
     state.fragile = fragile.left_out(ctx.guard, left_out, minutes)
     _plan_copy_now(state, ctx)
-    return why
+    return "skipped", why
+
+
+def _no_sources(state: RunState) -> tuple[str, str]:
+    """Lane r1 sfh MINOR-3 (safety final MINOR-3): why a guard with no tier sources and no plan has none, from run.json
+    fragile_settings (the CLI records them, and any sources build error, before the guard is built). Allow-only: exactly
+    a record that read (a dict, `error` present and None, no `tier_sources_error`) whose mode is leave-alone is the
+    site's own choice, skipped with area_words.FRAGILE_LEFT_ALONE ("not part of this scan"; the run not partial). A
+    setting that did not read (`error` text), a sources build that raised (`tier_sources_error` text) and any record it
+    cannot read are a gap: "failed" with why (the run partial), run.json `fragile` the error record. No record at all
+    (None: a caller that resolved no settings, tests and older callers; the CLI always records) keeps NO_SOURCES, a skip.
+    Never raises."""
+    from scanengine.area_words import FRAGILE_LEFT_ALONE
+    from scanengine.stages import fragile
+    rec = state.fragile_settings
+    if rec is None:
+        return "skipped", fragile.NO_SOURCES
+    why = fragile.UNEXPLAINED
+    if type(rec) is dict:
+        error, built = rec.get("error"), rec.get("tier_sources_error")
+        if type(error) is str and error:
+            why = f"{fragile.SETTINGS_UNREAD}: {error}"
+        elif type(built) is str and built:
+            why = f"{fragile.NO_PLAN_BUILD}: {built}"
+        elif "error" in rec and error is None and built is None and rec.get("mode") == "leave-alone":
+            return "skipped", FRAGILE_LEFT_ALONE
+    state.fragile = {"error": why}
+    return "failed", why
 
 
 def _fragile_record(state: RunState, ctx: StageContext, stage) -> None:

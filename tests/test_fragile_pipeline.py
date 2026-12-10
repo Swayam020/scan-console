@@ -106,7 +106,7 @@ def test_the_shadow_belt_behind_the_pop_answers_shadow_on_a_direct_call():
     state = RunState(id="r", range="192.0.2.0/24", profile="standard", started="2026-12-04T00:00:00+05:30",
                      scanner_ip="192.0.2.6", privileged=False, stages={"fragile": StageState()})
     ctx = SimpleNamespace(guard=SimpleNamespace(tiers_on=False))
-    assert pipeline._fragile_gate(state, ctx, 1, 0.0) == fragile.SHADOW
+    assert pipeline._fragile_gate(state, ctx, 1, 0.0) == ("skipped", fragile.SHADOW)
     assert state.fragile is None and state.fragile_tiers is None and state.stages["fragile"].state == "queued"
 
 
@@ -117,6 +117,59 @@ def test_no_tier_sources_is_the_recorded_skip(tmp_path, monkeypatch):
     st = state.stages["fragile"]
     assert st.state == "skipped" and st.reason == state.fragile_tiers["error"]
     assert "no tier sources" in st.reason and doors(tmp_path) == []
+
+
+QUIET = {"mode": "leave-alone", "said": {"site": "leave-alone", "engagement": None, "cli": None}, "fragile_deep": [],
+         "fragile_ot_light": False, "fragile_budget_minutes": 5, "error": None}
+SITE_ERR = "site.yml: fragile_mode must be one of slow-deep, light-only, leave-alone; fragile checks are off for this site"
+BUILD_ERR = "fragile tier sources could not be built (RuntimeError): fragile checks are off for this run"
+
+
+@pytest.mark.parametrize("settings, want_state, want_reason, partial", [
+    pytest.param(QUIET, "skipped", "chosen", False, id="leave-alone-by-choice"),
+    pytest.param({**QUIET, "said": {"site": "leave-alone", "engagement": "slow-deep", "cli": "slow-deep"}},
+                 "skipped", "chosen", False, id="leave-alone-site-others-asked-deeper"),
+    pytest.param({**QUIET, "error": SITE_ERR}, "failed", f"unread: {SITE_ERR}", True, id="a-setting-that-did-not-read"),
+    pytest.param({**QUIET, "mode": "slow-deep", "tier_sources_error": BUILD_ERR}, "failed", f"unbuilt: {BUILD_ERR}",
+                 True, id="the-sources-build-raised"),
+    pytest.param({**QUIET, "mode": "slow-deep"}, "failed", "unexplained", True, id="slow-deep-and-no-sources"),
+    pytest.param({k: v for k, v in QUIET.items() if k != "error"}, "failed", "unexplained", True, id="no-error-key"),
+    pytest.param({**QUIET, "error": 7}, "failed", "unexplained", True, id="an-error-that-is-no-text"),
+    pytest.param({**QUIET, "error": ""}, "failed", "unexplained", True, id="an-empty-error"),
+    pytest.param({**QUIET, "tier_sources_error": 5}, "failed", "unexplained", True, id="a-build-error-that-is-no-text"),
+    pytest.param({**QUIET, "mode": "Leave-Alone"}, "failed", "unexplained", True, id="a-mode-off-the-list"),
+    pytest.param("leave-alone", "failed", "unexplained", True, id="not-a-dict"),
+    pytest.param(None, "skipped", "none", False, id="no-settings-recorded")])
+def test_no_tier_sources_says_why_from_the_runs_settings(tmp_path, monkeypatch, settings, want_state, want_reason,
+                                                        partial):
+    """Lane r1 sfh MINOR-3 (and safety final MINOR-3): with no tier sources the stage's reason says why, from run.json
+    fragile_settings (the CLI records it before the guard is built). Allow-only: exactly a leave-alone record that read
+    (error None, no build error) is the site's own choice, a step "not part of this scan" (area_words.CONFIGURED_OFF;
+    the run not partial). A setting that did not read, a sources build that raised (MINOR-2), and any record it cannot
+    read are a gap: the stage failed with why, run.json `fragile` the error record, the run partial. No settings record
+    at all (a caller that resolved none) keeps today's NO_SOURCES skip. Never a cap, never a door."""
+    from scanengine import area_words
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
+    g = make_guard(tmp_path, tier=False)
+    capped = []
+    monkeypatch.setattr(g, "cap_tiers", lambda max_tier: capped.append(max_tier))
+    real = pipeline._fragile_gate
+
+    def gate(state, ctx, budget_s, used):
+        state.fragile_settings = settings
+        return real(state, ctx, budget_s, used)
+    monkeypatch.setattr(pipeline, "_fragile_gate", gate)
+    state, seen = run(tmp_path, g)
+    st = state.stages["fragile"]
+    want = {"chosen": area_words.FRAGILE_LEFT_ALONE, "none": fragile.NO_SOURCES, "unexplained": fragile.UNEXPLAINED,
+            "unread": fragile.SETTINGS_UNREAD, "unbuilt": fragile.NO_PLAN_BUILD}[want_reason.split(":")[0]]
+    if ":" in want_reason:
+        want = f"{want}:{want_reason.split(':', 1)[1]}"
+    assert (st.state, st.reason) == (want_state, want) and "fragile" not in seen
+    assert area_words.configured_off(st.state, st.reason) is (want_reason == "chosen")
+    assert (state.state == "partial") is partial and "fragile" not in budget_skipped(state)
+    assert state.fragile == ({"error": want} if want_state == "failed" else None)
+    assert capped == [] and doors(tmp_path) == [] and state.stages["wazuh"].state == "done"
 
 
 # every way the gate caps: each is a budget path the no-sources skip must not hide when a plan exists
@@ -174,7 +227,7 @@ def test_tier_sources_that_cannot_be_read_are_not_none_and_the_budget_still_caps
     state, seen = run(tmp_path, g, budget_s=415, ssh_stage=ssh_arms)
     st = state.stages["fragile"]
     assert st.state == "skipped" and st.reason.startswith("time budget:") and "fragile" not in seen
-    assert "could not be judged (RuntimeError)" in st.reason
+    assert "the guard's tier plan could not be judged (RuntimeError)" in st.reason       # lane r1 sfh NIT-2
     assert "fragile" in budget_skipped(state) and state.state == "partial"
     assert [x["max_tier"] for x in audit(tmp_path) if x.get("result") == "CAPPED"] == ["leave_alone"]
 
@@ -230,8 +283,8 @@ def test_no_sources_with_a_plan_record_it_cannot_read_is_capped_not_skipped(tmp_
     st = state.stages["fragile"]
     assert "fragile" not in seen and st.state == "skipped" and st.reason != fragile.NO_SOURCES
     assert st.reason.startswith(pipeline.BUDGET_REASON)
-    if isinstance(record, Exception):
-        assert "could not be judged (RuntimeError)" in st.reason
+    if isinstance(record, Exception):                # lane r1 sfh NIT-2: worded as the plan, not the budget
+        assert "the guard's tier plan could not be judged (RuntimeError)" in st.reason
     assert "fragile" in budget_skipped(state) and state.state == "partial"
     assert [x["max_tier"] for x in audit(tmp_path) if x.get("result") == "CAPPED"] == ["leave_alone"]
 
@@ -504,7 +557,8 @@ def test_a_budget_it_cannot_judge_starts_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(fragile, "phase_bound_s", boom)
     state, seen = run(tmp_path, g, budget_s=10_000)
     st = state.stages["fragile"]
-    assert st.state == "skipped" and "could not be judged (RuntimeError)" in st.reason and "fragile" not in seen
+    assert st.state == "skipped" and "the phase budget could not be judged (RuntimeError)" in st.reason
+    assert "fragile" not in seen
     assert st.reason.startswith("time budget:")             # review r0 nit 2: the run is partial, not "done"
     assert "fragile" in budget_skipped(state) and "fragile (time budget)" in left_out_labels(state.stages)
     assert state.state == "partial"

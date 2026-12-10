@@ -440,11 +440,27 @@ def test_no_tier_sources_for_a_mode_off_the_list(mode):
     assert cli.tier_sources_for(dataclasses.replace(_fs(), mode=mode), PROFILE, _SiteStub()) is None
 
 
-def test_no_tier_sources_when_building_them_raises():
+def test_no_tier_sources_when_building_them_raises(capsys):
+    """Lane r1 sfh MINOR-2: a build that raises still gives no sources (fail closed), but never silently: one warning
+    on stderr and the error in the caller's list (the CLI puts it in run.json fragile_settings)."""
     class Broken:
         def ports_extra(self):
             raise RuntimeError("unexpected")
-    assert cli.tier_sources_for(_fs(), PROFILE, Broken()) is None
+    errors: list = []
+    assert cli.tier_sources_for(_fs(), PROFILE, Broken(), errors=errors) is None
+    assert errors == [cli.SOURCES_UNBUILT.format(kind="RuntimeError")]
+    err = capsys.readouterr().err
+    assert err == f"scan: warning: {errors[0]}\n" and "fragile checks are off for this run" in err
+    assert cli.tier_sources_for(_fs(), PROFILE, Broken()) is None          # no list given: still warned, still None
+    assert capsys.readouterr().err == err
+
+
+@pytest.mark.parametrize("make", [lambda: _fs(mode=ALONE), lambda: sitemod.FragileSettings(error="site.yml: bad"),
+                                  lambda: _fs(mode=SLOW)], ids=["leave-alone", "error", "built"])
+def test_no_build_error_recorded_unless_the_build_raised(make, capsys):
+    errors: list = []
+    cli.tier_sources_for(make(), PROFILE, _SiteStub(), errors=errors)
+    assert errors == [] and capsys.readouterr().err == ""
 
 
 def test_no_tier_sources_when_an_error_rides_with_a_deep_mode():

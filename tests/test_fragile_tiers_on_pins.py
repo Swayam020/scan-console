@@ -27,7 +27,7 @@ from test_next343_t7a_guard import RULES, STANDARD
 from test_next343_t7b_door import FIX, PAN, PAN2, ok, wire, wire_calls  # noqa: F401 (wire: fixture)
 
 from scanengine import guard as guard_mod
-from scanengine import healthjudge, pipeline, tiers
+from scanengine import area_words, healthjudge, pipeline, tiers
 from scanengine import run as run_mod
 from scanengine.grammar import Ctx, Refused
 from scanengine.guard import Guard, TierSources
@@ -528,7 +528,7 @@ def test_a3_the_health_rule_on_the_wire(tmp_path, on, base, seconds, verdict):
 A0_RANGE = "192.0.2.48/29"      # the world's six devices; inside the CLI test site's scope.allow and its approval
 
 
-def cli_run(tmp_path, monkeypatch, w, site_text="", more=(), eng_keys=None, budget_s=None):
+def cli_run(tmp_path, monkeypatch, w, site_text="", more=(), eng_keys=None, budget_s=None, failed=()):
     """`scan run --profile standard` through the real CLI: the site.yml keys, the engagement's keys and `--fragile` go
     through engagement.fragile_settings and cli.tier_sources_for into the real Guard, exactly as a run builds them.
     Only `cli.run_pipeline` is wrapped: it hands the CLI's own state and context (and so the CLI-built guard, with the
@@ -537,7 +537,7 @@ def cli_run(tmp_path, monkeypatch, w, site_text="", more=(), eng_keys=None, budg
     lookup says none (the CLI's start warning is said on every machine) and `report.render_pdf` writes a stand-in PDF
     with no process, so the stage is `done` whether or not this machine has a browser (suite.sh exports CHROME_PATH, a
     focused run finds none) and the Popen trap stays whole. Returns (rc, guard, state, contact with every tiered address,
-    the calls that got past the fakes)."""
+    the calls that got past the fakes). `failed`: the stages the caller expects failed (then rc 1)."""
     import test_cli as tc
     import yaml
 
@@ -583,7 +583,8 @@ def cli_run(tmp_path, monkeypatch, w, site_text="", more=(), eng_keys=None, budg
     g = seen["guard"]
     state = RunState.load(g.ctx.run_dir)
     # every stage ran or skipped as planned, the report stage included: its two prints were the stand-in's, no browser's
-    assert rc == 0 and [n for n, st in state.stages.items() if st.state == "failed"] == [], state.stages
+    assert rc == (1 if failed else 0), (rc, state.stages)
+    assert [n for n, st in state.stages.items() if st.state == "failed"] == list(failed), state.stages
     assert state.stages["report"].state == "done", state.stages["report"]
     assert printed == [("report.html", "report.pdf", None), ("annex.html", "annex.pdf", None)], printed
     sliced = {k: w[k][start[k]:] for k in ("reads", "checks", "escaped")}
@@ -604,13 +605,15 @@ def test_a0_no_mode_or_leave_alone_reaches_nothing_more_with_the_tiers_on(tmp_pa
     guard has no tier sources; with the tiers ON the guard's audit has no lightread / health (baseline, check, final) /
     tiernuclei line, and the calls that reach the world's fragile addresses (wire, processes, ALLOWED lines) are
     exactly those of the same run with the tiers OFF (none). The stage is the no-sources skip (SHOULD-4: under a time
-    budget that fits nothing, still not a budget skip)."""
+    budget that fits nothing, still not a budget skip), worded as the site's own leave-alone choice (lane r1 MINOR-3:
+    "not part of this scan", the run not partial)."""
     rc, g, state, got_on, escaped = cli_run(tmp_path / "on", monkeypatch, on, site_text, more, eng_keys, budget_s=1)
     assert rc == 0 and escaped == [] and g.tier_sources is None and g.runs == []
     lines = audit(g.audit_path)
     assert [x for x in lines if x.get("tool") in TIER_DOORS] == []
     st = state.stages["fragile"]
-    assert (st.state, st.reason) == ("skipped", fragile.NO_SOURCES) and state.fragile is None
+    assert (st.state, st.reason) == ("skipped", area_words.FRAGILE_LEFT_ALONE) and state.fragile is None
+    assert area_words.configured_off(st.state, st.reason) and state.state == "done"
     assert "fragile" not in run_mod.budget_skipped(state)
 
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
@@ -618,6 +621,43 @@ def test_a0_no_mode_or_leave_alone_reaches_nothing_more_with_the_tiers_on(tmp_pa
                                                      budget_s=1)
     assert rc == 0 and escaped == [] and g_off.runs == [] and "fragile" not in state_off.stages
     assert got_on == got_off == {ip: NONE for ip in TIERED}
+
+
+@pytest.mark.parametrize("site_text", ["fragile_mode: deep-please\n", "fragile_mode: Slow-Deep\n",
+                                       f"fragile_mode: [{SLOW}]\n", "fragile_mode: ''\n"])
+def test_a0_a_fragile_setting_that_did_not_read_reaches_nothing_and_is_a_gap(tmp_path, monkeypatch, on, capsys,
+                                                                             site_text):
+    """Lane r1 sfh MINOR-3 through the real CLI: a site.yml fragile_mode that does not read (with `--fragile slow-deep`
+    asking for more) builds no tier sources and reaches nothing, and is never quiet: the stage is failed with the
+    settings' own error, run.json `fragile` is that error record, the run is partial (rc 1), and stderr said it."""
+    rc, g, state, got, escaped = cli_run(tmp_path, monkeypatch, on, site_text, ("--fragile", SLOW), failed=("fragile",))
+    assert escaped == [] and g.tier_sources is None and g.runs == [] and got == {ip: NONE for ip in TIERED}
+    assert [x for x in audit(g.audit_path) if x.get("tool") in TIER_DOORS] == []
+    st = state.stages["fragile"]
+    error = state.fragile_settings["error"]
+    assert type(error) is str and error and (st.state, st.reason) == ("failed", f"{fragile.SETTINGS_UNREAD}: {error}")
+    assert state.fragile == {"error": st.reason} and state.state == "partial"
+    assert f"scan: warning: {error}" in capsys.readouterr().err
+
+
+def test_a0_a_sources_build_that_raises_reaches_nothing_and_is_recorded(tmp_path, monkeypatch, on, capsys):
+    """Lane r1 sfh MINOR-2 through the real CLI: a slow-deep site whose tier sources cannot be built gives the guard
+    none (fail closed), says so on stderr, records it in run.json fragile_settings and the SETTINGS audit line, and the
+    stage is failed with that why (the run partial), never a quiet "done"."""
+    from scanengine import cli
+
+    def broken(**_kw):
+        raise RuntimeError("sources bug")
+    monkeypatch.setattr(cli, "TierSources", broken)
+    rc, g, state, got, escaped = cli_run(tmp_path, monkeypatch, on, f"fragile_mode: {SLOW}\n", failed=("fragile",))
+    assert escaped == [] and g.tier_sources is None and g.runs == [] and got == {ip: NONE for ip in TIERED}
+    why = cli.SOURCES_UNBUILT.format(kind="RuntimeError")
+    assert state.fragile_settings["tier_sources_error"] == why and state.fragile_settings["mode"] == SLOW
+    st = state.stages["fragile"]
+    assert (st.state, st.reason) == ("failed", f"{fragile.NO_PLAN_BUILD}: {why}") and state.state == "partial"
+    settings = [x for x in audit(g.audit_path) if x.get("result") == "SETTINGS"]
+    assert [x.get("tier_sources_error") for x in settings] == [why] and settings[0]["tier_sources"] is False
+    assert f"scan: warning: {why}" in capsys.readouterr().err
 
 
 def test_a0_the_harness_sees_a_call_when_the_site_says_slow_deep(tmp_path, monkeypatch, on):
