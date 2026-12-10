@@ -147,34 +147,30 @@ def audit(path):
     return [json.loads(x) for x in Path(path).read_text().splitlines()] if Path(path).exists() else []
 
 
-def _hit_one(token: str, ip: str) -> bool:
-    """Whether one token is `ip`: equal to it, a URL on it (with or without port or path), an ip:port target on it, or a
-    network (CIDR) that holds it."""
-    if token == ip or token.startswith(f"{ip}:") or token.endswith(f"//{ip}") or f"//{ip}:" in token or f"//{ip}/" in token:
-        return True
-    if "/" not in token:
-        return False
-    try:
-        return ipaddress.ip_address(ip) in ipaddress.ip_network(token, strict=False)
-    except ValueError:
-        return False
+NETWORK = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3}/\d{1,2})(?!\d)")   # a CIDR network anywhere in the text
 
 
-SEPARATORS = re.compile(r"[,=\s]+")     # a comma-joined host list, --flag=ADDR, a space-joined string or command line
-GLUED_FLAG = re.compile(r"-{1,2}([A-Za-z]+)")   # -uADDR, --hostADDR: the address glued to its flag
+def _address(ip: str) -> re.Pattern:
+    """`ip` anywhere in a string, never inside a longer address or dotted number (safety review r3 nit B): no digit or
+    dot before it, no digit after it and no '.' plus a digit after it (192.0.2.50.1 is a longer number, 192.0.2.50. a
+    sentence's full stop). An address that is not IPv4 (an IPv6 one) is bounded by every hex digit, '.' and ':'."""
+    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", ip):
+        return re.compile(rf"(?<![\d.]){re.escape(ip)}(?!\d|\.\d)")
+    return re.compile(rf"(?<![0-9A-Fa-f.:]){re.escape(ip)}(?![0-9A-Fa-f:]|\.\d)")
 
 
 def _hits(text: str, ip: str) -> bool:
-    """Whether one string names `ip`: split on commas, '=' and whitespace (safety review r2 nit A), any token that is
-    `ip` in one of `_hit_one`'s forms, or a flag with the address glued on (each split after the flag's letters is
-    tried, so an address that starts with a letter, an IPv6 one, is not eaten by the flag). Never a substring of a
-    longer address: 192.0.2.5 does not name 192.0.2.53."""
-    for token in SEPARATORS.split(text):
-        if _hit_one(token, ip):
-            return True
-        flag = GLUED_FLAG.match(token)
-        if flag and any(_hit_one(token[flag.start(1) + k:], ip) for k in range(1, len(flag.group(1)) + 1)):
-            return True
+    """Whether one string names `ip`: the address with boundaries (`_address`: bare, in a URL, ip:port, [ip]:port,
+    user@ip, quoted, glued to a flag, in a shell line; safety review r2 nit A, r3 nit B), or any CIDR network in it that
+    holds the address. Never a substring of a longer address: 192.0.2.5 does not name 192.0.2.53."""
+    if _address(ip).search(text):
+        return True
+    for net in NETWORK.findall(text):
+        try:
+            if ipaddress.ip_address(ip) in ipaddress.ip_network(net, strict=False):
+                return True
+        except ValueError:
+            continue
     return False
 
 
@@ -262,7 +258,27 @@ def plan_of(state):
     pytest.param({"args": [], "targets": f"{UPS} {INF}"}, True, id="space-joined"),
     pytest.param({"args": [], "targets": f"{UPS}\t{INF}\n"}, True, id="tab-newline-joined"),
     pytest.param({"args": [f"-p 22 --hosts={UPS},{INF} -v"]}, True, id="one-string-command-line"),
+    # safety review r3 nit B: the shapes the token split missed
+    pytest.param({"args": [f"root@{INF}"]}, True, id="user-at"),
+    pytest.param({"args": [f"root@{INF}:22"]}, True, id="user-at-port"),
+    pytest.param({"args": [f"ssh://root@{INF}:22"]}, True, id="ssh-url-user-at-port"),
+    pytest.param({"args": [f"[{INF}]:22"]}, True, id="bracketed-port"),
+    pytest.param({"args": [f"'{INF}'"]}, True, id="single-quoted"),
+    pytest.param({"args": [f'"{INF}"']}, True, id="double-quoted"),
+    pytest.param({"args": [f"{INF};"]}, True, id="semicolon"),
+    pytest.param({"args": [f"({INF})"]}, True, id="parenthesised"),
+    pytest.param({"args": [f"host:{INF}"]}, True, id="host-colon"),
+    pytest.param({"args": [f"--target:{INF}"]}, True, id="flag-colon"),
+    pytest.param({"args": [f"{INF}."]}, True, id="sentence-full-stop"),
+    pytest.param({"args": [f"ping {INF}; echo done"]}, True, id="in-a-shell-line"),
+    pytest.param({"args": ["(192.0.2.48/29)"]}, True, id="parenthesised-network"),
     pytest.param({"args": ["192.0.2.5", "192.0.2.51", "192.0.2.500"]}, False, id="near-miss-addresses"),
+    pytest.param({"args": ["root@192.0.2.500", "[192.0.2.5]:22", "'192.0.2.501'", "(192.0.2.5)", "host:1192.0.2.50"]},
+                 False, id="near-miss-new-shapes"),
+    pytest.param({"args": ["192.0.2.50.1", "192.0.2.192.0.2.50", "192.0.2.50.17:22", "1.192.0.2.50"]}, False,
+                 id="near-miss-a-longer-dotted-number"),
+    pytest.param({"args": ["(192.0.2.0/30)", "root@192.0.2.52/31", "192.0.2.48/33", "192.0.2.300/24"]}, False,
+                 id="near-miss-networks-in-new-shapes"),
     pytest.param({"args": ["192.0.2.5,192.0.2.500", "192.0.2.501:50,192.0.2.5:50"]}, False, id="near-miss-comma-joined"),
     pytest.param({"args": ["--host=192.0.2.500", "--host=192.0.2.5"]}, False, id="near-miss-flag-equals"),
     pytest.param({"args": ["-u192.0.2.500", "-u192.0.2.5", "--host192.0.2.501:50", "-uhttps://192.0.2.500/"]}, False,
