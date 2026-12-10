@@ -465,7 +465,9 @@ def test_a_failed_baseline_gives_no_template_step_and_no_final_check(g, wire, mo
     assert names(calls, "baseline")[0] == (PAN, 443)
     assert not [c for c in calls if c[0] in ("tiernuclei", "final_check") and c[1] == PAN]
     assert any("no baseline" in r for r in reasons(dev(counts, PAN)))
-    assert (PAN2, 443) in [c[:2] for c in names(calls, "tiernuclei")]
+    # T11 lane r1 (safety final MINOR-2): PAN's stop covers PAN2 (same maker): no new baseline, so no tier call either
+    assert (PAN2, 443) not in [c[:2] for c in names(calls, "tiernuclei")]
+    assert any(r.startswith("refused: run-wide stop: same maker") for r in reasons(dev(counts, PAN2)))
 
 
 def test_a_refused_baseline_ends_the_devices_deep_steps(g, wire, monkeypatch):

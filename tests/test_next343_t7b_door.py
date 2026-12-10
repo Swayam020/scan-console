@@ -969,6 +969,87 @@ def key(g, ip):
     return next(k for k in g._tier_plan if ip in k)
 
 
+def halt(g, wire, how):
+    """Set one run-wide stop that covers PAN, by each of its triggers (none of them a stop of PAN itself)."""
+    if how in ("silent", "internal-error"):
+        g._final_keep(g._tier_plan[key(g, FW)], [(FW, 443)], {}, hj.LOST, cut=how == "internal-error")
+    elif how == "three-stopped":
+        for ip in (FW, ZYX, DRAY):
+            read_all(g, ip)
+            wire["check"][(ip, 443)] = None
+            g.baseline(ip, 443)
+            wire["t"] += 1
+    elif how == "same-maker":
+        read_all(g, PAN2)
+        wire["check"][(PAN2, 443)] = None
+        g.baseline(PAN2, 443)
+    elif how == "same-pattern":
+        k = key(g, PAN)
+        g._tier_plan[k] = dataclasses.replace(g._tier_plan[k], product_ids=("net-pfsense",))
+        g._stopped_devices[key(g, FW)] = {"maker": "Another Maker", "patterns": ("net-pfsense",)}
+    with g._lock:
+        why = g._tier_halt(g._tier_plan[key(g, PAN)])
+    assert why is not None and why.startswith("run-wide stop") and PAN not in g._health_stopped
+    return why
+
+
+HALTS = ["silent", "internal-error", "three-stopped", "same-maker", "same-pattern"]
+
+
+def health_lines(tmp_path, ip, result):
+    return [x for x in audit(tmp_path) if x.get("tool") == guard_mod.HEALTH and x.get("result") == result
+            and ip in (x.get("args") or [])[:1]]
+
+
+@pytest.mark.parametrize("how", HALTS)
+def test_after_a_run_wide_stop_no_new_baseline_starts_on_a_device_it_covers(g, wire, tmp_path, how):
+    """Lane r1 safety final MINOR-2 (lane decision, fail closed, pending the owner's S1 ruling): after any run-wide stop
+    the guard starts no NEW baseline on a device the stop covers, every trigger: one device silent entirely, a final
+    check cut by an error, three health-stopped devices, the same maker, the same product pattern. Refused and audited,
+    and not one check sample went out."""
+    build(g)
+    read_all(g, PAN)
+    why = halt(g, wire, how)
+    before = len(health_lines(tmp_path, PAN, "ALLOWED"))
+    with pytest.raises(Refused, match="run-wide stop") as caught:
+        g.baseline(PAN, 443)
+    assert str(caught.value) == why
+    assert len(health_lines(tmp_path, PAN, "ALLOWED")) == before == 0
+    assert health_lines(tmp_path, PAN, "REFUSED")[-1]["reason"] == why
+    assert (PAN, 443) not in g._baseline
+
+
+@pytest.mark.parametrize("how", HALTS)
+def test_after_a_run_wide_stop_no_new_health_check_starts_on_a_device_it_covers(g, wire, tmp_path, how):
+    ready(g, PAN)                                       # baselined before the stop
+    why = halt(g, wire, how)
+    before = len(health_lines(tmp_path, PAN, "ALLOWED"))
+    with pytest.raises(Refused, match="run-wide stop") as caught:
+        g.health(PAN, 443)
+    assert str(caught.value) == why and len(health_lines(tmp_path, PAN, "ALLOWED")) == before
+    assert health_lines(tmp_path, PAN, "REFUSED")[-1]["reason"] == why
+
+
+@pytest.mark.parametrize("how", HALTS)
+def test_after_a_run_wide_stop_an_owed_final_check_still_runs(g, wire, tmp_path, how):
+    """The lane decision keeps the device's own safety: a device that already had a deep step (its tier call) gets its
+    final check after any run-wide stop."""
+    ready(g, PAN)
+    g.tiernuclei(PAN, 443, [T1])
+    halt(g, wire, how)
+    record = g.final_check(PAN)
+    assert record.verdict == hj.ANSWERING and key(g, PAN) in g._final
+
+
+def test_a_family_stop_leaves_a_device_of_another_maker_its_baseline(g, wire, tmp_path):
+    """The check is the run-wide stop for THIS device: a same-maker stop of the Palo Alto boxes does not cover a
+    Fortinet one, which still gets its baseline (fewer than three devices stopped)."""
+    build(g)
+    halt(g, wire, "same-maker")
+    read_all(g, FW)
+    assert g.baseline(FW, 443) is not None and health_lines(tmp_path, FW, "ALLOWED")
+
+
 @pytest.mark.parametrize("verdict", [hj.ENTIRELY, hj.NOT_CHECKED_ERROR])
 def test_one_silent_or_internal_error_final_stops_every_tier_call(g, wire, tmp_path, verdict):
     ready(g, PAN)
@@ -1012,11 +1093,10 @@ def test_a_baseline_stop_does_not_count_as_silent_entirely(g, wire):
 
 
 def test_a_stopped_device_of_the_same_maker_stops_the_call(g, wire, tmp_path):
-    build(g)
+    ready(g, PAN)                                      # baselined before the stop: a new baseline would be refused
     read_all(g, PAN2)
     wire["check"][(PAN2, 443)] = None
     g.baseline(PAN2, 443)
-    ready(g, PAN)
     last = refused(g, tmp_path, "same maker")
     assert V["paloalto"] in last["reason"]
 

@@ -227,8 +227,10 @@ def test_a3_a_health_stop_ends_the_device_and_its_maker_family(tmp_path, live, h
                for s in pan["steps_skipped"] if s["step"] == "templates"), pan["steps_skipped"]
     pan2 = next(d for d in state.fragile["devices"] if PAN2 in d["ips"])
     assert "templates" not in pan2["steps_run"] and PAN2 not in g._health_stopped
+    # T11 lane r1 (safety final MINOR-2): the family stop refuses PAN2's baseline too, so it gets no new check at all
+    assert "baseline" not in pan2["steps_run"]
     assert any("run-wide stop: same maker as a stopped device" in (s["reason"] or "")
-               for s in pan2["steps_skipped"] if s["step"] == "templates"), pan2["steps_skipped"]
+               for s in pan2["steps_skipped"] if s["step"] == "baseline"), pan2["steps_skipped"]
 
 
 # --- A4: the CLI flag shown, still lower-only ----------------------------------------------------------------------------

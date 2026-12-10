@@ -482,8 +482,8 @@ def test_a3_the_health_rule_on_the_wire(tmp_path, on, base, seconds, verdict):
     """Spec v6 §3 with the tiers on, through the real pipeline, stage and Guard: the check before the tier nuclei call is
     judged by max(3 x baseline, baseline + 100 ms) (not 3 x baseline alone), and ONE failed check stops. A stop: no tier
     nuclei call starts on the device, its audit has the health STOPPED line, the stage records why, and no final check
-    follows (no deep step started); Ruling 2: the guard refuses PAN2's (same maker) tier nuclei call after it, though
-    PAN2 is not itself stopped. A pass: the call starts, then the final check comes after the device's last deep step,
+    follows (no deep step started); Ruling 2: the guard refuses PAN2's (same maker) deep steps after it, though PAN2 is
+    not itself stopped, and (lane r1, safety final MINOR-2) its baseline too. A pass: the call starts, then the final check comes after the device's last deep step,
     and PAN2 gets its own call."""
     g, state, lines = run_t7b_world(tmp_path, on, [base, base, seconds])
     pan = record(state, PAN)
@@ -511,17 +511,19 @@ def test_a3_the_health_rule_on_the_wire(tmp_path, on, base, seconds, verdict):
     assert any(f"health check before the call did not pass ({verdict})" in (s["reason"] or "")
                for s in pan["steps_skipped"] if s["step"] == "templates"), pan["steps_skipped"]
     pan2 = record(state, PAN2)
-    assert "templates" not in pan2["steps_run"] and PAN2 not in g._health_stopped
+    assert "templates" not in pan2["steps_run"] and "baseline" not in pan2["steps_run"] and PAN2 not in g._health_stopped
     assert any("run-wide stop: same maker as a stopped device" in (s["reason"] or "")
-               for s in pan2["steps_skipped"] if s["step"] == "templates"), pan2["steps_skipped"]
+               for s in pan2["steps_skipped"] if s["step"] == "baseline"), pan2["steps_skipped"]
     # no deep step on PAN, so no final check either (guard.final_check: "no deep step on its device")
     assert not [x for x in lines if x.get("result") == "FINAL" and PAN in (x.get("device") or [])]
-    # TODAY the run-wide stop refuses PAN2's tier nuclei call only: PAN2's baseline (two samples and a ping) still
-    # reaches it after PAN's stop, and no health check or final check follows (reported to the pen, not a ruling)
-    assert [(t, s) for t, _, s in allowed_on(lines, PAN2) if t != "lightread"] == [
-        ("health", "baseline"), ("health", "baseline"), ("ping", None)]
-    assert [x for x in lines if x.get("result") == "REFUSED" and x.get("tool") == guard_mod.TIERNUCLEI
+    # T11 lane r1 (safety final MINOR-2; lane decision, fail closed, pending the owner's S1 ruling): after PAN's stop
+    # nothing new reaches PAN2 but its light reads (done before any deep step): its baseline is refused at the guard's
+    # health door, so no sample, ping, check, tier call or final check reaches it
+    assert [(t, s) for t, _, s in allowed_on(lines, PAN2) if t != "lightread"] == []
+    assert [c for c in on["checks"] if c[0] == PAN2] == []
+    assert [x for x in lines if x.get("result") == "REFUSED" and x.get("tool") == guard_mod.HEALTH
             and _names(x, PAN2) and "run-wide stop: same maker" in x.get("reason", "")]
+    assert not [x for x in lines if x.get("tool") == guard_mod.TIERNUCLEI and _names(x, PAN2)]
 
 
 # --- A0: the safety argument itself (T11 spec review MUST-3): no mode, or leave-alone, touches nothing new --------------------

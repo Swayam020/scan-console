@@ -2265,6 +2265,13 @@ class Guard:
             raise Refused(f"{ip}: its device's first light read got no answer at all, so it gets no health check")
         if not final and any(x in self._health_stopped for x in device.ips):
             raise Refused(f"{HEALTH_STOPPED}: {ip}: its device was stopped by a health check")
+        if not final:
+            # T11 lane r1 (safety final MINOR-2; lane decision, fail closed, pending the owner's S1 ruling): after a
+            # run-wide stop that covers this device no NEW baseline or health check starts on it; an owed final check
+            # (final: a device that already had a deep step) still runs, it is the device's own safety
+            halt = self._tier_halt(current)
+            if halt is not None:
+                raise Refused(halt)
         if self._light_busy.intersection(device.ips):
             raise Refused(f"{ip}: a read or check of its device is in flight")
         if not final and (port in tiers.NEVER_PORTS or port in device.never):
