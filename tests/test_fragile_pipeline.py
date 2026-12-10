@@ -302,6 +302,34 @@ def test_the_window_nearer_than_the_bound_skips_and_names_the_window(tmp_path, m
     assert all(d["tier"] == "leave_alone" for d in state.fragile_tiers["devices"])
 
 
+@pytest.mark.parametrize("window, starts", [
+    pytest.param(30.0, False, id="30s-left"),
+    pytest.param(415.0, False, id="just-under-the-bound"),
+    pytest.param(-5.0, False, id="already-closed"),
+    pytest.param(415.5, True, id="exactly-the-bound"),
+    pytest.param(None, True, id="no-window-known")])
+def test_with_no_site_budget_the_window_still_judges_the_phase(tmp_path, monkeypatch, window, starts):
+    """Lane r1 sfh MUST-1: a site with no time budget (the default) still has the authorised window asked against the
+    phase bound (5 min * 60 + the derived 115.5 s): a window that ends sooner skips the stage with the window's reason,
+    caps the plan to leave_alone, records every device left out and makes the run partial, so no tier call starts whose
+    final check the window would cut. A window that fits, or none known, starts it."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
+    g = make_guard(tmp_path)
+    monkeypatch.setattr(g, "window_left", lambda: window)
+    got = []
+    state, _ = run(tmp_path, g, budget_s=None, fragile_stage=lambda ctx: got.append(1) or StageResult("done"))
+    st = state.stages["fragile"]
+    if starts:
+        assert st.state == "done" and got == [1] and state.state == "done"
+        return
+    assert got == [] and st.state == "skipped" and st.reason.startswith(f"{pipeline.WINDOW_FIRST}:"), st.reason
+    assert "fragile" in budget_skipped(state) and "fragile (authorised time ends first)" in left_out_labels(state.stages)
+    assert state.state == "partial"
+    assert [x["max_tier"] for x in audit(tmp_path) if x.get("result") == "CAPPED"] == ["leave_alone"]
+    assert all(d["tier"] == "leave_alone" for d in state.fragile_tiers["devices"])
+    assert all(r["reason"] == fragile.TIME for d in state.fragile["devices"] for r in d["steps_skipped"])
+
+
 def test_a_budget_setting_it_cannot_read_skips_and_caps(tmp_path, monkeypatch):
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
     g = make_guard(tmp_path)

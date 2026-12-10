@@ -606,8 +606,9 @@ def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> 
     prefix, the run not made partial. A `tier_sources` that is missing is not None (the budget checks follow as before),
     and one whose read raises is a budget that cannot be judged (capped, partial; fail closed). Safety review r1 nit 2:
     the skip also needs the guard to have no plan (`_no_plan` of its tier record); sources gone after a plan was built,
-    or a record that raises or is not a dict without `devices`, go through the budget checks (the cap path). Never
-    raises."""
+    or a record that raises or is not a dict without `devices`, go through the budget checks (the cap path). Lane r1 sfh
+    MUST-1: the authorised window is asked even when the site has no time budget (the window alone against the bound).
+    Never raises."""
     from scanengine.stages import fragile
     if not _tiers_on(ctx.guard):
         return fragile.SHADOW
@@ -625,10 +626,12 @@ def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> 
             # review r0 nit 2: a setting that did not read is a stage left out like a time-budget skip, so the run is
             # partial and the report cover names it (run.budget_skipped/left_out_labels read the budget prefix)
             why, left_out = f"{BUDGET_REASON}: {fragile.BAD_BUDGET}", fragile.BAD_BUDGET
-        elif budget_s is not None:
-            why, left_out = _over_budget(fragile.phase_bound_s(minutes), budget_s, used, ctx.guard), fragile.TIME
         else:
-            why = None
+            # lane r1 sfh MUST-1: the authorised window is asked whether or not the site has a time budget; with none,
+            # the window alone judges the phase bound (an unbounded budget, nothing used), so a phase whose final checks
+            # the window would cut never starts
+            limit, spent = (budget_s, used) if budget_s is not None else (float("inf"), 0.0)
+            why, left_out = _over_budget(fragile.phase_bound_s(minutes), limit, spent, ctx.guard), fragile.TIME
     except Exception as exc:  # broad: fail closed: a budget it cannot judge starts nothing
         left_out = f"the phase budget could not be judged ({type(exc).__name__}): no fragile device was touched"
         why = f"{BUDGET_REASON}: {left_out}"     # review r0 nit 2: partial, not "done", for the same reason
