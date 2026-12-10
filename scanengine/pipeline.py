@@ -645,7 +645,11 @@ def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> 
 
 def _fragile_record(state: RunState, ctx: StageContext, stage) -> None:
     """After the `fragile` stage, whatever its end: its record leaves the counts for run.json `fragile` (it is no count),
-    and run.json's copy of the tier plan becomes the guard's live plan (the moves its doors made). Never raises."""
+    and run.json's copy of the tier plan becomes the guard's live plan (the moves its doors made). Lane r1 sfh MINOR-5: a
+    stage "stopped" while the guard is not (the authorised window ended under it, WindowEnded: nobody pressed Stop) left
+    devices partly checked, so it is "partial" (its reason kept) and the run is partial, never "done". Never raises."""
+    if stage.state == "stopped" and getattr(ctx.guard, "stopped", False) is not True:
+        stage.state = "partial"
     try:
         counts = stage.counts if isinstance(stage.counts, dict) else {}
         from scanengine.stages import fragile

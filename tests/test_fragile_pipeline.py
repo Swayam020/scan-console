@@ -416,6 +416,29 @@ def test_live_a_stage_stopped_keeps_its_record(tmp_path, wire, monkeypatch):
                if r["step"] != "every probe")
 
 
+def test_live_a_stage_cut_by_the_window_end_makes_the_run_partial(tmp_path, wire, monkeypatch):
+    """Lane r1 sfh MINOR-5: the authorised window ending during the stage (WindowEnded: nobody pressed Stop, so
+    guard.stopped stays False) leaves fragile devices partly checked; the stage is partial with the window's reason and
+    keeps its record, and the run is partial, never "done". A user's Stop stays "stopped" (the test above)."""
+    from scanengine.guard import WINDOW_ENDED, WindowEnded
+    g = make_guard(tmp_path)
+    real = g.lightread
+    calls = []
+
+    def ends(ip, port, kind):
+        calls.append(ip)
+        if len(calls) > 1:
+            raise WindowEnded("the window closed")
+        return real(ip, port, kind)
+    monkeypatch.setattr(g, "lightread", ends)
+    state, _ = run(tmp_path, g)
+    st = state.stages["fragile"]
+    assert g.stopped is False and len(calls) == 2
+    assert (st.state, st.reason) == ("partial", WINDOW_ENDED) and state.state == "partial"
+    assert "fragile" in pipeline.failed_scan_stages(state)
+    assert any(r["reason"] == fragile.WINDOW for d in state.fragile["devices"] for r in d["steps_skipped"])
+
+
 def test_a_budget_it_cannot_judge_starts_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
     g = make_guard(tmp_path)
