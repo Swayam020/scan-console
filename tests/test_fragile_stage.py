@@ -524,16 +524,25 @@ def test_a_thread_that_cannot_start_halts_and_joins_the_started_workers(g, wire,
     build(g)
     real = threading.Thread
     made = []
+    failed = threading.Event()
+    read = g.lightread
+
+    def held(*a):                                       # the first worker waits for the failed start, so devices are
+        failed.wait(5)                                  # still queued when it fails (no race with a fast worker)
+        return read(*a)
+    monkeypatch.setattr(g, "lightread", held)
 
     class Flaky(real):
         def start(self):
             made.append(self)
             if len(made) == 2:
+                failed.set()
                 raise RuntimeError("no thread")
             return super().start()
 
     monkeypatch.setattr(threading, "Thread", Flaky)
     result = fragile.run(parallel_ctx(g, 2))                # two workers, so the second start is the failing one
+    assert failed.is_set()
     assert len(made) == 2
     assert [t for t in threading.enumerate() if t.name == "fragile" and t.is_alive()] == []
     # lane r1 sfh MINOR-4: the stage is failed with the error, and keeps the record of every step so far; a step left
