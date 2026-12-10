@@ -647,7 +647,9 @@ def _fragile_record(state: RunState, ctx: StageContext, stage) -> None:
     """After the `fragile` stage, whatever its end: its record leaves the counts for run.json `fragile` (it is no count),
     and run.json's copy of the tier plan becomes the guard's live plan (the moves its doors made). Lane r1 sfh MINOR-5: a
     stage "stopped" while the guard is not (the authorised window ended under it, WindowEnded: nobody pressed Stop) left
-    devices partly checked, so it is "partial" (its reason kept) and the run is partial, never "done". Never raises."""
+    devices partly checked, so it is "partial" (its reason kept) and the run is partial, never "done". MINOR-1: the stage's
+    own error record ({"error": ...}: tier sources but no plan) is run.json `fragile` too; MINOR-4: a stage that was not
+    skipped and left no record gets {"error": "no fragile record: the stage <state>: <reason>"}. Never raises."""
     if stage.state == "stopped" and getattr(ctx.guard, "stopped", False) is not True:
         stage.state = "partial"
     try:
@@ -656,6 +658,11 @@ def _fragile_record(state: RunState, ctx: StageContext, stage) -> None:
         record = counts.pop(fragile.RECORD, None)
         if isinstance(record, dict) and isinstance(record.get("devices"), list):
             state.fragile = record
+        elif isinstance(record, dict) and set(record) == {"error"} and isinstance(record["error"], str):
+            state.fragile = record                  # lane r1 sfh MINOR-1: the stage's own error record (no tier plan)
+        elif stage.state != "skipped":
+            # lane r1 sfh MINOR-4: a stage that ran (or failed, or was stopped) and left no record says so in run.json
+            state.fragile = {"error": f"no fragile record: the stage {stage.state}: {stage.reason}"}
     except Exception as exc:  # broad: fail closed: a record it cannot make is the error record
         state.fragile = {"error": f"no fragile record: {type(exc).__name__}: {exc}"}
     _plan_copy_now(state, ctx)

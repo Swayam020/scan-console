@@ -439,6 +439,62 @@ def test_live_a_stage_cut_by_the_window_end_makes_the_run_partial(tmp_path, wire
     assert any(r["reason"] == fragile.WINDOW for d in state.fragile["devices"] for r in d["steps_skipped"])
 
 
+def test_sources_given_and_the_plan_refused_fail_the_stage_and_record_why(tmp_path, monkeypatch):
+    """Lane r1 sfh MINOR-1: the site asked for tier checks (the guard has tier sources) and the plan was refused at the
+    hand-off: no fragile device is touched, the stage is failed with the guard's why, run.json `fragile` is that error
+    record, and the run is partial, never a clean "done"."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
+    g = make_guard(tmp_path)
+
+    def refused(**_kw):
+        raise pipeline.Refused("no tier plan: the run date could not be read")
+    monkeypatch.setattr(g, "tier_plan_build", refused)
+    state, seen = run(tmp_path, g)
+    st = state.stages["fragile"]
+    why = g.tier_record()["error"]
+    assert "fragile" in seen and (st.state, st.reason) == ("failed", why)
+    assert state.fragile == {"error": why} and state.state == "partial" and doors(tmp_path) == []
+    assert "fragile" in pipeline.failed_scan_stages(state)
+
+
+@pytest.mark.parametrize("stage_end, want", [
+    pytest.param(RuntimeError("stage bug"), "no fragile record: the stage failed: RuntimeError: stage bug", id="raises"),
+    pytest.param(StageResult("done", {}), "no fragile record: the stage done: None", id="done-no-record"),
+    pytest.param(StageResult("partial", {fragile.RECORD: "junk"}, "x"), "no fragile record: the stage partial: x",
+                 id="partial-unreadable-record")])
+def test_a_stage_that_ran_and_left_no_record_says_so(tmp_path, monkeypatch, stage_end, want):
+    """MINOR-4: a stage that was not skipped and left no device record (it raised, or its record is unreadable) gets
+    the error record in run.json `fragile`, never None, which the report would read as no fragile step at all."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
+    g = make_guard(tmp_path)
+
+    def stage(ctx):
+        if isinstance(stage_end, Exception):
+            raise stage_end
+        return stage_end
+    state, _ = run(tmp_path, g, fragile_stage=stage)
+    assert state.fragile == {"error": want}
+
+
+def test_live_a_worker_that_cannot_start_keeps_the_record_in_run_json(tmp_path, wire, monkeypatch):
+    """MINOR-4 through the pipeline: the stage is failed (the run partial) and run.json `fragile` keeps every device's
+    steps so far, with the worker's own why, never "run stopped"."""
+    import threading
+    g = make_guard(tmp_path)
+
+    class Never(threading.Thread):
+        def start(self):
+            if self.name == "fragile":
+                raise RuntimeError("no thread")
+            return super().start()
+    monkeypatch.setattr(threading, "Thread", Never)
+    state, _ = run(tmp_path, g)
+    st = state.stages["fragile"]
+    assert (st.state, st.reason) == ("failed", "RuntimeError: no thread") and state.state == "partial"
+    reasons = [r["reason"] for d in state.fragile["devices"] for r in d["steps_skipped"]]
+    assert fragile.WORKER_FAILED in reasons and fragile.STOPPED not in reasons
+
+
 def test_a_budget_it_cannot_judge_starts_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
     g = make_guard(tmp_path)
