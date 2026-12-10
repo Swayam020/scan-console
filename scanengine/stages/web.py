@@ -836,6 +836,10 @@ def _probe_httpx(ctx: StageContext, probe: list[tuple[str, str]],
     chunks = _probe_chunks([url for _ip, url in probe])
 
     def not_asked(rest: list[str], no_time: bool) -> None:     # 345 r2 (critical nit 2, hunter L1)
+        # 345 r3 (critical nit 1): the rest is read against the quiet set first, as a chunk is before its call, so an
+        # address that went quiet meanwhile is recorded quiet only, never counted or recorded as not asked too
+        rest, rows = without_quiet(ctx.guard, rest, ip_of=_url_ip)
+        note_not_checked(counts, rows)
         if rest:
             counts["probe_only_not_asked"] = len(rest)
             if no_time:

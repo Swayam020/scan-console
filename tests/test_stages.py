@@ -2973,6 +2973,42 @@ def test_345_r2_the_quiet_set_is_read_again_before_every_chunk(tmp_path, monkeyp
     assert result.state == "done", result
 
 
+@pytest.mark.parametrize("ending", ["deadline", "exit", "timeout"])
+def test_345_r3_urls_left_unasked_are_read_against_the_quiet_set_first(tmp_path, monkeypatch, ending):
+    """r3 (critical nit 1): .3 turns quiet while the first chunk runs, then the loop stops before the next chunk (the
+    deadline floor trips, or the chunk exits 1 or times out). .3 gets only its quiet row and is not counted as not
+    asked; .5 is counted (and, when the one deadline is spent, not_checked no_time)."""
+    monkeypatch.setattr(web, "PROBE_ARGV_BYTES", web._argv_bytes(["-u", f"http://{P_IP}:9000"]))
+    plant_probe(tmp_path, {P_IP: [vrow(9000, "unknown")], "192.0.2.3": [vrow(9000, "unknown")],
+                           "192.0.2.5": [vrow(9000, "unknown")]})
+    quiet: set = set()
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    inner = probe_plays(tmp_path, {}).handler
+
+    def handler(tool, args, log):
+        rc = inner(tool, args, log)
+        if log == "httpx-probe.log":
+            quiet.add("192.0.2.3")                              # the mark lands while the first chunk runs
+            if ending == "deadline":
+                clock[0] += web.PROBE_TIMEOUT - RECALL_FLOOR + 1
+            elif ending == "timeout":
+                raise subprocess.TimeoutExpired("httpx", 0)
+            else:
+                return 1
+        return rc
+    guard = FakeGuard(tmp_path, handler=handler)
+    guard.quiet_set = lambda: frozenset(quiet)
+    result = run_web_probe(tmp_path, guard)
+    assert probe_logs(guard) == ["httpx-probe.log"]
+    assert result.state == "done", result
+    assert result.counts["probe_only_not_asked"] == 1
+    want = [{"item": "192.0.2.3", "why": "quiet"}]
+    if ending != "exit":
+        want.append({"item": "192.0.2.5", "why": "no_time"})
+    assert result.counts["not_checked"] == want
+
+
 def test_345_r2_a_chunk_the_quiet_set_empties_makes_no_call(tmp_path, monkeypatch):
     """The re-read leaves a chunk empty: no call for it (no file, no log), and the next chunk still runs."""
     monkeypatch.setattr(web, "PROBE_ARGV_BYTES", web._argv_bytes(["-u", f"http://{P_IP}:9000"]))
