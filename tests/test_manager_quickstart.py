@@ -718,6 +718,33 @@ def test_each_start_writes_a_start_record_and_its_settle_takes_it(plants, runs_r
     assert not marker.exists() and not os.path.lexists(start)
 
 
+@pytest.mark.parametrize("suffix", [".json", ".engine.log", ".pid", ".start"])
+def test_any_one_call_file_alone_keeps_its_id_taken(rec_manager, runs_root, suffix):
+    """csec F8 r1 minor 2: `_call_files_exist` / `_run_id_taken` by themselves (no prune before them) count each of a
+    call's files, `.start` included: an id with only a stale record is never issued beside it."""
+    qdir = runs_root / QDIR
+    private_mkdir(qdir, exist_ok=True)
+    assert rec_manager._call_files_exist(RUN_ID) is False
+    (qdir / f"{RUN_ID}{suffix}").write_text("1 2 3\n")
+    assert rec_manager._call_files_exist(RUN_ID) is True
+    assert rec_manager._run_id_taken(RUN_ID) is True
+
+
+@pytest.mark.parametrize("marked", ["own", "other"])
+def test_an_own_marker_takes_its_start_record_and_another_calls_stays(rec_manager, runs_root, marked):
+    """csec F8 r1 minor 1 (spec v2 M2): `_unlink_own_marker_locked` takes the `.start` only in the branch where the marker
+    is still this child's; a marker another console rewrote under the same id keeps its record, and both stay."""
+    paths = call_paths(runs_root, RUN_ID)
+    private_mkdir(paths.pid.parent, exist_ok=True)
+    own, other = 4242, 4343
+    paths.pid.write_text(f"{own if marked == 'own' else other}\n")
+    paths.start.write_text("theirs\n")
+    with rec_manager._lock:
+        took = rec_manager._unlink_own_marker_locked(RUN_ID, own)
+    assert took is (marked == "own")
+    assert [paths.pid.exists(), os.path.lexists(paths.start)] == [marked == "other"] * 2
+
+
 def test_a_lone_start_record_keeps_its_id_taken_and_is_pruned(rec_manager, runs_root):
     """csec F8 M2: a `.start` is one of the call's files: its id is never issued again while it lies there, and the
     prune settles it like the others (a stale record beside a new marker would read a live call as reused)."""

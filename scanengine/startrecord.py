@@ -56,14 +56,13 @@ def write_record(path: Path, pid: int) -> None:
     line = record_line(pid)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
-        written = os.write(fd, line)
-        if written != len(line):
+        if os.write(fd, line) != len(line):
             raise OSError(f"short write of {path}")
     except OSError:
-        os.close(fd)
-        _remove(path)
+        _remove(path)                                      # only the file this call created (O_EXCL)
         raise
-    os.close(fd)
+    finally:
+        os.close(fd)
 
 
 def _remove(path: Path) -> None:
