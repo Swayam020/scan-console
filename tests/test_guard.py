@@ -300,9 +300,9 @@ def secret_guard(ctx, tmp_path, tool="echoer"):
 def test_env_extra_adds_a_variable_and_keeps_nxc_path_inside_the_run_folder(ctx, tmp_path):
     (ctx.run_dir / "winreg").mkdir()
     g = make_guard(ctx, tmp_path, {"nxc": env_dump_tool(tmp_path)}, {"nxc": cred_grammar()})
-    assert g.call("nxc", cred_args(), "smb.log", env_extra={"SCAN_FOO": "bar"}) == 0
+    assert g.call("nxc", cred_args(), "smb.log", env_extra={"SCAN_FOO": "bar-value-8"}) == 0
     lines = env_lines(ctx, "smb.log")
-    assert "SCAN_FOO=bar" in lines                                 # what the stage handed over
+    assert "SCAN_FOO=bar-value-8" in lines                                 # what the stage handed over
     assert f"NXC_PATH={ctx.run_dir / '.nxc'}" in lines             # the run-folder override too
 
 
@@ -321,13 +321,13 @@ def test_env_extra_can_unset_an_inherited_variable_without_losing_the_rest(ctx, 
 def test_env_extra_never_reaches_the_audit_log(ctx, tmp_path):
     (ctx.run_dir / "winreg").mkdir()
     g = make_guard(ctx, tmp_path, {"echoer": "/usr/bin/echo"}, {"echoer": cred_grammar()})
-    g.call("echoer", cred_args(), "echo.log", env_extra={"SCAN_FOO": "bar"})
+    g.call("echoer", cred_args(), "echo.log", env_extra={"SCAN_FOO": "bar-value-8"})
     rec = audit_lines(tmp_path)[-1]
     # main records the slot a call ran in; what it must never carry is the extra, or its value
     assert rec["result"] == "ALLOWED" and rec["args"] == [
         "--target", "192.0.2.5", "--out", str((ctx.run_dir / "winreg" / "192.0.2.5.json").resolve())]
-    assert "env_extra" not in rec and "bar" not in json.dumps(rec)
-    assert "bar" not in (tmp_path / "audit.jsonl").read_text()
+    assert "env_extra" not in rec and "bar-value-8" not in json.dumps(rec)
+    assert "bar-value-8" not in (tmp_path / "audit.jsonl").read_text()
 
 
 def test_env_builds_the_scrubbed_environment_unchanged_and_merges_only_extras(ctx, tmp_path):
@@ -338,8 +338,8 @@ def test_env_builds_the_scrubbed_environment_unchanged_and_merges_only_extras(ct
     g = make_guard(ctx, tmp_path, {"nmap": "/bin/true"}, {"nmap": Grammar(positional=target_ip)})
     base = g.env("nmap")
     assert base == scrubbed_environ() and g.env("nmap", {}) == base
-    merged = g.env("nmap", {"SCAN_FOO": "bar"})
-    assert merged["SCAN_FOO"] == "bar" and merged["PATH"] == base["PATH"]
+    merged = g.env("nmap", {"SCAN_FOO": "bar-value-8"})
+    assert merged["SCAN_FOO"] == "bar-value-8" and merged["PATH"] == base["PATH"]
     # a tool that does get its own environment keeps it, extra or not
     assert g.env("nxc", {PW_ENV: None})["NXC_PATH"] == str(ctx.run_dir / ".nxc")
 
@@ -347,7 +347,7 @@ def test_env_builds_the_scrubbed_environment_unchanged_and_merges_only_extras(ct
 def test_a_grammar_refusal_is_recorded_the_same_with_or_without_env_extra(ctx, tmp_path):
     g = make_guard(ctx, tmp_path, {"echoer": "/usr/bin/echo"}, {"echoer": cred_grammar()})
     lines = []
-    for env_extra in (None, {"SCAN_FOO": "bar"}):
+    for env_extra in (None, {"SCAN_FOO": "bar-value-8"}):
         with pytest.raises(Refused):
             g.call("echoer", cred_args("192.0.2.999"), "echo.log", env_extra=env_extra)
         line = audit_lines(tmp_path)[-1]
@@ -356,7 +356,7 @@ def test_a_grammar_refusal_is_recorded_the_same_with_or_without_env_extra(ctx, t
     assert lines[0] == lines[1] == {
         "run": "run", "result": "REFUSED", "tool": "echoer", "args": cred_args("192.0.2.999"),
         "reason": "target '192.0.2.999' is not an in-scope literal IPv4"}
-    assert "bar" not in json.dumps(lines)               # no env_extra key on a line, no value
+    assert "bar-value-8" not in json.dumps(lines)       # no env_extra key on a line, no value
 
 
 def test_the_password_env_name_is_audited_and_its_value_is_not(ctx, tmp_path):
@@ -434,12 +434,12 @@ def test_fake_guard_refuses_env_extra_on_a_tool_that_is_no_credential_reader(tmp
     grammar is a CredGrammar, so a stage test on FakeGuard must not pass such a call either."""
     import scanengine.guard as guard_mod
     g = FakeGuard(tmp_path, vet=False)        # only the env gate is under test, not winreg's grammar
-    for extra in ({PW_ENV: "x"}, {PW_ENV: ""}, {PW_ENV: None}):
+    for extra in ({PW_ENV: "x-value-8"}, {PW_ENV: ""}, {PW_ENV: None}):
         with pytest.raises(Refused) as caught:
             g.call("nmap", ["192.0.2.5"], "a.log", env_extra=extra)
         assert str(caught.value) == guard_mod.ENV_EXTRA_CRED_ONLY
     assert g.calls == [] and g.logs == []
-    g.call("winreg-inv", ["--target", "192.0.2.5"], "w.log", env_extra={PW_ENV: "x"})
+    g.call("winreg-inv", ["--target", "192.0.2.5"], "w.log", env_extra={PW_ENV: "x-value-8"})
     assert [tool for tool, _ in g.calls] == ["winreg-inv"]
 
 

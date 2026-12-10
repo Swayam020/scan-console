@@ -252,6 +252,12 @@ SECRET_IN_REASON = "the refusal's reason is withheld: it held a value passed by 
 # env_extra. Every other tool's refusal text (a path the guard built, a targets-file host) was never
 # checked against a secret, so an extra is refused before any of it is built (allow-only).
 ENV_EXTRA_CRED_ONLY = "only a credential reader's call may pass values by environment"
+# NEXT 637-carry NIT-4 (Swayam, ruling (b)): every env value a call passes is redacted from every field
+# of every audit line this guard writes after it (`redact_audit`). A value shorter than this cannot be
+# redacted without mangling lines that merely share a few characters with it, so `call` refuses it
+# before anything. 8: "ALLOWED" and "REFUSED" are 7, so no accepted value can rewrite a line's result.
+AUDIT_SECRET_MIN = 8
+ENV_EXTRA_TOO_SHORT = f"a value passed by environment must be at least {AUDIT_SECRET_MIN} characters"
 REDACTED = "<redacted>"          # what an argument holding such a value is audited as
 # `env_extra` may add, or unset, only names in the product's own namespace: anything else could
 # override the guard's scrubbing, its caps or its pinned config (NEXT 623a minor 3). The one
@@ -267,6 +273,40 @@ def secret_leaks(args, env_extra, log_name=None) -> list[bool]:
     secrets = [v for v in (env_extra or {}).values() if v]    # an empty value matches anything
     checked = list(args) if log_name is None else [*args, log_name]
     return [any(s in str(item) for s in secrets) for item in checked]
+
+
+def takes_env_extra(grammar) -> bool:
+    """NEXT 637-carry MINOR-1 (a), shared by Guard.call and the test fake (nit2): True only for a
+    grammar that is exactly a CredGrammar (allow-only: None, any other grammar or a subclass is False).
+    A CredGrammar's refusal reasons hold only the caller's own args, which `call` has already checked,
+    its --target, or fixed text, so the raised exception (stage.reason, run.json, the report's notes)
+    can name no path or host the guard built. That text is not itself replaced: a value that is a piece
+    of fixed text can still be in it, as public text. The audit side (NIT-4): from the `call` that first
+    passes a value of AUDIT_SECRET_MIN or more characters, no field of any line this guard writes holds
+    it. Not covered: this guard's lines written before that call, the lines other writers append to the
+    same file, and a shorter value, which `call` refuses before any process gets it."""
+    return type(grammar) is CredGrammar
+
+
+def env_extra_too_short(env_extra) -> bool:
+    """True when any non-empty value is shorter than AUDIT_SECRET_MIN (shared with the test fake). An
+    empty value is no secret and an unset (None) carries none, so neither counts."""
+    return any(v and len(v) < AUDIT_SECRET_MIN for v in (env_extra or {}).values())
+
+
+def redact_audit(value, secrets):
+    """NEXT 637-carry NIT-4: `value` with every string, dict key or other scalar that holds one of
+    `secrets` replaced whole by REDACTED, at any depth (a whole field, so the line never shows where in
+    it the value sat). Lists and tuples come back as lists, as json writes both. Anything holding none
+    of them is returned as it was, and with no secrets the record is returned untouched."""
+    if not secrets:
+        return value
+    if isinstance(value, dict):
+        return {redact_audit(k, secrets): redact_audit(v, secrets) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact_audit(v, secrets) for v in value]
+    text = value if isinstance(value, str) else str(value)     # a number's digits count too
+    return REDACTED if any(s in text for s in secrets) else value
 
 
 def env_extra_bad_names(env_extra) -> list[str]:
@@ -611,6 +651,7 @@ class Guard:
         # audit I/O is serialised by _audit_lock (then auditlog's own lock) and never runs under
         # _lock or the budget's lock
         self._audit_lock = threading.Lock()
+        self._audit_secrets: set[str] = set()    # NIT-4: every env value a call passed; grows only
         # HYPERVISOR-CHECK-30N: the hand-off flag, the guard's own plan of reads, the reads tried, the open read sockets
         self.hv_sources = hv_sources            # where hv_plan loads the ruleset and vendor table (None: no plan, no read)
         self._handoff = False
@@ -3121,15 +3162,6 @@ class Guard:
         clean); no raw text, no host text."""
         return SECRET_IN_REASON if any(secret_leaks([reason], env_extra)) else reason
 
-    def _takes_env_extra(self, tool: str) -> bool:
-        """NEXT 637-carry MINOR-1 (a): True only when the tool's grammar is exactly a CredGrammar
-        (allow-only: no grammar, any other grammar or a subclass is False). Its refusal reasons hold
-        only the caller's own args, which `call` has already checked, or fixed text. So the raised
-        exception, which a stage turns into stage.reason, run.json and the report's notes, can name
-        no path or host the guard built. The exception text itself is not replaced: a value that is
-        a piece of that fixed text is withheld only from the audit line (`_refused_reason`)."""
-        return type(self.grammars.get(tool)) is CredGrammar
-
     def call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None, *,
              exclusive: bool = False,
              env_extra: dict[str, str | None] | None = None) -> int:
@@ -3146,7 +3178,11 @@ class Guard:
         placeholder, so a stage bug cannot put the secret in the audit log or on the command line.
         An `env_extra` key outside `SCAN_[A-Z0-9_]+` is refused first, by name only. Then any
         non-empty env_extra (a value, an empty value or an unset) on a tool whose grammar is not
-        exactly a CredGrammar is refused with ENV_EXTRA_CRED_ONLY, before the vet (NEXT 637-carry)."""
+        exactly a CredGrammar is refused with ENV_EXTRA_CRED_ONLY, and a value shorter than
+        AUDIT_SECRET_MIN with ENV_EXTRA_TOO_SHORT, both before the vet (NEXT 637-carry). Every value
+        long enough is kept before any of these lines is written, and redacted from every field of
+        every audit line from then on (NIT-4)."""
+        self._keep_out_of_audit(env_extra)
         leaks = secret_leaks(args, env_extra, log_name)
         redacted = [REDACTED if leak else a for a, leak in zip(args, leaks[:len(args)], strict=True)]
         bad = env_extra_bad_names(env_extra)
@@ -3158,10 +3194,14 @@ class Guard:
             self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
                          "reason": SECRET_IN_ARGV})
             raise Refused(SECRET_IN_ARGV)
-        if env_extra and not self._takes_env_extra(tool):
+        if env_extra and not takes_env_extra(self.grammars.get(tool)):
             self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
                          "reason": ENV_EXTRA_CRED_ONLY})
             raise Refused(ENV_EXTRA_CRED_ONLY)
+        if env_extra_too_short(env_extra):
+            self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
+                         "reason": ENV_EXTRA_TOO_SHORT})
+            raise Refused(ENV_EXTRA_TOO_SHORT)
         return self._call(tool, args, log_name, timeout, exclusive=exclusive, quiet_gate=True,
                           env_extra=env_extra)
 
@@ -3444,13 +3484,25 @@ class Guard:
         self._audit({"result": "LISTEN-LEFT", "tool": LISTEN_TOOL, "args": [],
                      "reason": "the listener's capture was still running at the run's end"})
 
+    def _keep_out_of_audit(self, env_extra) -> None:
+        """NIT-4: remember every value of this call's env_extra at least AUDIT_SECRET_MIN long, for
+        `_audit` to redact from then on. Never forgotten: a later line of any call (its run, site,
+        reason or args) holding the value is redacted too. A shorter value is refused by `call`."""
+        keep = [v for v in (env_extra or {}).values() if isinstance(v, str) and len(v) >= AUDIT_SECRET_MIN]
+        if keep:
+            with self._audit_lock:
+                self._audit_secrets.update(keep)
+
     def _audit(self, record: dict) -> None:
         """The record is this guard's, the write is auditlog's, so a site's log has one writer and a
-        purge can rotate it in front of a line this guard is about to add."""
+        purge can rotate it in front of a line this guard is about to add. NIT-4: every field, `run`
+        and audit_extra's `site` included, goes through `redact_audit` against every env value a call
+        has passed, so none of them is ever written."""
         with self._audit_lock:
-            append(self.audit_path, {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                                     "run": self.ctx.run_dir.name,
-                                     **self.audit_extra, **record})
+            append(self.audit_path, redact_audit({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                                  "run": self.ctx.run_dir.name,
+                                                  **self.audit_extra, **record},
+                                                 tuple(self._audit_secrets)))
 
 
 # --- NEXT 495: the passive listener's blocks, filter, pinned binaries and pcap counting (§4.1, §4.4, §5.3) ---

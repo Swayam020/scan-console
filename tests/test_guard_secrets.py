@@ -440,7 +440,7 @@ def test_a_password_equal_to_the_site_name_is_redacted_in_the_site_field(tmp_pat
     lines = assert_nowhere(tmp_path, SECRET)
     assert lines[-1]["result"] == "ALLOWED" and lines[-1]["site"] == REDACTED
     assert lines[-1]["engagement"] == "eng-7" and lines[-1]["run"] == "run"
-    assert lines[-1]["args"][:2] == ["--target", IP]
+    assert lines[-1]["args"][1:3] == ["--target", IP]     # [0] is the reader script forced_before adds
 
 
 def test_a_symlinked_run_folder_named_after_the_password_is_redacted(tmp_path, monkeypatch):
@@ -524,7 +524,7 @@ def test_a_line_without_the_value_is_written_byte_for_byte_as_before(tmp_path, m
     assert rec == {"run": "run", **record}
 
 
-@pytest.mark.parametrize("value", ["a", "ab", "seven7!"])
+@pytest.mark.parametrize("value", ["Q", "Qz", "seven7!"])   # in no argument: the argv check stays quiet
 def test_a_value_too_short_to_redact_is_refused_before_anything(tmp_path, monkeypatch, value):
     """The minimum-length rule: a non-empty value shorter than AUDIT_SECRET_MIN cannot be redacted
     without mangling every line, so the call carrying it is refused (fixed reason, args as given,
