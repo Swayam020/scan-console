@@ -1578,6 +1578,9 @@ class Guard:
             raise Refused(f"{ip}: its device's first light read got no answer at all, so its other reads are skipped")
         if any(x in self._health_stopped for x in device.ips):
             raise Refused(f"{HEALTH_STOPPED}: {ip}: its device was stopped by a health check")
+        halt = self._tier_halt(current)                 # T11 lane r1 (safety final MINOR-2): no new step after a stop
+        if halt is not None:
+            raise Refused(halt)
         https = False
         tls_first = port in tiers.TLS_THEN_HTTP_PORTS     # the frozen table decides, never the plan entry (r1)
         if kind == tiers.TLS or (kind == tiers.HTTP and tls_first):

@@ -1041,6 +1041,22 @@ def test_after_a_run_wide_stop_an_owed_final_check_still_runs(g, wire, tmp_path,
     assert record.verdict == hj.ANSWERING and key(g, PAN) in g._final
 
 
+@pytest.mark.parametrize("how", HALTS)
+def test_after_a_run_wide_stop_no_new_light_read_starts_on_a_device_it_covers(g, wire, tmp_path, how):
+    """The same lane decision for the light reads (the stage reads every device before any deep step, so this is the
+    guard's own wall for any other caller): refused and audited, the wire not reached."""
+    build(g)
+    why = halt(g, wire, how)
+    first = sorted(k for k in g._light_plan if k[0] == PAN)[0]
+    reads = len(wire["reads"]) if "reads" in wire else None
+    with pytest.raises(Refused, match="run-wide stop") as caught:
+        g.lightread(*first)
+    assert str(caught.value) == why and first not in g._light_reads
+    assert reads is None or len(wire["reads"]) == reads
+    last = [x for x in audit(tmp_path) if x.get("tool") == guard_mod.LIGHTREAD][-1]
+    assert last["result"] == "REFUSED" and last["reason"] == why
+
+
 def test_a_family_stop_leaves_a_device_of_another_maker_its_baseline(g, wire, tmp_path):
     """The check is the run-wide stop for THIS device: a same-maker stop of the Palo Alto boxes does not cover a
     Fortinet one, which still gets its baseline (fewer than three devices stopped)."""
