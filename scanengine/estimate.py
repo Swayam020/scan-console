@@ -80,6 +80,9 @@ WEB_REQUESTS_PER_SERVICE_AS = 2726 + round((24 * 60 + 26) * 50 / 19)
 # web with `nuclei: false` (the quick profile): httpx only. Measured on the office quick run
 # 20261120_150000: 91 candidate URLs, web stage 28 s = about 0.31 s per URL (pen R26).
 HTTPX_S_PER_URL = 28 / 91
+# NEXT 345 r2: the web stage's probe-only httpx calls end at this one deadline (web.PROBE_TIMEOUT reads it from here:
+# web imports this module, never the other way), so their bill stops there too
+PROBE_BILL_MAX_S = 20 * 60
 # tls: spec 4 "about 1 min each"; spec 6.7 "36 min at 8" for 290 targets = one round of
 # `tls_parallel` targets per minute. A round is that many targets at once.
 TLS_S_PER_ROUND = 60                    # the spec's planning figure: the share path only, reached when
@@ -181,9 +184,11 @@ def _web(c: dict, i: Intensity) -> int | None:
     # NEXT 345: web.run's own httpx call over the probe-only URLs, at the measured httpx rate, on every path; a count
     # that is not a whole number (no exact inputs: the share path) is billed 0. The services it turns up are not billed
     # (unknown before the call), nor their TLS targets. The rate is measured on ports that answer: a silent probe-only
-    # port costs ~2 s of wall time (https then http, 10 s each, 10 threads), so this can bill ~6x short, capped by
-    # web.PROBE_TIMEOUT (345 r1; spec MF-4 chose the measured rate).
-    return _web_nuclei(c, i, services) + math.ceil((_int(c, "probe_only") or 0) * HTTPX_S_PER_URL)
+    # port costs ~2 s of wall time (https then http, 10 s each, 10 threads), so under the cap this can bill ~6x short
+    # (spec MF-4 chose the measured rate). The bill itself is capped at PROBE_BILL_MAX_S, the probe calls' one deadline
+    # (web.PROBE_TIMEOUT is this number), so a long list is never billed past what the calls can take (345 r2).
+    probe = math.ceil((_int(c, "probe_only") or 0) * HTTPX_S_PER_URL)
+    return _web_nuclei(c, i, services) + min(probe, PROBE_BILL_MAX_S)
 
 
 def _web_nuclei(c: dict, i: Intensity, services: int) -> int:

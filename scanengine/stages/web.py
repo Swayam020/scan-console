@@ -73,7 +73,7 @@ from urllib.parse import urlsplit
 import json
 
 from scanengine import giveups, webcarry, webgroup
-from scanengine.estimate import estimate as stage_estimate
+from scanengine.estimate import PROBE_BILL_MAX_S, estimate as stage_estimate
 from scanengine.grammar import NUCLEI_RAW_KEYS
 from scanengine.guard import QuietRefused, Stopped
 from scanengine.intensity import slots_of
@@ -125,7 +125,7 @@ MERGED_JSONL = "nuclei.jsonl"
 HTTPX_TIMEOUT = 30 * 60
 NUCLEI_TIMEOUT = 120 * 60
 # NEXT 345: the probe-only call's own ceiling (spec 345 rule 4, PEN: Q 20 min DEFAULT, P11 measures) and its files
-PROBE_TIMEOUT = 20 * 60
+PROBE_TIMEOUT = PROBE_BILL_MAX_S      # 20 min; the estimate owns the number (it may not import this module)
 PROBE_JSON, PROBE_LOG = "httpx-probe.json", "httpx-probe.log"
 # 345 r1 (safety minor 1): httpx takes its targets as -u arguments only (the grammar has no list file), so the probe
 # list is cut into calls whose -u argv stays under this many bytes: Linux's ARG_MAX (2 MiB on a default 8 MiB stack)
@@ -826,19 +826,34 @@ def _probe_httpx(ctx: StageContext, probe: list[tuple[str, str]],
     how many lines of the probe files came to nothing (unreadable, or a row that answers no asked socket). A timeout
     or a non-zero exit never fails the stage: counts get `probe_only_failed` (fixed words), no row of that call's
     file is used and no later call is made. `probe_only` counts the URLs really handed to httpx (after the quiet
-    filter and the race). A Stop, and a guard refusal other than the quiet race, propagate as at today's calls."""
+    filter and the race); the URLs a stop of the loop leaves unasked are `probe_only_not_asked` (and, when the one
+    deadline is spent, not_checked no_time, as _recall_after records a re-call it could not start). A Stop, and a
+    guard refusal other than the quiet race, propagate as at today's calls."""
     counts |= {"probe_only": 0, "probe_only_answered": 0}
-    urls, rows = without_quiet(ctx.guard, [url for _ip, url in probe], ip_of=_url_ip)
-    note_not_checked(counts, rows)
     got: list[tuple[str, dict]] = []
     dropped = 0
     started = time.monotonic()
-    for k, chunk in enumerate(_probe_chunks(urls)):
+    chunks = _probe_chunks([url for _ip, url in probe])
+
+    def not_asked(rest: list[str], no_time: bool) -> None:     # 345 r2 (critical nit 2, hunter L1)
+        if rest:
+            counts["probe_only_not_asked"] = len(rest)
+            if no_time:
+                note_not_checked(counts, no_time_rows(rest, _url_ip))
+    for k, chunk in enumerate(chunks):
         out, log = _probe_files(k)
         left = PROBE_TIMEOUT if k == 0 else recall_left(started, PROBE_TIMEOUT)
         if left < RECALL_FLOOR:        # the one deadline is (nearly) spent: the rest is not asked
             counts["probe_only_failed"] = timeout_reason(PROBE_TIMEOUT)
+            not_asked([u for c in chunks[k:] for u in c], no_time=True)
             break
+        # 345 r2 MUST-FIX (critical #1; 624b r1 must-fix 4): the quiet set is read again just before each call is
+        # built, as before each name call, so a mark that landed while an earlier chunk ran never reaches this one;
+        # a chunk it empties makes no call
+        chunk, rows = without_quiet(ctx.guard, chunk, ip_of=_url_ip)
+        note_not_checked(counts, rows)
+        if not chunk:
+            continue
         # 345 r1 (hunter #8): httpx writes no -o file when nothing answers, so a file left by an earlier attempt
         # must never be read as this call's answers
         (ctx.run_dir / out).unlink(missing_ok=True)
@@ -850,6 +865,7 @@ def _probe_httpx(ctx: StageContext, probe: list[tuple[str, str]],
         counts["probe_only"] += len(sent)
         if rc is None or rc != 0:
             counts["probe_only_failed"] = timeout_reason(PROBE_TIMEOUT) if rc is None else f"httpx exited {rc}"
+            not_asked([u for c in chunks[k + 1:] for u in c], no_time=rc is None)
             break
         answers, lost = _probe_answers(ctx.run_dir / out, sent)
         got += answers

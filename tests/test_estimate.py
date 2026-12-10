@@ -1029,6 +1029,17 @@ def test_345_t8_probe_only_urls_are_billed_at_the_httpx_rate(base, intensity, n)
     assert estimate("web", base | {"probe_only": 0}, intensity) == today
 
 
+@pytest.mark.parametrize("n,billed", [(3900, 1200), (5000, 1200), (10 ** 6, 1200), (3800, math.ceil(3800 * 28 / 91))])
+@pytest.mark.parametrize("base", WEB_PATHS)
+def test_345_r2_the_probe_only_bill_stops_at_the_probe_timeout(base, n, billed):
+    """r2 (critical nit 3): the probe calls end at web.PROBE_TIMEOUT (1,200 s, all chunks and the race re-call share
+    it), so the bill never goes past it; under the cap it is the measured rate."""
+    from scanengine.estimate import PROBE_BILL_MAX_S
+    from scanengine.stages import web
+    assert PROBE_BILL_MAX_S == web.PROBE_TIMEOUT == 1200
+    assert estimate("web", base | {"probe_only": n}, SCALE) == estimate("web", base, SCALE) + billed
+
+
 @pytest.mark.parametrize("bad", ["3", True, -1, None, 2.5, [3]])
 def test_345_t8_an_unreadable_probe_only_count_is_billed_nothing(bad):
     base = {"services": 14, "web_split": True}

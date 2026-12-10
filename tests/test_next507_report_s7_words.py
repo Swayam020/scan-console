@@ -231,7 +231,7 @@ def test_every_count_the_engine_writes_has_a_client_label_or_is_deliberately_hid
                 "carried_web_findings carried_other_findings templates_version gave_up_hosts actual_s estimate_s "
                 "estimate_first_s estimate_revised "
                 "cache_checked cache_not_answering "
-                "probe_only probe_only_answered probe_only_failed").split():      # NEXT 345 r1 (hunter #4)
+                "probe_only probe_only_answered probe_only_failed probe_only_not_asked").split():      # NEXT 345 r1 (hunter #4)
         assert key in keys, key
 
 
@@ -244,6 +244,7 @@ def test_345_the_probe_only_counts_read_in_client_words():
     assert count_cell("probe_only", 3, "web") == "3 other open ports asked for a web page"
     assert count_cell("probe_only", 1, "web") == "1 other open port asked for a web page"
     assert count_cell("probe_only_answered", 2, "web") == "2 other open ports answering as a web page"
+    assert count_cell("probe_only_not_asked", 7, "web") == "7 other open ports not asked for a web page"
     assert count_cell("probe_only_failed", timeout_reason(PROBE_TIMEOUT), "web") == (
         "web check of the other open ports not finished: timed out after 20 min")
     assert count_cell("probe_only_failed", "httpx exited 1", "web") == (

@@ -2885,9 +2885,12 @@ def test_345_r1_probe_chunks_get_their_own_files_and_every_answer(tmp_path, monk
     vet_calls(guard)
 
 
-def test_345_r1_a_failed_chunk_ends_the_probe_and_keeps_the_answers_before_it(tmp_path, monkeypatch):
-    """The second chunk exits 1: its rows are not used, no third chunk is asked, the first chunk's answer stands,
-    and probe_only counts the two chunks really asked."""
+@pytest.mark.parametrize("ending,reason", [(1, "httpx exited 1"), ("timeout", "timed out after 20 min")])
+def test_345_r1_a_failed_chunk_ends_the_probe_and_keeps_the_answers_before_it(tmp_path, monkeypatch, ending, reason):
+    """The second chunk exits 1 or times out: its rows are not used, no third chunk is asked, the first chunk's
+    answer stands, and probe_only counts the two chunks really asked. r2 (critical nit 2, hunter L1): the third
+    chunk's URL is counted as not asked; after a timeout (the one deadline spent) its address is also not_checked
+    no_time, as _recall_after records a re-call it could not start (an exit has no such word: the count alone)."""
     monkeypatch.setattr(web, "PROBE_ARGV_BYTES", web._argv_bytes(["-u", f"http://{P_IP}:9000"]))
     plant_probe(tmp_path, {P_IP: [vrow(p, "unknown") for p in (9000, 9001, 9002)]})
     outs = {"httpx-probe.json": [hx_row(f"http://{P_IP}:9000", P_IP, 9000, "http")],
@@ -2896,14 +2899,21 @@ def test_345_r1_a_failed_chunk_ends_the_probe_and_keeps_the_answers_before_it(tm
 
     def handler(tool, args, log):
         rc = inner(tool, args, log)
-        return 1 if log == "httpx-probe-2.log" else rc
+        if log != "httpx-probe-2.log":
+            return rc
+        if ending == "timeout":
+            raise subprocess.TimeoutExpired("httpx", 0)
+        return ending
     guard = FakeGuard(tmp_path, handler=handler)
     result = run_web_probe(tmp_path, guard)
     assert probe_logs(guard) == ["httpx-probe.log", "httpx-probe-2.log"]
     assert first_nuclei(guard) == [f"http://{P_IP}:9000"]
     assert result.state == "done", result
-    assert result.counts["probe_only_failed"] == "httpx exited 1"
+    assert result.counts["probe_only_failed"] == reason
     assert (result.counts["probe_only"], result.counts["probe_only_answered"]) == (2, 1)
+    assert result.counts["probe_only_not_asked"] == 1
+    no_time = [r for r in result.counts.get("not_checked", []) if r["why"] == "no_time"]
+    assert no_time == ([{"item": P_IP, "why": "no_time"}] if ending == "timeout" else [])
 
 
 @pytest.mark.parametrize("spent,called", [(web.PROBE_TIMEOUT - RECALL_FLOOR + 1, False), (300, True)])
@@ -2928,10 +2938,59 @@ def test_345_r1_the_next_chunk_starts_only_inside_the_one_probe_deadline(tmp_pat
         assert probe_logs(guard) == ["httpx-probe.log", "httpx-probe-2.log"]
         assert httpx_calls(guard)[1][2] == web.PROBE_TIMEOUT - spent
         assert result.counts["probe_only"] == 2 and "probe_only_failed" not in result.counts
+        assert "probe_only_not_asked" not in result.counts and "not_checked" not in result.counts
     else:
         assert probe_logs(guard) == ["httpx-probe.log"]
         assert result.counts["probe_only"] == 1
         assert result.counts["probe_only_failed"] == "timed out after 20 min"
+        # r2 (critical nit 2, hunter L1): the chunk not started is counted, and its address not_checked no_time
+        assert result.counts["probe_only_not_asked"] == 1
+        assert result.counts["not_checked"] == [{"item": P_IP, "why": "no_time"}]
+
+
+def test_345_r2_the_quiet_set_is_read_again_before_every_chunk(tmp_path, monkeypatch):
+    """r2 MUST-FIX (critical #1; 624b r1 must-fix 4: every call re-reads before it is built): .3 turns quiet while
+    the first probe call runs; the second call's -u list leaves it out (the fake never raises the race, so only the
+    re-read can), not_checked holds it quiet, and probe_only counts only what was sent."""
+    monkeypatch.setattr(web, "PROBE_ARGV_BYTES", 2 * web._argv_bytes(["-u", f"http://{P_IP}:9000"]))
+    plant_probe(tmp_path, {P_IP: [vrow(9000, "unknown"), vrow(9001, "unknown")],
+                           "192.0.2.3": [vrow(9000, "unknown")], "192.0.2.5": [vrow(9000, "unknown")]})
+    quiet: set = set()
+    inner = probe_plays(tmp_path, {}).handler
+
+    def handler(tool, args, log):
+        if log == "httpx-probe.log":
+            quiet.add("192.0.2.3")                  # the mark lands while the first chunk runs
+        return inner(tool, args, log)
+    guard = FakeGuard(tmp_path, handler=handler)
+    guard.quiet_set = lambda: frozenset(quiet)
+    result = run_web_probe(tmp_path, guard)
+    assert [(log, asked(a)) for a, log, _t in httpx_calls(guard)] == [
+        ("httpx-probe.log", [f"http://{P_IP}:9000", f"http://{P_IP}:9001"]),
+        ("httpx-probe-2.log", ["http://192.0.2.5:9000"])]
+    assert result.counts["not_checked"] == [{"item": "192.0.2.3", "why": "quiet"}]
+    assert result.counts["probe_only"] == 3 and "probe_only_not_asked" not in result.counts
+    assert result.state == "done", result
+
+
+def test_345_r2_a_chunk_the_quiet_set_empties_makes_no_call(tmp_path, monkeypatch):
+    """The re-read leaves a chunk empty: no call for it (no file, no log), and the next chunk still runs."""
+    monkeypatch.setattr(web, "PROBE_ARGV_BYTES", web._argv_bytes(["-u", f"http://{P_IP}:9000"]))
+    plant_probe(tmp_path, {P_IP: [vrow(9000, "unknown")], "192.0.2.3": [vrow(9000, "unknown")],
+                           "192.0.2.5": [vrow(9000, "unknown")]})
+    quiet: set = set()
+    inner = probe_plays(tmp_path, {}).handler
+
+    def handler(tool, args, log):
+        if log == "httpx-probe.log":
+            quiet.add("192.0.2.3")
+        return inner(tool, args, log)
+    guard = FakeGuard(tmp_path, handler=handler)
+    guard.quiet_set = lambda: frozenset(quiet)
+    result = run_web_probe(tmp_path, guard)
+    assert [(log, asked(a)) for a, log, _t in httpx_calls(guard)] == [
+        ("httpx-probe.log", [f"http://{P_IP}:9000"]), ("httpx-probe-3.log", ["http://192.0.2.5:9000"])]
+    assert result.counts["probe_only"] == 2 and result.counts["not_checked"] == [{"item": "192.0.2.3", "why": "quiet"}]
 
 
 @pytest.mark.parametrize("quiet,want", [({"192.0.2.3"}, [[f"http://{P_IP}:9000"]]), ({P_IP, "192.0.2.3"}, [])],

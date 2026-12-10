@@ -1989,6 +1989,7 @@ COUNT_LABELS = {
     # probe is seen on the main report, not only in Appendix J
     "probe_only": ("other open port asked for a web page", "other open ports asked for a web page"),
     "probe_only_answered": ("other open port answering as a web page", "other open ports answering as a web page"),
+    "probe_only_not_asked": ("other open port not asked for a web page", "other open ports not asked for a web page"),
     "probe_only_failed": ("web check of the other open ports not finished",
                           "web checks of the other open ports not finished"),
     "name_targets": ("name checked", "names checked"),
