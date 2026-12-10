@@ -154,8 +154,10 @@ def _url_port(url: str) -> int | None:
 
 def _key_read(c: dict) -> tuple[str, int | None] | None:
     """(type, bits) when the key was judged: rsa/ec with an int size, or a type whose size does not matter (dsa: weak at any
-    size; ed25519/ed448: never weak); None otherwise ("not checked")."""
+    size; ed25519/ed448: never weak); None otherwise ("not checked"), a key type that is not a string included (a list or
+    dict would make the set tests raise, 353-S2 r1 SFH 5)."""
     ktype, bits = c.get("key_type"), c.get("key_bits")
+    ktype = ktype if isinstance(ktype, str) else None
     bits = bits if type(bits) is int and 0 < bits <= 65536 else None
     if ktype in KEY_TYPES_FIXED or (ktype in KEY_TYPES_SIZED and bits is not None):
         return ktype, bits
@@ -170,12 +172,13 @@ def cert_read(c) -> bool:
 
 def _merged(held: dict, later: dict) -> dict:
     """SPEC 353-S2 (R2-2, R2-3): a later row of the same (address, port) fills only what the held one left empty. A date
-    that is None or "" takes the later row's; the key (type and bits, one field: a type from one certificate and a size from
+    certs cannot read (_epoch None: missing, empty, impossible, not a string) takes the later row's when that one reads
+    (r1 SFH 6: the gap test's own notion, R2-4); the key (type and bits, one field: a type from one certificate and a size from
     another would be a false statement) when the held one cannot be judged and the later one can; self_signed only when the
     held one is not a bool (nmap's True/False counts as read). A new dict: the device's own row is never changed."""
     out = dict(held)
     for k in ("not_before", "not_after"):
-        if out.get(k) in (None, "") and later.get(k) not in (None, ""):
+        if _epoch(out.get(k)) is None and _epoch(later.get(k)) is not None:
             out[k] = later[k]
     if _key_read(out) is None and _key_read(later) is not None:
         out["key_type"], out["key_bits"] = later.get("key_type"), later.get("key_bits")

@@ -798,7 +798,8 @@ def test_tls_targets_come_from_versions_and_httpx_and_skip_fragile(tmp_path):
     # SPEC 353-S2: 636 (no ssl-cert) and 8443 (httpx only) hold no nmap certificate: those two calls carry the read
     assert [a[-1] for _, a in guard.calls if "--server-defaults" in a] == ["192.0.2.6:636", "192.0.2.7:8443"]
     assert result.counts == {"targets": 4, "checked": 4, "failed": 0, "skipped": 0, "issues": 24,
-                             "certread_targets": 2, "parallel_source": "default"}
+                             "certread_targets": 2, "certs_kept": 0, "certread_whole": 0, "certread_lost": 2,
+                             "parallel_source": "default"}
 
 
 def test_tls_one_failed_target_is_counted_and_all_failed_is_failed(tmp_path):

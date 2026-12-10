@@ -47,8 +47,10 @@ def _ipv4(value: str) -> bool:
 # subject, issuer or extension text is kept, so nothing new from the remote reaches a report.
 CERT_KEY_TYPES = frozenset({"rsa", "dsa", "ec", "ed25519", "ed448", "dh"})
 CERT_NAME_ELEMS_MAX = 64
-_CERT_DATE = re.compile(r"\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(Z|[+-]\d{2}:\d{2})?")
-_CERT_BITS = re.compile(r"[1-9]\d{0,4}")
+# ASCII digits only ([0-9], not \d: \d also matches other scripts' digits, which int() would read)
+_CERT_DATE = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]"
+                        r"(Z|[+-][0-9]{2}:[0-9]{2})?")
+_CERT_BITS = re.compile(r"[1-9][0-9]{0,4}")
 
 
 def _elem(table, key: str) -> str | None:
@@ -571,14 +573,21 @@ def testssl_capped(row: dict) -> dict:
     return {**row, "severity": cap, "tool_severity": sev, "why": TESTSSL_CAP_WHY[rid]}
 
 
+def read_testssl_json(path: Path):
+    """A testssl --jsonfile parsed, or None when it cannot be read: missing, torn, or nested past json's recursion limit
+    (RecursionError, not ValueError: remote certificate text can reach the file unescaped through testssl's printf %b,
+    353-S2 r1). The one loader every testssl JSON reader uses (here and in stages/tls.py); fail closed: unreadable."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
 def parse_testssl(path: Path) -> list[dict]:
     """testssl.sh --jsonfile (a JSON list) -> the rows we act on: a legacy protocol that is
     offered (kind "protocol", any severity), or a known vulnerability at MEDIUM or above (kind
-    "vulnerability"). A file that is missing, torn or not a list is no rows."""
-    try:
-        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, ValueError):
-        return []
+    "vulnerability"). A file that is missing, torn, too deeply nested or not a list is no rows."""
+    data = read_testssl_json(path)
     rows = []
     for row in data if isinstance(data, list) else []:
         if not isinstance(row, dict):
@@ -601,17 +610,63 @@ def parse_testssl(path: Path) -> list[dict]:
 
 # SPEC 353-S2 v2: the certificate testssl --server-defaults read, in parsers._cert's shape, so certs.apply reads it as it reads
 # nmap's. Only the server's default certificate: the bare ids, or " <hostCert#1>" when testssl saw several. Closed forms only,
-# from testssl.sh 3.2.5: dates "%F %H:%M" in UTC (determine_dates_certificate); key "<RSA|EC|DSA|DH> <n> bits" (with " (Odd)"
-# past 4096), "EdDSA Ed25519"/"EdDSA Ed448" (no size); self-signed when cert_caIssuers is "selfsigned" (issuer = subject), never
-# from cert_chain_of_trust, whose "(self signed CA in chain)" is a private root. Anything else reads as not checked: "" or None.
+# from testssl.sh 3.2.5: dates "%F %H:%M" in UTC (determine_dates_certificate); key "<RSA|EC|DSA|DH> <n> bits", then " (Odd)"
+# past 4096 (RSA, DSA, DH), then one suffix per type (testssl.sh:9466-9510): RSA " (exponent is <n>)", EC " (curve <name>)",
+# DH " (<named prime>)", DSA none; "EdDSA Ed25519"/"EdDSA Ed448" (no size). Self-signed when cert_caIssuers is "selfsigned":
+# testssl's test is issuer CN == subject CN, or an empty issuer (testssl.sh:10161-10165), no signature check, so weaker than
+# nmap's whole-name equality (a private CA whose CN equals the leaf's reads as self-signed; annex information only). Never
+# from cert_chain_of_trust, whose "(self signed CA in chain)" is a private root. Anything else reads as not checked.
 # No name-mismatch field: an IP target never matches a certificate's names. Never an issue row (parse_testssl skips cert_*).
 CERT_FIELDS = ("not_before", "not_after", "key_type", "key_bits", "self_signed")
 TESTSSL_CERT_IDS = {"cert_notBefore": "not_before", "cert_notAfter": "not_after", "cert_keySize": "key",
                     "cert_caIssuers": "issuer"}
 TESTSSL_HOSTCERT_1 = " <hostCert#1>"
-_TESTSSL_DATE = re.compile(r"(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})")
-_TESTSSL_KEY = re.compile(r"(RSA|EC|DSA|DH) (\S+) bits( \(Odd\))?")
+_TESTSSL_DATE = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}) ([0-9]{2}:[0-9]{2})")
+_TESTSSL_KEY = re.compile(r"(RSA|EC|DSA|DH) (\S+) bits( \(Odd\))?(?: \(([^()]*)\))?")
 TESTSSL_KEY_TYPES = {"RSA": "rsa", "EC": "ec", "DSA": "dsa", "DH": "dh"}
+TESTSSL_KEY_ODD = frozenset({"RSA", "DSA", "DH"})      # testssl's " (Odd)" branch (> 4096 bits); EC past 533 is another form
+# the one suffix each type may carry, closed: an RSA exponent in decimal (openssl prints a huge one in hex: not read), an EC
+# curve name (openssl's ASN1 OID or NIST CURVE word), a DH prime's name exactly as testssl 3.2.5's etc/common-primes.txt
+# gives it (the 36 names of its 101 primes); DSA none
+TESTSSL_KEY_SUFFIX = {"RSA": re.compile(r"exponent is [0-9]{1,20}"), "EC": re.compile(r"curve [A-Za-z0-9_.-]{1,40}")}
+TESTSSL_DH_PRIMES = frozenset({
+    "HAProxy",
+    "IronPort SMTPD builtin",
+    "LibTomCrypt",
+    "mod_ssl 2.0.x/512-bit MODP group with safe prime modulus",
+    "mod_ssl 2.2.x/1024-bit MODP group with safe prime modulus",
+    "mod_ssl 2.2.x/512-bit MODP group with safe prime modulus",
+    "nginx/1024-bit MODP group with safe prime modulus",
+    "openssl/1024-bit MODP group with safe prime modulus",
+    "openssl/2048-bit MODP group with safe prime modulus",
+    "openssl/4096-bit MODP group with safe prime modulus",
+    "openssl/512-bit MODP group with safe prime modulus",
+    "Postfix",
+    "ProFTPD",
+    "RFC2409/Oakley Group 1",
+    "RFC2409/Oakley Group 2",
+    "RFC3526/Oakley Group 14",
+    "RFC3526/Oakley Group 15",
+    "RFC3526/Oakley Group 16",
+    "RFC3526/Oakley Group 17",
+    "RFC3526/Oakley Group 18",
+    "RFC3526/Oakley Group 5",
+    "RFC5114/1024-bit DSA group with 160-bit prime order subgroup",
+    "RFC5114/2048-bit DSA group with 224-bit prime order subgroup",
+    "RFC5114/2048-bit DSA group with 256-bit prime order subgroup",
+    "RFC7919/ffdhe2048",
+    "RFC7919/ffdhe3072",
+    "RFC7919/ffdhe4096",
+    "RFC7919/ffdhe6144",
+    "RFC7919/ffdhe8192",
+    "SKIP",
+    "Socat",
+    "sun.security.provider/1024-bit DSA group with 160-bit prime order subgroup",
+    "sun.security.provider/512-bit DSA group with 160-bit prime order subgroup",
+    "sun.security.provider/768-bit DSA group with 160-bit prime order subgroup",
+    "weakdh.org/1024-bit MODP group with non-safe prime modulus",
+    "weakdh.org/1024-bit MODP group with safe prime modulus",
+})
 # testssl writes "EdDSA Ed25519" (cert_key_algo is set to "Ed25519"); the spec wrote "ED25519": both, exactly
 TESTSSL_EDDSA = {"EdDSA Ed25519": "ed25519", "EdDSA Ed448": "ed448", "EdDSA ED25519": "ed25519", "EdDSA ED448": "ed448"}
 
@@ -625,11 +680,26 @@ def _testssl_date(value: str | None) -> str | None:
     return _cert_date(f"{m.group(1)}T{m.group(2)}:00Z") if m else None
 
 
+def _key_suffix_ok(algo: str, suffix: str) -> bool:
+    if algo == "DH":
+        return suffix in TESTSSL_DH_PRIMES
+    rx = TESTSSL_KEY_SUFFIX.get(algo)
+    return rx is not None and rx.fullmatch(suffix) is not None
+
+
 def _testssl_key(value: str | None) -> tuple[str, int | None]:
+    """(key type, bits) from cert_keySize's finding; ("", None) for any form but the closed ones above."""
     if isinstance(value, str) and value in TESTSSL_EDDSA:
         return TESTSSL_EDDSA[value], None
     m = _TESTSSL_KEY.fullmatch(value) if isinstance(value, str) else None
-    return (TESTSSL_KEY_TYPES[m.group(1)], _bits(m.group(2))) if m else ("", None)
+    if m is None:
+        return "", None
+    algo, odd, suffix = m.group(1), m.group(3), m.group(4)
+    if odd and algo not in TESTSSL_KEY_ODD:
+        return "", None
+    if suffix is not None and not _key_suffix_ok(algo, suffix):
+        return "", None
+    return TESTSSL_KEY_TYPES[algo], _bits(m.group(2))
 
 
 def _testssl_cert_values(data: list) -> dict[str, str | None]:
@@ -648,11 +718,8 @@ def _testssl_cert_values(data: list) -> dict[str, str | None]:
 
 def parse_testssl_cert(path: Path) -> dict | None:
     """testssl.sh --jsonfile -> the default certificate as parsers._cert's dict, or None when the file holds no certificate
-    row (missing, torn, not a list, or no --server-defaults on that call)."""
-    try:
-        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, ValueError):
-        return None
+    row (missing, torn, too deeply nested, not a list, or no --server-defaults on that call)."""
+    data = read_testssl_json(path)
     values = _testssl_cert_values(data) if isinstance(data, list) else {}
     if not values:
         return None

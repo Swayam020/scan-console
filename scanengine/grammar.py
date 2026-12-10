@@ -616,13 +616,15 @@ def mass_line_outputs(target: str, ctx: Ctx) -> tuple[str, str]:
 
 
 TESTSSL_MASS_CHECKS = ("--protocols", "--vulnerable")
-TESTSSL_CERT_READ = "--server-defaults"      # SPEC 353-S2: the certificate read, after the checks
+TESTSSL_CERT_READ = "--server-defaults"      # SPEC 353-S2: the certificate read, after the checks in the line
+# (its place in the argv only: testssl runs server defaults BEFORE --vulnerable, lets_roll)
 
 
 def mass_line(target: str, starttls: str | None, ctx: Ctx, certread: bool = False) -> str:
     """The canonical line for a target: what the tls stage writes and all this accepts. Two forms
-    only: today's, and (certread) today's with --server-defaults after the checks. No line carries
-    --nodns: the parent's forced `--nodns min` reaches every child."""
+    only: today's, and (certread) today's with --server-defaults after the checks (in the line;
+    testssl runs it before --vulnerable). No line carries --nodns: the parent's forced `--nodns min`
+    reaches every child."""
     jsonfile, logfile = mass_line_outputs(target, ctx)
     mid = ["--starttls", starttls] if starttls else []
     read = [TESTSSL_CERT_READ] if certread else []

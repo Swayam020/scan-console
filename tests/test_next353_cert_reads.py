@@ -681,7 +681,9 @@ PARSE_TABLE = [
     ("key curve too long", _with("cert_keySize", "EC 256 bits (curve " + "a" * 41 + ")"), {"key_type": "", "key_bits": None}),
     ("key dh prime with markup", _with("cert_keySize", "DH 2048 bits (<b>)"), {"key_type": "", "key_bits": None}),
     ("key dh empty name", _with("cert_keySize", "DH 2048 bits ()"), {"key_type": "", "key_bits": None}),
-    ("key dh name too long", _with("cert_keySize", "DH 2048 bits (" + "a" * 81 + ")"), {"key_type": "", "key_bits": None}),
+    ("key dh name not in testssl's list", _with("cert_keySize", "DH 2048 bits (RFC7919/ffdhe1024)"),
+     {"key_type": "", "key_bits": None}),
+    ("key dh name case differs", _with("cert_keySize", "DH 2048 bits (rfc7919/ffdhe2048)"), {"key_type": "", "key_bits": None}),
     ("key suffix without its space", _with("cert_keySize", "RSA 2048 bits(exponent is 65537)"),
      {"key_type": "", "key_bits": None}),
     ("key suffix trailing space", _with("cert_keySize", "RSA 2048 bits (exponent is 65537) "),
@@ -884,7 +886,7 @@ def test_353s2_an_https_port_with_httpx_dates_and_a_testssl_read_keeps_httpx_dat
         assert result.state == "done" and result.counts["certread_targets"] == 1
         assert S2_READ in guard.calls[0][1]
 
-    run, data = run_all(tmp_path, {"192.0.2.10": [cport(443, "https")]}, [hrow("192.0.2.10", 443, htls())], stage=stage)
+    _run, data = run_all(tmp_path, {"192.0.2.10": [cport(443, "https")]}, [hrow("192.0.2.10", 443, htls())], stage=stage)
     assert [f["rule"] for f in mine(data)] == ["tls-cert-weak-key"]
     assert "1024" in mine(data)[0]["key_note"]
 
