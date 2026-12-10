@@ -362,6 +362,20 @@ def test_a_budget_setting_it_cannot_read_caps_everything_and_skips(g, wire, monk
     assert all(d["tier"] == "leave_alone" for d in g.tier_record()["devices"])
 
 
+def test_a_cap_that_fails_on_a_budget_it_cannot_read_says_so(g, wire, monkeypatch):
+    """Lane r1 sfh NIT-1: the stage's own second wall: a cap that raises changes nothing (no door follows a skip) but is
+    never silent: the skip's reason names it."""
+    build(g)
+
+    def boom(max_tier):
+        raise RuntimeError("cap bug")
+    monkeypatch.setattr(g, "cap_tiers", boom)
+    calls = spy(g, monkeypatch)
+    result = fragile.run(ctx_of(g, site=site_with("5")))
+    assert result.state == "skipped" and calls == [("cap_tiers", "leave_alone")]
+    assert result.reason == f"{fragile.BAD_BUDGET} ({fragile.CAP_FAILED.format(kind='RuntimeError')})"
+
+
 def test_budget_minutes_default_and_value():
     assert fragile.budget_minutes(SimpleNamespace(site=None)) == 5                 # no site: T9's default
     assert fragile.budget_minutes(SimpleNamespace(site=SimpleNamespace())) == 5    # a site from before T9

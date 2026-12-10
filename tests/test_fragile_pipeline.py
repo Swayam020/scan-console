@@ -436,6 +436,16 @@ def test_a_failed_cap_changes_nothing_else(tmp_path, monkeypatch):
     monkeypatch.setattr(g, "cap_tiers", boom)
     state, _ = run(tmp_path, g, budget_s=399)
     assert state.stages["fragile"].state == "skipped" and state.stages["wazuh"].state == "done"
+    # lane r1 sfh NIT-1: the failed cap is recorded beside the devices left out (their tiers are the uncapped plan's)
+    assert state.fragile["cap_error"] == fragile.CAP_FAILED.format(kind="RuntimeError")
+    assert state.fragile["devices"] and state.state == "partial"
+
+
+def test_a_cap_that_works_records_no_cap_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
+    g = make_guard(tmp_path)
+    state, _ = run(tmp_path, g, budget_s=399)
+    assert state.stages["fragile"].state == "skipped" and "cap_error" not in state.fragile
 
 
 # --- the stage live (fake wire), its record ---------------------------------------------------------------------------------

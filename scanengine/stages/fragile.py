@@ -86,6 +86,7 @@ UNEXPLAINED = "no tier plan: the guard was given no tier sources and the run's f
 LIGHT = "light reads"                   # the light step's name in the record (T10's report reads it)
 TEXT_CAP = 255                          # a banner or Server header kept in the record, at most (T10 scrubs it again)
 EC_BITS = {"P-256": 256, "P-384": 384, "P-521": 521}
+CAP_FAILED = "the cap to leave_alone failed ({kind}): the tiers shown are the plan's uncapped ones; no device was touched"
 RECORD = "fragile_record"               # the counts key the pipeline moves to run.json `fragile` (it is no count)
 _clock = time.monotonic                 # the phase budget's clock (tests replace it)
 
@@ -134,13 +135,15 @@ def _nuclei_slots(ctx) -> int:
     return min(found) if found else 1
 
 
-def cap(guard) -> None:
+def cap(guard) -> str | None:
     """Narrow-only: every device leave_alone from now on (Guard.cap_tiers, audited by the guard); a guard with no such
-    door, or one that raises, changes nothing (no door is called after a skip anyway)."""
+    door, or one that raises, changes nothing (no door is called after a skip anyway). Lane r1 sfh NIT-1: returns None,
+    or CAP_FAILED with the error's type for the caller to record (never silent)."""
     try:
         guard.cap_tiers(LEAVE_ALONE)
-    except Exception:  # broad: fail closed: a cap that raises changes nothing; no door is called after a skip
-        pass
+    except Exception as exc:  # broad: fail closed: a cap that raises changes nothing; no door is called after a skip
+        return CAP_FAILED.format(kind=type(exc).__name__)
+    return None
 
 
 def left_out(guard, reason: str, minutes: int | None) -> dict:
@@ -519,8 +522,8 @@ def run(ctx) -> StageResult:
         return StageResult("skipped", reason=SHADOW)
     minutes = budget_minutes(ctx)
     if minutes is None:
-        cap(guard)
-        return StageResult("skipped", reason=BAD_BUDGET)
+        capped = cap(guard)
+        return StageResult("skipped", reason=BAD_BUDGET if capped is None else f"{BAD_BUDGET} ({capped})")
     if getattr(guard, "tier_sources", None) is None:
         return StageResult("skipped", reason=NO_SOURCES)
     record = guard.tier_record()
