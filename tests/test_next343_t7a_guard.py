@@ -124,6 +124,30 @@ def test_tier_sources_hold_no_site_rules_and_are_frozen(tmp_path):
         sources(tmp_path).mode = "light-only"
 
 
+@pytest.mark.parametrize("naabu", [True, False], ids=["naabu", "nmap"])
+@pytest.mark.parametrize("extras", [(), (8443,)], ids=["no-extra", "site-extra"])
+def test_the_tier_plan_strips_exactly_what_classify_strips(tmp_path, monkeypatch, naabu, extras):
+    """FIX 1 / NEXT 347: the plan judges each device without every port the extra calls may send, the Kubernetes
+    NodePort range included where that call can run (naabu), so a NodePort never takes a mark away here either."""
+    from scanengine import autofragile, rules
+    seen = []
+    real = autofragile.judged_device_records
+
+    def spy(*a, **kw):
+        seen.append(sorted(kw["extra_only"]))
+        return real(*a, **kw)
+    monkeypatch.setattr(autofragile, "judged_device_records", spy)
+    run, _ = write_world(tmp_path)
+    tools = {"echoer": ECHO} | ({"naabu": ECHO} if naabu else {})
+    g = Guard(Ctx(make_scope(["192.0.2.0/24"], fragile=[f"{SITE}/32"]), run, tmp_path / "tpl"),
+              tmp_path / "audit.jsonl", tools, {"echoer": Grammar(positional=target_ip)},
+              tier_sources=sources(tmp_path, ports_extra=extras))
+    handed(g)
+    want = sorted(autofragile.classify_strip_ports(STANDARD, extras, rules.load_layers(RULES, None), naabu))
+    assert seen == [want]
+    assert (30080 in want) is naabu
+
+
 def test_tier_sources_never_turn_the_hypervisor_read_on(tmp_path):
     g = make_guard(tmp_path)
     assert g.hv_on is False

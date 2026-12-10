@@ -611,6 +611,33 @@ def test_a_nodeport_race_failure_names_the_nodeports_not_the_signature_ports(tmp
     assert result.state == "done" and "auto_fragile_fallback" not in result.counts
 
 
+# only what the NodePort call asked is merged: a port outside 30000-32767 (either side of an edge, or a signature
+# port) on a k8s host, or any row for a host the call was not given (site-fragile C, non-k8s E)
+@pytest.mark.parametrize("intensity", [TODAY, SCALE], ids=["today", "scale"])
+@pytest.mark.parametrize("stray", [(A, 8080), (A, 29999), (A, 32768), (A, 502), (C, 30090), (E, 32000)],
+                         ids=["k8s-8080", "k8s-29999", "k8s-32768", "k8s-signature-502", "site-fragile-C",
+                              "non-k8s-E"])
+def test_a_stray_row_in_the_nodeport_file_is_never_confirmed(tmp_path, stray, intensity):
+    guard = k8s_guard(tmp_path)
+    inner = guard.handler
+
+    def handler(tool, args, log):
+        rc = inner(tool, args, log)
+        if tool == "naabu" and NODEPORT_FILE in args:
+            with (tmp_path / NODEPORT_FILE).open("a") as f:
+                f.write(naabu_lines([stray]))
+        return rc
+    guard.handler = handler
+    result = k8s_run(tmp_path, guard, scope=FRAG_SCOPE, intensity=intensity)
+    ip, port = stray
+    assert nodeport_calls(guard) == [(nodeport_argv([A, B]), "naabu-extra-nodeports.log")]
+    for tool, args in guard.calls:
+        if tool == "nmap" and ip in hosts_of(args):
+            assert port not in listed(args), args
+    assert port not in saved(tmp_path).get(ip, [])
+    assert result.counts["nodeport_ports"] == 2 and result.state == "done"   # A's 30080 and B's 31000 only
+
+
 # item 8: the estimate is revised BEFORE the call, from the formula's bound, never the time it took
 @pytest.mark.parametrize("intensity,bound", [(TODAY, 19), (SCALE, 139)], ids=["today", "scale"])
 def test_the_estimate_is_revised_before_the_nodeport_call(tmp_path, intensity, bound):
