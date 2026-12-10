@@ -1014,6 +1014,18 @@ def _symlinked_deny(tmp_path, d):
     return FREE, {}
 
 
+def _hardlinked_deny(tmp_path, d):
+    import os
+    os.link(d / "scope.deny", tmp_path / "other-site.deny")        # one file under two names
+    return FREE, {}
+
+
+def _template_copy_deny(tmp_path, d):
+    from scanengine import onboarding
+    (d / "scope.deny").write_bytes((onboarding.TEMPLATE_DIR / "scope.deny").read_bytes())
+    return FREE, {}
+
+
 def _entries(text):
     return lambda tmp_path, d: (FREE, {"entries": text})
 
@@ -1023,6 +1035,8 @@ REFUSALS = {
     "template site": (_template, 400, "template"),
     "no_deny_list site, deny": (_no_deny_list, 400, NO_DENY_WORDS),
     "symlinked scope.deny": (_symlinked_deny, 400, "not a plain file"),
+    "hardlinked scope.deny": (_hardlinked_deny, 400, "not a plain file"),
+    "template copy of scope.deny": (_template_copy_deny, 400, "replace the template's sample lines by hand first"),
     "host bits": (_entries("198.51.100.7/24"), 400, "has host bits set"),
     "netmask form": (_entries("198.51.100.0/255.255.255.0"), 400, "not an IPv4 address"),
     "hostmask form": (_entries("198.51.100.0/0.0.0.255"), 400, "not an IPv4 address"),
@@ -1300,3 +1314,150 @@ def test_the_add_page_refuses_a_query_it_does_not_take(tmp_path, monkeypatch, qu
     resp = client.get(f"/scans/scope-lists?{query}")
     assert resp.status_code == status
     assert words in unescape(resp.text) and str(tmp_path) not in resp.text and 'name="entries"' not in resp.text
+
+
+# -- G3 fix round 1 (safety review of f2992608) -------------------------------------------------------
+FAKE_ENGINE = 424243                    # a pid the manager is told is a live engine; no process runs
+
+
+def fake_engine(app, monkeypatch, site: str, run_id: str, state: str | None):
+    """A CLI run folder of `site` whose engine.pid names FAKE_ENGINE, and the manager's one identity
+    check answering True for it: no process with an engine's command line exists (builder-pitfalls)."""
+    from app.manager import ScanManager
+    from scanengine.run import RunState, StageState
+    monkeypatch.setattr(ScanManager, "_engine_identity", staticmethod(lambda pid: pid == FAKE_ENGINE))
+    run_dir = app.state.manager.runs_root / site / run_id
+    run_dir.mkdir(parents=True)
+    (run_dir / "engine.pid").write_text(f"{FAKE_ENGINE}\n")
+    if state is not None:
+        RunState(id=run_id, range="198.51.100.0/29", profile="quick", started="2026-12-09T21:00:00+05:30",
+                 scanner_ip="198.51.100.6", privileged=False, state=state, site=site, engagement=None,
+                 scope_sha256=None, stages={"discover": StageState(state="running")}, tools={}).save(run_dir)
+
+
+def _console_lab_and_cli_free(app, monkeypatch):
+    app.state.manager.start(ScanRequest(site=SITE, engagement=EID, range=RANGE, profile="quick",
+                                        stages=["discover"], baseline=False))
+    fake_engine(app, monkeypatch, FREE, "20261209_210000", "running")
+
+
+def _cli_lab_and_cli_free_starting(app, monkeypatch):
+    fake_engine(app, monkeypatch, SITE, "20261209_205900", "running")
+    fake_engine(app, monkeypatch, FREE, "20261209_210000", None)       # engine.pid, no run.json yet
+
+
+def _cli_lab_and_cli_free(app, monkeypatch):
+    fake_engine(app, monkeypatch, SITE, "20261209_205900", "running")
+    fake_engine(app, monkeypatch, FREE, "20261209_210000", "running")
+
+
+def _cli_free_run_json_not_running(app, monkeypatch):
+    fake_engine(app, monkeypatch, FREE, "20261209_210000", "finished")   # whatever run.json says
+
+
+def _cli_free_holds_the_site_lock(app, monkeypatch):
+    from scanengine.sitelock import acquire
+    return acquire(app.state.manager.runs_root / FREE, shared=True)     # cli.py takes it before engine.pid
+
+
+@pytest.mark.parametrize("busy", [_console_lab_and_cli_free, _cli_lab_and_cli_free_starting, _cli_lab_and_cli_free,
+                                  _cli_free_run_json_not_running, _cli_free_holds_the_site_lock])
+def test_a_scan_of_this_site_is_seen_whatever_else_runs(tmp_path, monkeypatch, busy):
+    """r1 MF1: every live run of this site counts, not the first one the manager finds: the console's own run of
+    another site, or a second CLI run, never hides a CLI run of this one; nor does a run.json that is not (yet)
+    `running` over a live engine; nor a CLI run still before its engine.pid (it holds the site lock shared)."""
+    app, launcher, client, d = build_free(tmp_path, monkeypatch)
+    before = scope_bytes(d)
+    held = busy(app, monkeypatch)
+    try:
+        resp = post_list(client, app)
+    finally:
+        if held is not None:
+            held.release()
+        for proc in launcher.procs:
+            proc.finish()
+    assert resp.status_code == 409, resp.text
+    assert RUNNING_WORDS in unescape(resp.text)
+    assert scope_bytes(d) == before
+
+
+def _hand_edit_after_the_replace(monkeypatch, d):
+    from scanengine import onboarding
+    real = onboarding._replace_text
+
+    def replace_then_hand_edit(f, text):
+        real(f, text)
+        with open(f, "a", encoding="utf-8") as out:
+            out.write("203.0.113.9/32\n")                 # the operator's own line, written that instant
+
+    monkeypatch.setattr(onboarding, "_replace_text", replace_then_hand_edit)
+
+
+def _hand_edit_then_audit_fails(monkeypatch, d):
+    from scanengine import auditlog
+
+    def broken(path, record):
+        with open(d / "scope.deny", "a", encoding="utf-8") as out:
+            out.write("203.0.113.9/32\n")
+        raise OSError(28, "No space left on device (test)", str(path))
+
+    monkeypatch.setattr(auditlog, "append", broken)
+
+
+@pytest.mark.parametrize("race", [_hand_edit_after_the_replace, _hand_edit_then_audit_fails])
+def test_a_hand_edit_during_the_append_is_never_undone(tmp_path, monkeypatch, race):
+    """r1 minor 3: the old bytes go back only over exactly what this edit wrote; a file someone else changed
+    meanwhile is left as it is, and the page says so (never "nothing was changed")."""
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    race(monkeypatch, d)
+    resp = post_list(client, app)
+    assert resp.status_code == 500
+    page = unescape(resp.text)
+    assert "changed while it was being written" in page and NOT_WRITTEN_WORDS not in page
+    assert b"203.0.113.9/32\n" in (d / "scope.deny").read_bytes()
+    assert str(tmp_path) not in resp.text
+
+
+def test_a_long_list_costs_a_bounded_number_of_network_comparisons(tmp_path, monkeypatch):
+    """r1 minor 4: the checks under the manager's lock are not quadratic in the list (3000 entries: no more than a
+    few thousand subnet comparisons, where the pairwise check made millions)."""
+    import ipaddress
+    many = "".join(f"10.{i // 250}.{i % 250}.0/24\n" for i in range(3000))
+    app, _, client, d = build_free(tmp_path, monkeypatch, {**FREE_FILES, "scope.deny": many})
+    calls = [0]
+    real = ipaddress.IPv4Network.subnet_of
+
+    def counted(self, other):
+        calls[0] += 1
+        return real(self, other)
+
+    monkeypatch.setattr(ipaddress.IPv4Network, "subnet_of", counted)
+    entries = ",".join(f"198.51.100.{i}" for i in range(100, 164))
+    assert post_list(client, app, entries=entries).status_code == 303
+    assert calls[0] < 20_000, calls[0]
+    assert (d / "scope.deny").read_bytes().startswith(many.encode())
+
+
+def test_a_refusal_page_names_the_page_its_link_opens(tmp_path, monkeypatch):
+    """r1 nit 5: a named refusal links back to the scope lists page and says so; an unnamed one to the new scan page."""
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    named = post_list(client, app, entries="2001:db8::1").text
+    assert f'href="/scans/scope-lists?site={FREE}"' in named and "scope lists page" in named
+    assert "new scan page" not in named
+    unnamed = post_list(client, app, name="Free_Site").text
+    assert 'href="/scans/new"' in unnamed and "new scan page" in unnamed
+
+
+def test_the_audit_line_says_who_where_and_the_scope_hash_after_the_write(tmp_path, monkeypatch):
+    """r1 nit 8: by_user and on_host as the acknowledgement's audit line has them, and the scope hash after the
+    write, so a later scope_sha256 change can be traced to this line."""
+    import socket
+    from scanengine import authorisation
+    from scanengine.site import scope_sha256
+    monkeypatch.setattr(authorisation, "_this_user", lambda: "operator")
+    monkeypatch.setattr(socket, "gethostname", lambda: "scanner-1.example.com")
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    assert post_list(client, app).status_code == 303
+    (record,) = [r for r in audit_records(tmp_path) if r.get("event") == "scope_list_added"]
+    assert record["by_user"] == "operator" and record["on_host"] == "scanner-1.example.com"
+    assert record["scope_sha256"] == scope_sha256(d)
