@@ -14,6 +14,7 @@ import os
 import re
 import socket
 import subprocess
+import time
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
@@ -122,9 +123,10 @@ def on(wire, monkeypatch):  # noqa: F811 (the T7b fixture, imported)
     return wire
 
 
-def run_pipeline(tmp_path, g, world=None, oui_table=None, n=None, budget_s=None):
+def run_pipeline(tmp_path, g, world=None, oui_table=None, n=None, budget_s=None, parallel=1):
     """A standard run through the real pipeline (fake stages before `fragile`, as test_fragile_pipeline does; the
-    ports stage writes the world), the real `fragile` stage, one device at a time under the shared fake clock."""
+    ports stage writes the world), the real `fragile` stage, one device at a time under the shared fake clock
+    (`parallel` None: the shipped default, fragile.PARALLEL_DEFAULT devices at a time)."""
     n = len(DEVICES) if n is None else n
 
     def ports(ctx):
@@ -134,7 +136,7 @@ def run_pipeline(tmp_path, g, world=None, oui_table=None, n=None, budget_s=None)
            **{s: (lambda ctx: StageResult("done")) for s in ("versions", "smb", "web", "login", "tls", "ssh", "wazuh")},
            "fragile": fragile.run}
     ctx = replace(make_ctx(g.ctx.run_dir, guard=g, scope=g.ctx.scope), config_dir=REPO / "config",
-                  intensity=replace(helpers.TODAY, fragile_devices_parallel=1), time_budget_s=budget_s)
+                  intensity=replace(helpers.TODAY, fragile_devices_parallel=parallel), time_budget_s=budget_s)
     state = RunState(id="r", range="192.0.2.0/24", profile="standard", started="2026-12-04T00:00:00+05:30",
                      scanner_ip="192.0.2.6", privileged=False,
                      stages={s: StageState() for s in ("discover", "ports", "ssh", "fragile", "wazuh", "analyse")})
@@ -470,13 +472,17 @@ def test_a2_promotion_a_unifi_protect_title_does_not_promote_and_does_not_hold_t
 
 
 # --- A3: the health stop (§3, Ruling 2; T11 spec review SHOULD-8) ------------------------------------------------------------
-def run_t7b_world(tmp_path, on, checks):
+def run_t7b_world(tmp_path, on, checks, parallel=1, setup=None):
     """The T7b world (PAN and PAN2: Palo Alto, templates fit; FW, ZYX, DRAY, a camera, a router) through the real
-    pipeline and stage, PAN's port 443 check seconds from `checks` (its two baseline samples, then each later check)."""
+    pipeline and stage, PAN's port 443 check seconds from `checks` (its two baseline samples, then each later check);
+    `setup(g)` runs on the guard before the run."""
     g = wire_calls(t7b.make(tmp_path))
-    on["seq"][(PAN, 443)] = list(checks)
+    if checks:
+        on["seq"][(PAN, 443)] = list(checks)
+    if setup is not None:
+        setup(g)
     state = run_pipeline(tmp_path, g, world=lambda tp: t7b.make(tp), oui_table={t7b.PFX[k]: v for k, v in t7b.V.items()},
-                         n=len(t7b.DEVICES))
+                         n=len(t7b.DEVICES), parallel=parallel)
     assert state.stages["fragile"].state in ("done", "partial"), state.stages["fragile"]
     assert on["escaped"] == []
     return g, state, audit(g.audit_path)
@@ -540,6 +546,101 @@ def test_a3_the_health_rule_on_the_wire(tmp_path, on, base, seconds, verdict):
     assert [x for x in lines if x.get("result") == "REFUSED" and x.get("tool") == guard_mod.HEALTH
             and _names(x, PAN2) and "run-wide stop: same maker" in x.get("reason", "")]
     assert not [x for x in lines if x.get("tool") == guard_mod.TIERNUCLEI and _names(x, PAN2)]
+
+
+def silent_after_its_call(on, ip=PAN):
+    """A `setup`: once `ip`'s first tier nuclei call has run, every port check of `ip` fails and its ping exits 1, so its
+    final check finds it stopped answering entirely (healthjudge.ENTIRELY: the run-wide stop RUN_HALT_SILENT)."""
+    def setup(g):
+        run = g._run
+
+        def during():
+            if any(f"://{ip}:" in a for a in g.runs[-1]["argv"]):
+                for port in next(ps for x, _, ps in t7b.DEVICES if x == ip):
+                    on["check"][(ip, port)] = None
+                on["silent"] = True
+        g.during = during
+
+        def ping_lost(tool, args, argv, *a, **k):
+            rc = run(tool, args, argv, *a, **k)
+            return 1 if tool == "ping" and on.get("silent") and ip in argv else rc
+        g._run = ping_lost
+    return setup
+
+
+def test_a3_one_device_silent_entirely_stops_every_later_step_end_to_end(tmp_path, on):
+    """Tests review r1 MINOR-1, through the real pipeline, stage and Guard: PAN's final check is lost on every port and
+    the ping, so the guard sets the run-wide stop RUN_HALT_SILENT; PAN2 (next in the plan) gets no tier nuclei call and
+    (safety final MINOR-2) no baseline either: its health door line is REFUSED with RUN_HALT_SILENT, not "same maker"
+    (PAN was never health-stopped), and its record says why."""
+    g, state, lines = run_t7b_world(tmp_path, on, [], setup=silent_after_its_call(on))
+    final = [x for x in lines if x.get("result") == "FINAL" and PAN in (x.get("device") or [])]
+    assert [x["verdict"] for x in final] == [healthjudge.ENTIRELY] and g._run_halt == guard_mod.RUN_HALT_SILENT
+    assert PAN not in g._health_stopped and nuclei_on(lines, PAN) and nuclei_on(lines, PAN2) == []
+    assert [(t, s) for t, _, s in allowed_on(lines, PAN2) if t != "lightread"] == []
+    refused = [x for x in lines if x.get("result") == "REFUSED" and _names(x, PAN2) and x.get("tool") in TIER_DOORS]
+    assert refused and {x["reason"] for x in refused} == {guard_mod.RUN_HALT_SILENT}
+    pan2 = record(state, PAN2)
+    assert "baseline" not in pan2["steps_run"] and "templates" not in pan2["steps_run"]
+    assert any(guard_mod.RUN_HALT_SILENT in (s["reason"] or "") for s in pan2["steps_skipped"]), pan2["steps_skipped"]
+
+
+def watch_gates(g) -> list:
+    """Each door gate that let a step on (the health door's, the tier door's: both under the guard's lock), with the
+    guard's stop state read at that very moment, under the same lock: (gate, ip, port, run-wide stop, health-stopped)."""
+    seen = []
+    for name in ("_health_gate", "_tier_gate"):
+        real = getattr(g, name)
+
+        def gate(ip, port, *a, _real=real, _name=name, **k):
+            out = _real(ip, port, *a, **k)
+            seen.append((_name, ip, port, g._run_halt, frozenset(g._health_stopped)))
+            return out
+        setattr(g, name, gate)
+    return seen
+
+
+@pytest.mark.parametrize("how", ["health-stop", "silent-entirely"])
+def test_a3_the_stops_hold_at_the_default_parallel_whatever_the_order(tmp_path, monkeypatch, on, how):
+    """Tests review r1 MINOR-4: the shipped fragile_devices_parallel (fragile.PARALLEL_DEFAULT, 8 devices at a time), not
+    one at a time: PAN's health stop (one failed check) or PAN going silent entirely, with the other workers beside it.
+    No gate lets a new step on (baseline, check or tier call; final checks are owed, so not counted) once the stop that
+    covers its device is set: the run-wide stop for every device, the health stop for PAN's family (PAN, PAN2: same
+    maker). Each gate's state is read under the guard's own lock, the one its decision was made under. PAN2's worker
+    waits (real time, at most 5 s) for PAN's stop before its baseline, so the stop is certain to come first for it (not
+    vacuous); every other device runs in whatever order the workers take."""
+    seen, widths = [], []
+    real = fragile._parallel
+    monkeypatch.setattr(fragile, "_parallel", lambda ctx: widths.append(real(ctx)) or widths[-1])
+
+    def setup(g):
+        seen.append(watch_gates(g))
+        if how == "silent-entirely":
+            silent_after_its_call(on)(g)
+        baseline = g.baseline
+
+        def after_the_stop(ip, port):
+            if ip == PAN2:
+                end = time.monotonic() + 5
+                while PAN not in g._health_stopped and g._run_halt is None and time.monotonic() < end:
+                    time.sleep(0.005)
+            return baseline(ip, port)
+        g.baseline = after_the_stop
+    checks = [0.02, 0.02, None] if how == "health-stop" else []
+    g, state, lines = run_t7b_world(tmp_path, on, checks, parallel=None, setup=setup)
+    assert fragile.PARALLEL_DEFAULT == 8 and set(widths) == {8}
+    gates = seen[0]
+    assert PAN in {ip for _, ip, port, _, _ in gates if port is not None}
+    assert [x for x in lines if x.get("result") == "REFUSED" and _names(x, PAN2) and "run-wide stop" in x.get("reason", "")]
+    family = {PAN, PAN2}
+    if how == "health-stop":
+        assert PAN in g._health_stopped and nuclei_on(lines, PAN) == []
+        late = [x for x in gates if x[2] is not None and x[1] in family and PAN in x[4]]
+    else:
+        assert g._run_halt == guard_mod.RUN_HALT_SILENT and nuclei_on(lines, PAN)
+        late = [x for x in gates if x[2] is not None and x[3] is not None]
+    assert late == [], late
+    assert on["escaped"] == []
 
 
 # --- A0: the safety argument itself (T11 spec review MUST-3): no mode, or leave-alone, touches nothing new --------------------
