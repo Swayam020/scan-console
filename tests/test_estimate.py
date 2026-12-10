@@ -657,7 +657,7 @@ def test_tls_rounds_ignored_when_unusable_or_sequential():
         assert estimate("tls", {"targets": 16} | bad, SCALE) == 120
 
 
-def _seen_inputs(monkeypatch, run, name, intensity, names=()):
+def _seen_inputs(monkeypatch, run, name, intensity, names=(), tools=None):
     seen = {}
     real = pipeline.estimate
 
@@ -669,7 +669,7 @@ def _seen_inputs(monkeypatch, run, name, intensity, names=()):
            "ports": lambda c: StageResult("done", counts={"hosts": 3, "with_open": 3}),
            name: lambda c: StageResult("done", counts={})}
     state = run_pipeline(new_state(["discover", "ports", name]),
-                         make_ctx(run, intensity=intensity, profile={"nuclei": True}, names=names),
+                         make_ctx(run, intensity=intensity, profile={"nuclei": True}, names=names, tools=tools),
                          {}, reg)
     return seen[name], state.stages[name].counts
 
@@ -1009,6 +1009,9 @@ def test_every_model_estimates_the_same_before_and_after_the_ceiling_clamp(stage
 
 # --- NEXT 345 T8: the web stage's probe-only httpx call is billed at the measured httpx rate -------------------
 from scanengine.estimate import HTTPX_S_PER_URL                     # noqa: E402
+from helpers import tool_infos                                       # noqa: E402
+
+HTTPX_TOOLS = tool_infos("nuclei", "httpx")
 
 WEB_PATHS = [{"services": 14, "web_split": True},                                    # services formula, scale
              {"services": 14, "web_split": True, "device_urls": [3, 3, 3, 1, 1, 1, 1, 1]},   # per device
@@ -1044,7 +1047,8 @@ def test_345_t8_pipeline_counts_the_bare_probe_only_urls(tmp_path, monkeypatch):
     ports = {ip: [{"port": p["port"], "proto": "tcp"} for p in v["ports"]] for ip, v in versions.items()}
     ports["192.0.2.2"] = [{"port": 80, "proto": "tcp"}, {"port": 9000, "proto": "tcp"}]
     names = (("app.example.com", ("198.51.100.7",)),)
-    cin, counts = _seen_inputs(monkeypatch, _planted(tmp_path, ports, versions), "web", SCALE, names=names)
+    cin, counts = _seen_inputs(monkeypatch, _planted(tmp_path, ports, versions), "web", SCALE, names=names,
+                               tools=HTTPX_TOOLS)
     assert cin["probe_only"] == 2
     assert counts["estimate_s"] == estimate("web", cin, SCALE)
     assert counts["estimate_s"] == estimate("web", {k: v for k, v in cin.items() if k != "probe_only"}, SCALE) \
@@ -1054,6 +1058,28 @@ def test_345_t8_pipeline_counts_the_bare_probe_only_urls(tmp_path, monkeypatch):
 def test_345_t8_pipeline_with_no_probe_only_url_bills_todays_numbers(tmp_path, monkeypatch):
     versions = {"192.0.2.1": {"ports": [WEB(80), WEB(8080)]}}
     ports = {"192.0.2.1": [{"port": 80, "proto": "tcp"}, {"port": 8080, "proto": "tcp"}]}
-    cin, counts = _seen_inputs(monkeypatch, _planted(tmp_path, ports, versions), "web", SCALE)
+    cin, counts = _seen_inputs(monkeypatch, _planted(tmp_path, ports, versions), "web", SCALE, tools=HTTPX_TOOLS)
     assert cin["probe_only"] == 0
     assert counts["estimate_s"] == estimate("web", {k: v for k, v in cin.items() if k != "probe_only"}, SCALE)
+
+
+PROBE_ROW = lambda n, svc: {"port": n, "proto": "tcp", "service": svc, "scripts": {}, "product": ""}  # noqa: E731
+
+
+@pytest.mark.parametrize("tools", [None, tool_infos("nuclei"), tool_infos("nuclei", rejected=("httpx",))],
+                         ids=["no tools", "no httpx", "httpx rejected"])
+def test_345_r1_pipeline_bills_no_probe_only_url_without_a_usable_httpx(tmp_path, monkeypatch, tools):
+    """r1 (safety minor 3, hunter #7): web.run makes no probe call without a usable httpx, so none is billed."""
+    versions = {"192.0.2.1": {"ports": [PROBE_ROW(80, "http"), PROBE_ROW(9000, "cslistener")]}}
+    ports = {"192.0.2.1": [{"port": 80, "proto": "tcp"}, {"port": 9000, "proto": "tcp"}]}
+    cin, _counts = _seen_inputs(monkeypatch, _planted(tmp_path, ports, versions), "web", SCALE, tools=tools)
+    assert cin["probe_only"] == 0
+
+
+def test_345_r1_pipeline_bills_no_probe_only_url_for_a_host_with_an_unconfirmed_port(tmp_path, monkeypatch):
+    """r1 (pr-test-analyzer G1): the estimate reads ports.json WITH its unconfirmed rows, as web.run does (spec 2c)."""
+    versions = {"192.0.2.1": {"ports": [PROBE_ROW(80, "http"), PROBE_ROW(9000, "cslistener")]}}
+    ports = {"192.0.2.1": [{"port": 80, "proto": "tcp"}, {"port": 9000, "proto": "tcp"},
+                           {"port": 22, "proto": "tcp", "unconfirmed": True}]}
+    cin, _counts = _seen_inputs(monkeypatch, _planted(tmp_path, ports, versions), "web", SCALE, tools=HTTPX_TOOLS)
+    assert cin["probe_only"] == 0

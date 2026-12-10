@@ -27,11 +27,12 @@ still gets httpx. Without httpx, nuclei runs on the candidates as in M1. Fragile
 web probe of any kind.
 
 NEXT 345 (spec 345 v2): httpx also asks, in a call of its own after today's (`probe_only`, httpx-probe.json under
-PROBE_TIMEOUT), every open, confirmed tcp port of a host -sV answered for that today's rule did not pick, nmap did not
-identify as a listed non-web protocol (NON_WEB_SERVICES with a product), and no never-read list names (NO_HTTP_PORTS,
-NEVER_SERVICES); a host with an unconfirmed port, or reached only through a name, gets none. An answer is matched by
-(address, port), so nuclei gets the scheme httpx answered on, and its row joins httpx.json for every later reader. That
-call timing out or exiting non-zero never fails the stage: the counts say so and today's answers stand.
+PROBE_TIMEOUT; cut into more calls, httpx-probe-2.json ..., only past PROBE_ARGV_BYTES of -u arguments), every open,
+confirmed tcp port of a host -sV answered for that today's rule did not pick, nmap did not identify as a listed
+non-web protocol (NON_WEB_SERVICES with a product), and no never-read list names (NO_HTTP_PORTS, NEVER_SERVICES);
+a host with an unconfirmed port, or reached only through a name, gets none. An answer is matched by (address, port),
+so nuclei gets the scheme httpx answered on, and its row joins httpx.json for every later reader. That call timing
+out or exiting non-zero never fails the stage: the counts say so and today's answers stand.
 Without httpx the probe-only URLs are dropped, never handed to nuclei.
 
 A run that named hosts (its scope carries the addresses those names resolved to) probes each of
@@ -126,6 +127,10 @@ NUCLEI_TIMEOUT = 120 * 60
 # NEXT 345: the probe-only call's own ceiling (spec 345 rule 4, PEN: Q 20 min DEFAULT, P11 measures) and its files
 PROBE_TIMEOUT = 20 * 60
 PROBE_JSON, PROBE_LOG = "httpx-probe.json", "httpx-probe.log"
+# 345 r1 (safety minor 1): httpx takes its targets as -u arguments only (the grammar has no list file), so the probe
+# list is cut into calls whose -u argv stays under this many bytes: Linux's ARG_MAX (2 MiB on a default 8 MiB stack)
+# also holds the environment and the guard's flags. ~12,000 URLs a call; an all-ports host needs six calls.
+PROBE_ARGV_BYTES = 512 * 1024
 # NEXT 345 (review MF-1): the ports a probe-only URL never asks. A frozen copy, because this module may not import the
 # tiers module (tests/test_next343_tiers.py pins who may): its FIXED_NEVER_PORTS and OT_MEDICAL_PORTS, 5357 (today's own
 # skip) and every port of the built-in printer, camera, OT/ICS and medical port signatures of config/rules.yml (37777).
@@ -232,7 +237,7 @@ def _host_probe_urls(ip: str, entry, rows) -> list[str]:
     for r in vrows:
         if _tcp(r):
             by_port.setdefault(r["port"], r)
-    urls: list[str] = []
+    urls: dict[str, None] = {}       # 345 r1 (safety minor 1): ordered set, one URL per port in ports.json order
     for r in prows:
         port = r["port"]
         if not _tcp(r) or port in picked or port in never or _not_web(by_port.get(port)):
@@ -240,10 +245,8 @@ def _host_probe_urls(ip: str, entry, rows) -> list[str]:
         v = by_port.get(port)        # 2h: no row for a port -sV answered the host for: asked, http
         svc, scripts = (_name(v), v["scripts"]) if v is not None else ("", {})
         tls = "ssl-cert" in scripts or "https" in svc or svc.startswith("ssl")      # today's scheme test
-        url = f"{'https' if tls else 'http'}://{ip}:{port}"
-        if url not in urls:
-            urls.append(url)
-    return urls
+        urls.setdefault(f"{'https' if tls else 'http'}://{ip}:{port}")
+    return list(urls)
 
 
 def probe_only(versions: dict | None, ports: dict | None) -> list[tuple[str, str]]:
@@ -772,66 +775,115 @@ def _recall_after(guard, tool: str, items, ip_of, args_of, log: str, started: fl
         return None, kept, True
 
 
-def _probe_once(ctx: StageContext, urls: list[str], counts: dict) -> tuple[int | None, bool]:
-    """The probe call, and its ONE re-call after the quiet race (624d1, as today's calls). (rc, made): rc None when the
-    guard killed it at PROBE_TIMEOUT; made False when the race left nothing to ask. A refusal (other than the race) and
-    a Stop propagate to the caller."""
+def _argv_bytes(args: list[str]) -> int:
+    """What these arguments take of ARG_MAX: each string, its NUL and its argv pointer."""
+    return sum(len(a.encode()) + 1 + 8 for a in args)
+
+
+def _probe_chunks(urls: list[str]) -> list[list[str]]:
+    """345 r1 (safety minor 1): the probe list cut, in order, into lists whose -u argv fits PROBE_ARGV_BYTES."""
+    chunks: list[list[str]] = []
+    size = PROBE_ARGV_BYTES          # a full "previous chunk": the first URL starts one
+    for url in urls:
+        need = _argv_bytes(["-u", url])
+        if size + need > PROBE_ARGV_BYTES:
+            chunks.append([])
+            size = 0
+        chunks[-1].append(url)
+        size += need
+    return chunks
+
+
+def _probe_files(k: int) -> tuple[str, str]:
+    """The k-th probe call's own -o file and log (k from 0): the first keeps PROBE_JSON / PROBE_LOG."""
+    if k == 0:
+        return PROBE_JSON, PROBE_LOG
+    return f"httpx-probe-{k + 1}.json", f"httpx-probe-{k + 1}.log"
+
+
+def _probe_once(ctx: StageContext, urls: list[str], counts: dict, out: str, log: str,
+                timeout: float) -> tuple[int | None, list[str], bool]:
+    """One probe call, and its ONE re-call after the quiet race (624d1, as today's calls). (rc, sent, made): rc None
+    when the guard killed it at `timeout`; `sent` the URLs the call that ran was handed (the re-call's own list after
+    a race); made False when the race left nothing to ask. A refusal (other than the race) and a Stop propagate to
+    the caller."""
     def args_of(items: list[str]) -> list[str]:
-        return [a for url in items for a in ("-u", url)] + [*HTTPX_FLAGS, "-o", PROBE_JSON]
+        return [a for url in items for a in ("-u", url)] + [*HTTPX_FLAGS, "-o", out]
     started = time.monotonic()
     try:
-        return ctx.guard.call("httpx", args_of(urls), PROBE_LOG, timeout=PROBE_TIMEOUT), True
+        return ctx.guard.call("httpx", args_of(urls), log, timeout=timeout), urls, True
     except QuietRefused:
-        rc, _kept, made = _recall_after(ctx.guard, "httpx", urls, _url_ip, args_of, PROBE_LOG, started,
-                                        PROBE_TIMEOUT, lambda rows: note_not_checked(counts, rows))
-        return rc, made
+        return _recall_after(ctx.guard, "httpx", urls, _url_ip, args_of, log, started, timeout,
+                             lambda rows: note_not_checked(counts, rows))
     except subprocess.TimeoutExpired:
-        return None, True
+        return None, urls, True
 
 
-def _probe_httpx(ctx: StageContext, probe: list[tuple[str, str]], counts: dict) -> list[tuple[str, dict]]:
-    """NEXT 345 (spec rule 4, review MF-3): the probe-only URLs' own httpx call, after today's, under PROBE_TIMEOUT;
-    returns (the URL nuclei gets, the row as httpx wrote it) for each asked socket it answered. A timeout, a
-    non-zero exit never fails the stage: counts get `probe_only_failed` (fixed words) and no row of that call's
-    file is used. A Stop, and a guard refusal other than the quiet race, propagate as at today's calls."""
-    counts |= {"probe_only": len(probe), "probe_only_answered": 0}
+def _probe_httpx(ctx: StageContext, probe: list[tuple[str, str]],
+                 counts: dict) -> tuple[list[tuple[str, dict]], int]:
+    """NEXT 345 (spec rule 4, review MF-3): the probe-only URLs' own httpx call(s), after today's, all under the one
+    PROBE_TIMEOUT; returns (the URL nuclei gets, the row as httpx wrote it) for each asked socket that answered, and
+    how many lines of the probe files came to nothing (unreadable, or a row that answers no asked socket). A timeout
+    or a non-zero exit never fails the stage: counts get `probe_only_failed` (fixed words), no row of that call's
+    file is used and no later call is made. `probe_only` counts the URLs really handed to httpx (after the quiet
+    filter and the race). A Stop, and a guard refusal other than the quiet race, propagate as at today's calls."""
+    counts |= {"probe_only": 0, "probe_only_answered": 0}
     urls, rows = without_quiet(ctx.guard, [url for _ip, url in probe], ip_of=_url_ip)
     note_not_checked(counts, rows)
-    if not urls:
-        return []
-    # a refusal other than the quiet race propagates, as at today's calls (tests/test_selffix_wiring.py pins the
-    # stage's refusal handlers: no new broad one)
-    rc, made = _probe_once(ctx, urls, counts)
-    if not made:
-        return []
-    if rc is None or rc != 0:
-        counts["probe_only_failed"] = timeout_reason(PROBE_TIMEOUT) if rc is None else f"httpx exited {rc}"
-        return []
-    got = _probe_answers(ctx.run_dir / PROBE_JSON, urls)
+    got: list[tuple[str, dict]] = []
+    dropped = 0
+    started = time.monotonic()
+    for k, chunk in enumerate(_probe_chunks(urls)):
+        out, log = _probe_files(k)
+        left = PROBE_TIMEOUT if k == 0 else recall_left(started, PROBE_TIMEOUT)
+        if left < RECALL_FLOOR:        # the one deadline is (nearly) spent: the rest is not asked
+            counts["probe_only_failed"] = timeout_reason(PROBE_TIMEOUT)
+            break
+        # 345 r1 (hunter #8): httpx writes no -o file when nothing answers, so a file left by an earlier attempt
+        # must never be read as this call's answers
+        (ctx.run_dir / out).unlink(missing_ok=True)
+        # a refusal other than the quiet race propagates, as at today's calls (tests/test_selffix_wiring.py pins the
+        # stage's refusal handlers: no new broad one)
+        rc, sent, made = _probe_once(ctx, chunk, counts, out, log, left)
+        if not made:
+            continue
+        counts["probe_only"] += len(sent)
+        if rc is None or rc != 0:
+            counts["probe_only_failed"] = timeout_reason(PROBE_TIMEOUT) if rc is None else f"httpx exited {rc}"
+            break
+        answers, lost = _probe_answers(ctx.run_dir / out, sent)
+        got += answers
+        dropped += lost
     counts["probe_only_answered"] = len(got)
-    return got
+    return got, dropped
 
 
-def _probe_answers(path: Path, asked: list[str]) -> list[tuple[str, dict]]:
+def _probe_answers(path: Path, asked: list[str]) -> tuple[list[tuple[str, dict]], int]:
     """Spec 345 rule 5 (review MF-2): the rows of the probe file that answer an asked socket, matched by (address,
     port), not by URL: httpx tries https, then http, and writes the scheme that answered, which is the scheme of the
     URL nuclei gets (<scheme>://<ip>:<port>). One row per socket (the first), as httpx wrote it; a row whose url does
-    not name that same socket and scheme is not used (fail closed)."""
+    not name that same socket and scheme is not used (fail closed). Also returns how many lines came to nothing:
+    httpx_pairs' unreadable lines and dropped rows, and every row not used here (345 r1, hunter #1 and #2)."""
     want = {sock for url in asked if (sock := _socket(url)) is not None}
     out, seen = [], set()
-    for row, raw in httpx_pairs(path)[0]:
+    pairs, dropped = httpx_pairs(path)
+    for row, raw in pairs:
         sock = (row["ip"], row["port"])
         if sock in want and sock not in seen and _url_names(raw.get("url"), row):
             seen.add(sock)
             out.append((f"{row['scheme']}://{row['ip']}:{row['port']}", raw))
-    return out
+        else:
+            dropped += 1
+    return out, dropped
 
 
 def _url_names(url, row: dict) -> bool:
-    """The row's own url names the socket and scheme httpx_pairs read from it."""
+    """The row's own url names the socket and scheme httpx_pairs read from it; a url with no port names its scheme's
+    default one, as _socket reads a URL (345 r1, hunter #2: https://ip for an answer on 443)."""
     try:
         parts = urlsplit(url) if isinstance(url, str) else None
-        return parts is not None and (parts.scheme, parts.hostname, parts.port) == (
+        return parts is not None and (parts.scheme, parts.hostname,
+                                      parts.port or webcarry._DEFAULT_PORT.get(parts.scheme)) == (
             row["scheme"], row["ip"], row["port"])
     except ValueError:
         return False
@@ -964,7 +1016,7 @@ def run(ctx: StageContext) -> StageResult:
             if rc != 0:
                 return StageResult("failed", reason=f"httpx exited {rc}", counts=counts)
             name_files.append((nm, ctx.run_dir / f"httpx-{nm}.json", probes))
-        probe_got = _probe_httpx(ctx, probe, counts) if probe else []      # NEXT 345: after today's calls
+        probe_got, probe_lost = _probe_httpx(ctx, probe, counts) if probe else ([], 0)   # NEXT 345: after today's
         unparsed = (_merge_httpx(ctx.run_dir, name_files) if name_files
                     else jsonl(ctx.run_dir / "httpx.json")[1])
         _append_probe_rows(ctx.run_dir, [raw for _url, raw in probe_got])
@@ -974,13 +1026,17 @@ def run(ctx: StageContext) -> StageResult:
         for r, _raw in rows:
             tech_of.setdefault(f"{r['scheme']}://{r['ip']}:{r['port']}", set()).update(r["tech"])
         plain_urls = [u for u in plain_urls if u in answered]  # nuclei only where httpx got a reply
-        plain_urls += [url for url, _raw in probe_got if url not in plain_urls]    # NEXT 345: at httpx's scheme
+        have = set(plain_urls)       # NEXT 345: at httpx's scheme (a set: r1 safety minor 1)
+        for url, _raw in probe_got:
+            if url not in have:
+                have.add(url)
+                plain_urls.append(url)
         for nm, path, probes in name_files:   # a name's call answers for its own URLs only
             got = _name_answered(path, probes)
             if got:
                 confirmed[nm] = got
         name_services = sum(len(v) for v in confirmed.values())
-        counts |= {"confirmed": len(plain_urls) + name_services, "unparsed": unparsed}
+        counts |= {"confirmed": len(plain_urls) + name_services, "unparsed": unparsed + probe_lost}
         if dropped:      # a line httpx wrote that is no web service to the rest of the run
             counts["httpx_rows_dropped"] = dropped  # only when non-zero, like agents_lines_dropped
         if name_run:

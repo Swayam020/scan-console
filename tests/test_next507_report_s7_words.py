@@ -230,8 +230,24 @@ def test_every_count_the_engine_writes_has_a_client_label_or_is_deliberately_hid
                 "hv_cleared hv_confirmed hv_error hv_skipped hv_estimate_s hv_reads_s carried_from carried_findings "
                 "carried_web_findings carried_other_findings templates_version gave_up_hosts actual_s estimate_s "
                 "estimate_first_s estimate_revised "
-                "cache_checked cache_not_answering").split():
+                "cache_checked cache_not_answering "
+                "probe_only probe_only_answered probe_only_failed").split():      # NEXT 345 r1 (hunter #4)
         assert key in keys, key
+
+
+def test_345_the_probe_only_counts_read_in_client_words():
+    """NEXT 345 r1 (hunter #4): the web stage's probe of the other open ports says what it asked and found, and a
+    probe that timed out says so on the main report; a tool's own exit text stays in Appendix J."""
+    from scanengine.report import count_cell
+    from scanengine.stages import timeout_reason
+    from scanengine.stages.web import PROBE_TIMEOUT
+    assert count_cell("probe_only", 3, "web") == "3 other open ports asked for a web page"
+    assert count_cell("probe_only", 1, "web") == "1 other open port asked for a web page"
+    assert count_cell("probe_only_answered", 2, "web") == "2 other open ports answering as a web page"
+    assert count_cell("probe_only_failed", timeout_reason(PROBE_TIMEOUT), "web") == (
+        "web check of the other open ports not finished: timed out after 20 min")
+    assert count_cell("probe_only_failed", "httpx exited 1", "web") == (
+        "web check of the other open ports not finished: recorded (Appendix J)")
 
 
 def test_no_arrivals_note_without_a_readable_previous_inventory(tmp_path):

@@ -1863,9 +1863,12 @@ def _count_words() -> dict[str, frozenset]:
     from scanengine.nuclei_pass_a import PASS_A_RULE
     from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_FALLBACK_RULE, PASS_B_RULE
     from scanengine.pipeline import HV_OFF
+    from scanengine.stages import timeout_reason
     from scanengine.stages.ports import CAPPED
+    from scanengine.stages.web import PROBE_TIMEOUT
     from scanengine.webcarry import PASS_A_SPLIT_RULE
     return COUNT_WORDS | {"capped": frozenset({CAPPED}),
+                          "probe_only_failed": frozenset({timeout_reason(PROBE_TIMEOUT)}),       # NEXT 345 r1
                           "pass_a_rule": frozenset({PASS_A_RULE, PASS_A_SPLIT_RULE}),
                           "hv_skipped": frozenset({HV_OFF, *HV_SKIPPED_WORDS}),
                           "pass_b_rule": frozenset({PASS_B_RULE, PASS_B_AS_RULE, PASS_B_FALLBACK_RULE})}
@@ -1982,6 +1985,12 @@ COUNT_LABELS = {
     "urls": ("web page found", "web pages found"),
     "confirmed": ("web page answered", "web pages answered"),
     "httpx_rows_dropped": ("web page line dropped", "web page lines dropped"),
+    # NEXT 345 r1 (hunter #4): the web stage's own look at the open ports no rule named as web, so a timed-out
+    # probe is seen on the main report, not only in Appendix J
+    "probe_only": ("other open port asked for a web page", "other open ports asked for a web page"),
+    "probe_only_answered": ("other open port answering as a web page", "other open ports answering as a web page"),
+    "probe_only_failed": ("web check of the other open ports not finished",
+                          "web checks of the other open ports not finished"),
     "name_targets": ("name checked", "names checked"),
     "name_services": ("web service found by name", "web services found by name"),
     "findings": ("web check match", "web check matches"),

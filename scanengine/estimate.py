@@ -180,7 +180,9 @@ def _web(c: dict, i: Intensity) -> int | None:
         return None
     # NEXT 345: web.run's own httpx call over the probe-only URLs, at the measured httpx rate, on every path; a count
     # that is not a whole number (no exact inputs: the share path) is billed 0. The services it turns up are not billed
-    # (unknown before the call), nor their TLS targets.
+    # (unknown before the call), nor their TLS targets. The rate is measured on ports that answer: a silent probe-only
+    # port costs ~2 s of wall time (https then http, 10 s each, 10 threads), so this can bill ~6x short, capped by
+    # web.PROBE_TIMEOUT (345 r1; spec MF-4 chose the measured rate).
     return _web_nuclei(c, i, services) + math.ceil((_int(c, "probe_only") or 0) * HTTPX_S_PER_URL)
 
 
