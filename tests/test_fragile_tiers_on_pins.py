@@ -11,6 +11,7 @@ audit log, never only on run.json `fragile`. Documentation addresses only."""
 import ipaddress
 import json
 import os
+import re
 import socket
 import subprocess
 from collections import Counter
@@ -146,17 +147,35 @@ def audit(path):
     return [json.loads(x) for x in Path(path).read_text().splitlines()] if Path(path).exists() else []
 
 
-def _hits(text: str, ip: str) -> bool:
-    """Whether one value names `ip`: equal to it, a URL on it (with or without port or path), an ip:port target on it,
-    or a network (CIDR) that holds it."""
-    if text == ip or text.startswith(f"{ip}:") or text.endswith(f"//{ip}") or f"//{ip}:" in text or f"//{ip}/" in text:
+def _hit_one(token: str, ip: str) -> bool:
+    """Whether one token is `ip`: equal to it, a URL on it (with or without port or path), an ip:port target on it, or a
+    network (CIDR) that holds it."""
+    if token == ip or token.startswith(f"{ip}:") or token.endswith(f"//{ip}") or f"//{ip}:" in token or f"//{ip}/" in token:
         return True
-    if "/" not in text:
+    if "/" not in token:
         return False
     try:
-        return ipaddress.ip_address(ip) in ipaddress.ip_network(text, strict=False)
+        return ipaddress.ip_address(ip) in ipaddress.ip_network(token, strict=False)
     except ValueError:
         return False
+
+
+SEPARATORS = re.compile(r"[,=\s]+")     # a comma-joined host list, --flag=ADDR, a space-joined string or command line
+GLUED_FLAG = re.compile(r"-{1,2}([A-Za-z]+)")   # -uADDR, --hostADDR: the address glued to its flag
+
+
+def _hits(text: str, ip: str) -> bool:
+    """Whether one string names `ip`: split on commas, '=' and whitespace (safety review r2 nit A), any token that is
+    `ip` in one of `_hit_one`'s forms, or a flag with the address glued on (each split after the flag's letters is
+    tried, so an address that starts with a letter, an IPv6 one, is not eaten by the flag). Never a substring of a
+    longer address: 192.0.2.5 does not name 192.0.2.53."""
+    for token in SEPARATORS.split(text):
+        if _hit_one(token, ip):
+            return True
+        flag = GLUED_FLAG.match(token)
+        if flag and any(_hit_one(token[flag.start(1) + k:], ip) for k in range(1, len(flag.group(1)) + 1)):
+            return True
+    return False
 
 
 def _mentions(value, ip) -> bool:
@@ -232,7 +251,26 @@ def plan_of(state):
     pytest.param({"args": ["192.0.2.48/29"]}, True, id="a-network-that-holds-it"),
     pytest.param({"args": [], "host": {"to": [INF]}}, True, id="a-field-added-later-nested"),
     pytest.param({"args": [], "device": object()}, True, id="a-shape-it-does-not-know-fails-closed"),
+    pytest.param({"args": [f"{UPS},{INF}"]}, True, id="comma-joined-list"),
+    pytest.param({"args": [], "targets": f"{UPS}:80,{INF}:443"}, True, id="comma-joined-ip-port"),
+    pytest.param({"args": [f"--host={INF}"]}, True, id="flag-equals"),
+    pytest.param({"args": ["--range=192.0.2.48/29"]}, True, id="flag-equals-network"),
+    pytest.param({"args": [f"-u{INF}"]}, True, id="glued-short-flag"),
+    pytest.param({"args": [f"--host{INF}:22"]}, True, id="glued-long-flag-ip-port"),
+    pytest.param({"args": [f"-uhttps://{INF}:443"]}, True, id="glued-flag-url"),
+    pytest.param({"args": ["-t192.0.2.48/29"]}, True, id="glued-flag-network"),
+    pytest.param({"args": [], "targets": f"{UPS} {INF}"}, True, id="space-joined"),
+    pytest.param({"args": [], "targets": f"{UPS}\t{INF}\n"}, True, id="tab-newline-joined"),
+    pytest.param({"args": [f"-p 22 --hosts={UPS},{INF} -v"]}, True, id="one-string-command-line"),
     pytest.param({"args": ["192.0.2.5", "192.0.2.51", "192.0.2.500"]}, False, id="near-miss-addresses"),
+    pytest.param({"args": ["192.0.2.5,192.0.2.500", "192.0.2.501:50,192.0.2.5:50"]}, False, id="near-miss-comma-joined"),
+    pytest.param({"args": ["--host=192.0.2.500", "--host=192.0.2.5"]}, False, id="near-miss-flag-equals"),
+    pytest.param({"args": ["-u192.0.2.500", "-u192.0.2.5", "--host192.0.2.501:50", "-uhttps://192.0.2.500/"]}, False,
+                 id="near-miss-glued-flags"),
+    pytest.param({"args": [], "targets": "192.0.2.5 192.0.2.500 1192.0.2.50 x192.0.2.500"}, False,
+                 id="near-miss-space-joined"),
+    pytest.param({"args": ["--range=192.0.2.0/30", "-t192.0.2.52/31", "a,b=c d", ",", "=", " ", ""]}, False,
+                 id="near-miss-other-networks-and-bare-separators"),
     pytest.param({"args": ["192.0.2.0/30", "/data/run/x.log", "-p", "50"]}, False, id="other-network-paths-flags"),
     pytest.param({"args": [], "ip": None, "port": 50, "sample": 2, "ok": True}, False, id="numbers-none-bools"),
     pytest.param({"args": [f"https://{UPS}:443"], "device": [RTR], "ips": [CAM]}, False, id="other-addresses-only")])
@@ -495,11 +533,15 @@ def cli_run(tmp_path, monkeypatch, w, site_text="", more=(), eng_keys=None, budg
     through engagement.fragile_settings and cli.tier_sources_for into the real Guard, exactly as a run builds them.
     Only `cli.run_pipeline` is wrapped: it hands the CLI's own state and context (and so the CLI-built guard, with the
     fake `_run`) to the real pipeline with the stages before `fragile` faked (the ports stage writes the world into the
-    CLI's run folder) and the real `fragile` stage. Returns (rc, guard, state, contact with every tiered address)."""
+    CLI's run folder) and the real `fragile` stage. The report stage runs for real up to its two PDF prints: the browser
+    lookup says none (the CLI's start warning is said on every machine) and `report.render_pdf` writes a stand-in PDF
+    with no process, so the stage is `done` whether or not this machine has a browser (suite.sh exports CHROME_PATH, a
+    focused run finds none) and the Popen trap stays whole. Returns (rc, guard, state, contact with every tiered address,
+    the calls that got past the fakes)."""
     import test_cli as tc
     import yaml
 
-    from scanengine import cli, engagement, oui
+    from scanengine import cli, engagement, oui, report
     site = tc.use_site(tmp_path, monkeypatch)
     if site_text:
         (site.dir / "site.yml").write_text((site.dir / "site.yml").read_text() + site_text)
@@ -527,14 +569,23 @@ def cli_run(tmp_path, monkeypatch, w, site_text="", more=(), eng_keys=None, budg
         ctx = replace(ctx, intensity=replace(ctx.intensity, fragile_devices_parallel=1), time_budget_s=budget_s)
         return pipeline.run_pipeline(state, ctx, OUI_TABLE, reg)
     monkeypatch.setattr(cli, "run_pipeline", real_pipeline)
+    printed = []
+
+    def no_browser_print(html_path, pdf_path, chrome=None, **_kw):
+        printed.append((Path(html_path).name, Path(pdf_path).name, chrome))
+        Path(pdf_path).write_bytes(b"%PDF-1.4\n% stand-in: no browser in the A0 harness\n")
+        return pdf_path
+    monkeypatch.setattr(report, "find_chrome", lambda: None)
+    monkeypatch.setattr(report, "render_pdf", no_browser_print)
     # the CLI's one `ip -4 route get` (a local routing-table read, no packet): answered here, under the Popen trap
     monkeypatch.setattr(cli, "scanner_route_for", lambda target: ("192.0.2.6", "eth0"))
     rc = cli.main(tc.run_args("--profile", "standard", "--range", A0_RANGE, *more))
     g = seen["guard"]
     state = RunState.load(g.ctx.run_dir)
-    # rc 1 only from the report stage (no Chrome on a test host): every other stage ran or skipped as planned
-    assert rc == 0 or [n for n, st in state.stages.items() if st.state == "failed"] == ["report"], state.stages
-    rc = 0
+    # every stage ran or skipped as planned, the report stage included: its two prints were the stand-in's, no browser's
+    assert rc == 0 and [n for n, st in state.stages.items() if st.state == "failed"] == [], state.stages
+    assert state.stages["report"].state == "done", state.stages["report"]
+    assert printed == [("report.html", "report.pdf", None), ("annex.html", "annex.pdf", None)], printed
     sliced = {k: w[k][start[k]:] for k in ("reads", "checks", "escaped")}
     return rc, g, state, contact(sliced, g, audit(g.audit_path), TIERED), sliced["escaped"]
 
@@ -555,7 +606,7 @@ def test_a0_no_mode_or_leave_alone_reaches_nothing_more_with_the_tiers_on(tmp_pa
     exactly those of the same run with the tiers OFF (none). The stage is the no-sources skip (SHOULD-4: under a time
     budget that fits nothing, still not a budget skip)."""
     rc, g, state, got_on, escaped = cli_run(tmp_path / "on", monkeypatch, on, site_text, more, eng_keys, budget_s=1)
-    assert rc == 0 and escaped == [] and g.tier_sources is None
+    assert rc == 0 and escaped == [] and g.tier_sources is None and g.runs == []
     lines = audit(g.audit_path)
     assert [x for x in lines if x.get("tool") in TIER_DOORS] == []
     st = state.stages["fragile"]
@@ -563,9 +614,9 @@ def test_a0_no_mode_or_leave_alone_reaches_nothing_more_with_the_tiers_on(tmp_pa
     assert "fragile" not in run_mod.budget_skipped(state)
 
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
-    rc, _, state_off, got_off, escaped = cli_run(tmp_path / "off", monkeypatch, on, site_text, more, eng_keys,
+    rc, g_off, state_off, got_off, escaped = cli_run(tmp_path / "off", monkeypatch, on, site_text, more, eng_keys,
                                                      budget_s=1)
-    assert rc == 0 and escaped == [] and "fragile" not in state_off.stages
+    assert rc == 0 and escaped == [] and g_off.runs == [] and "fragile" not in state_off.stages
     assert got_on == got_off == {ip: NONE for ip in TIERED}
 
 
@@ -578,8 +629,8 @@ def test_a0_the_harness_sees_a_call_when_the_site_says_slow_deep(tmp_path, monke
     assert any(c["reads"] for c in got_on.values())
     assert [x for x in audit(g.audit_path) if x.get("tool") == guard_mod.LIGHTREAD]
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
-    rc, _, _, got_off, escaped = cli_run(tmp_path / "off", monkeypatch, on, f"fragile_mode: {SLOW}\n")
-    assert rc == 0 and escaped == [] and got_off == {ip: NONE for ip in TIERED}
+    rc, g_off, _, got_off, escaped = cli_run(tmp_path / "off", monkeypatch, on, f"fragile_mode: {SLOW}\n")
+    assert rc == 0 and escaped == [] and g_off.runs == [] and got_off == {ip: NONE for ip in TIERED}
 
 
 def test_a0_a_leave_alone_tier_sources_built_directly_leaves_every_device_alone(tmp_path, on):
