@@ -50,6 +50,9 @@ BEFORE = {
     ("/api/scan/state", ("GET",)),
     ("/", ("GET", "HEAD")),
     ("/favicon.ico", ("GET",)),
+    # G3 (scope lists, merged with main 11 Dec): the add page and its append, on both apps.
+    ("/scans/scope-lists", ("GET",)),
+    ("/scans/scope-lists", ("POST",)),
 }
 
 
