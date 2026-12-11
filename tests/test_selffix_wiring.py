@@ -348,6 +348,7 @@ ALLOW = {
         "_naabu_then_nmap": [["QuietRefused"]],
         "_nmap_extra": [["QuietRefused"]],
         "_nmap_only": [["QuietRefused"]],
+        "_nodeport_estimate": [["Exception"]],  # r1: estimate never stops a scan stage
         "_recall_after": [["QuietRefused"]],
     },
     "scanengine/stages/login.py": {"run": [["Refused"]]},
