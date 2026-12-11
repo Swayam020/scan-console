@@ -360,9 +360,9 @@ def test_a_read_plan_that_raises_leaves_only_that_device_alone(g, monkeypatch):
     assert d[NET]["earned"] is None and "light-read plan" in d[NET]["why"]       # r0 S4 MJ
 
 
-def test_shadow_mode_still_refuses_every_light_read(g):
+def test_shadow_mode_still_refuses_every_light_read(g, monkeypatch):
     handed(g)
-    assert tiers.FRAGILE_TIERS_ON is False
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)          # on since T11: shadow mode is tested by patching it off
     with pytest.raises(Refused, match="shadow"):
         g.lightread(NET, 22, "ssh")
 

@@ -1,8 +1,8 @@
-"""NEXT 343 T11 prep (spec v6 §2.1-2.2, §3, §4, §5.4; v6.1 §A.2, §A.10; T11 spec review lane-a-r0 MUST-3, SHOULD-7,
-SHOULD-8): what the code does once the fragile tiers are on, pinned offline while main still ships them off.
+"""NEXT 343 T11 (spec v6 §2.1-2.2, §3, §4, §5.4; v6.1 §A.2, §A.10; T11 spec review lane-a-r0 MUST-3, SHOULD-7,
+SHOULD-8): what the code does with the fragile tiers on.
 
 Every test here sets FRAGILE_TIERS_ON True with monkeypatch (EMBEDDED_LIVE stays False): nothing in this file reads or
-changes the shipped value, so it can sit on main before the flip and keeps holding after it. The world is the real Guard,
+changes the shipped value, so the pins hold on any FRAGILE_TIERS_ON value. The world is the real Guard,
 the real pipeline and the real `fragile` stage, with the stages before it faked (test_fragile_pipeline's way); only the
 wire and subprocess layer the T7b tests fake is faked (lightwire.read and .check, the guard's `_run`, the nuclei help
 probe), each call recorded, and any socket connect or process start that gets past those fakes fails the test.
@@ -14,6 +14,7 @@ import os
 import re
 import socket
 import subprocess
+import time
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
@@ -27,7 +28,7 @@ from test_next343_t7a_guard import RULES, STANDARD
 from test_next343_t7b_door import FIX, PAN, PAN2, ok, wire, wire_calls  # noqa: F401 (wire: fixture)
 
 from scanengine import guard as guard_mod
-from scanengine import healthjudge, pipeline, tiers
+from scanengine import area_words, healthjudge, pipeline, tiers
 from scanengine import run as run_mod
 from scanengine.grammar import Ctx, Refused
 from scanengine.guard import Guard, TierSources
@@ -122,9 +123,10 @@ def on(wire, monkeypatch):  # noqa: F811 (the T7b fixture, imported)
     return wire
 
 
-def run_pipeline(tmp_path, g, world=None, oui_table=None, n=None, budget_s=None):
+def run_pipeline(tmp_path, g, world=None, oui_table=None, n=None, budget_s=None, parallel=1):
     """A standard run through the real pipeline (fake stages before `fragile`, as test_fragile_pipeline does; the
-    ports stage writes the world), the real `fragile` stage, one device at a time under the shared fake clock."""
+    ports stage writes the world), the real `fragile` stage, one device at a time under the shared fake clock
+    (`parallel` None: the shipped default, fragile.PARALLEL_DEFAULT devices at a time)."""
     n = len(DEVICES) if n is None else n
 
     def ports(ctx):
@@ -134,7 +136,7 @@ def run_pipeline(tmp_path, g, world=None, oui_table=None, n=None, budget_s=None)
            **{s: (lambda ctx: StageResult("done")) for s in ("versions", "smb", "web", "login", "tls", "ssh", "wazuh")},
            "fragile": fragile.run}
     ctx = replace(make_ctx(g.ctx.run_dir, guard=g, scope=g.ctx.scope), config_dir=REPO / "config",
-                  intensity=replace(helpers.TODAY, fragile_devices_parallel=1), time_budget_s=budget_s)
+                  intensity=replace(helpers.TODAY, fragile_devices_parallel=parallel), time_budget_s=budget_s)
     state = RunState(id="r", range="192.0.2.0/24", profile="standard", started="2026-12-04T00:00:00+05:30",
                      scanner_ip="192.0.2.6", privileged=False,
                      stages={s: StageState() for s in ("discover", "ports", "ssh", "fragile", "wazuh", "analyse")})
@@ -147,34 +149,30 @@ def audit(path):
     return [json.loads(x) for x in Path(path).read_text().splitlines()] if Path(path).exists() else []
 
 
-def _hit_one(token: str, ip: str) -> bool:
-    """Whether one token is `ip`: equal to it, a URL on it (with or without port or path), an ip:port target on it, or a
-    network (CIDR) that holds it."""
-    if token == ip or token.startswith(f"{ip}:") or token.endswith(f"//{ip}") or f"//{ip}:" in token or f"//{ip}/" in token:
-        return True
-    if "/" not in token:
-        return False
-    try:
-        return ipaddress.ip_address(ip) in ipaddress.ip_network(token, strict=False)
-    except ValueError:
-        return False
+NETWORK = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3}/\d{1,2})(?!\d)")   # a CIDR network anywhere in the text
 
 
-SEPARATORS = re.compile(r"[,=\s]+")     # a comma-joined host list, --flag=ADDR, a space-joined string or command line
-GLUED_FLAG = re.compile(r"-{1,2}([A-Za-z]+)")   # -uADDR, --hostADDR: the address glued to its flag
+def _address(ip: str) -> re.Pattern:
+    """`ip` anywhere in a string, never inside a longer address or dotted number (safety review r3 nit B): no digit or
+    dot before it, no digit after it and no '.' plus a digit after it (192.0.2.50.1 is a longer number, 192.0.2.50. a
+    sentence's full stop). An address that is not IPv4 (an IPv6 one) is bounded by every hex digit, '.' and ':'."""
+    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", ip):
+        return re.compile(rf"(?<![\d.]){re.escape(ip)}(?!\d|\.\d)")
+    return re.compile(rf"(?<![0-9A-Fa-f.:]){re.escape(ip)}(?![0-9A-Fa-f:]|\.\d)")
 
 
 def _hits(text: str, ip: str) -> bool:
-    """Whether one string names `ip`: split on commas, '=' and whitespace (safety review r2 nit A), any token that is
-    `ip` in one of `_hit_one`'s forms, or a flag with the address glued on (each split after the flag's letters is
-    tried, so an address that starts with a letter, an IPv6 one, is not eaten by the flag). Never a substring of a
-    longer address: 192.0.2.5 does not name 192.0.2.53."""
-    for token in SEPARATORS.split(text):
-        if _hit_one(token, ip):
-            return True
-        flag = GLUED_FLAG.match(token)
-        if flag and any(_hit_one(token[flag.start(1) + k:], ip) for k in range(1, len(flag.group(1)) + 1)):
-            return True
+    """Whether one string names `ip`: the address with boundaries (`_address`: bare, in a URL, ip:port, [ip]:port,
+    user@ip, quoted, glued to a flag, in a shell line; safety review r2 nit A, r3 nit B), or any CIDR network in it that
+    holds the address. Never a substring of a longer address: 192.0.2.5 does not name 192.0.2.53."""
+    if _address(ip).search(text):
+        return True
+    for net in NETWORK.findall(text):
+        try:
+            if ipaddress.ip_address(ip) in ipaddress.ip_network(net, strict=False):
+                return True
+        except ValueError:
+            continue
     return False
 
 
@@ -262,7 +260,27 @@ def plan_of(state):
     pytest.param({"args": [], "targets": f"{UPS} {INF}"}, True, id="space-joined"),
     pytest.param({"args": [], "targets": f"{UPS}\t{INF}\n"}, True, id="tab-newline-joined"),
     pytest.param({"args": [f"-p 22 --hosts={UPS},{INF} -v"]}, True, id="one-string-command-line"),
+    # safety review r3 nit B: the shapes the token split missed
+    pytest.param({"args": [f"root@{INF}"]}, True, id="user-at"),
+    pytest.param({"args": [f"root@{INF}:22"]}, True, id="user-at-port"),
+    pytest.param({"args": [f"ssh://root@{INF}:22"]}, True, id="ssh-url-user-at-port"),
+    pytest.param({"args": [f"[{INF}]:22"]}, True, id="bracketed-port"),
+    pytest.param({"args": [f"'{INF}'"]}, True, id="single-quoted"),
+    pytest.param({"args": [f'"{INF}"']}, True, id="double-quoted"),
+    pytest.param({"args": [f"{INF};"]}, True, id="semicolon"),
+    pytest.param({"args": [f"({INF})"]}, True, id="parenthesised"),
+    pytest.param({"args": [f"host:{INF}"]}, True, id="host-colon"),
+    pytest.param({"args": [f"--target:{INF}"]}, True, id="flag-colon"),
+    pytest.param({"args": [f"{INF}."]}, True, id="sentence-full-stop"),
+    pytest.param({"args": [f"ping {INF}; echo done"]}, True, id="in-a-shell-line"),
+    pytest.param({"args": ["(192.0.2.48/29)"]}, True, id="parenthesised-network"),
     pytest.param({"args": ["192.0.2.5", "192.0.2.51", "192.0.2.500"]}, False, id="near-miss-addresses"),
+    pytest.param({"args": ["root@192.0.2.500", "[192.0.2.5]:22", "'192.0.2.501'", "(192.0.2.5)", "host:1192.0.2.50"]},
+                 False, id="near-miss-new-shapes"),
+    pytest.param({"args": ["192.0.2.50.1", "192.0.2.192.0.2.50", "192.0.2.50.17:22", "1.192.0.2.50"]}, False,
+                 id="near-miss-a-longer-dotted-number"),
+    pytest.param({"args": ["(192.0.2.0/30)", "root@192.0.2.52/31", "192.0.2.48/33", "192.0.2.300/24"]}, False,
+                 id="near-miss-networks-in-new-shapes"),
     pytest.param({"args": ["192.0.2.5,192.0.2.500", "192.0.2.501:50,192.0.2.5:50"]}, False, id="near-miss-comma-joined"),
     pytest.param({"args": ["--host=192.0.2.500", "--host=192.0.2.5"]}, False, id="near-miss-flag-equals"),
     pytest.param({"args": ["-u192.0.2.500", "-u192.0.2.5", "--host192.0.2.501:50", "-uhttps://192.0.2.500/"]}, False,
@@ -454,13 +472,17 @@ def test_a2_promotion_a_unifi_protect_title_does_not_promote_and_does_not_hold_t
 
 
 # --- A3: the health stop (§3, Ruling 2; T11 spec review SHOULD-8) ------------------------------------------------------------
-def run_t7b_world(tmp_path, on, checks):
+def run_t7b_world(tmp_path, on, checks, parallel=1, setup=None):
     """The T7b world (PAN and PAN2: Palo Alto, templates fit; FW, ZYX, DRAY, a camera, a router) through the real
-    pipeline and stage, PAN's port 443 check seconds from `checks` (its two baseline samples, then each later check)."""
+    pipeline and stage, PAN's port 443 check seconds from `checks` (its two baseline samples, then each later check);
+    `setup(g)` runs on the guard before the run."""
     g = wire_calls(t7b.make(tmp_path))
-    on["seq"][(PAN, 443)] = list(checks)
+    if checks:
+        on["seq"][(PAN, 443)] = list(checks)
+    if setup is not None:
+        setup(g)
     state = run_pipeline(tmp_path, g, world=lambda tp: t7b.make(tp), oui_table={t7b.PFX[k]: v for k, v in t7b.V.items()},
-                         n=len(t7b.DEVICES))
+                         n=len(t7b.DEVICES), parallel=parallel)
     assert state.stages["fragile"].state in ("done", "partial"), state.stages["fragile"]
     assert on["escaped"] == []
     return g, state, audit(g.audit_path)
@@ -482,8 +504,8 @@ def test_a3_the_health_rule_on_the_wire(tmp_path, on, base, seconds, verdict):
     """Spec v6 §3 with the tiers on, through the real pipeline, stage and Guard: the check before the tier nuclei call is
     judged by max(3 x baseline, baseline + 100 ms) (not 3 x baseline alone), and ONE failed check stops. A stop: no tier
     nuclei call starts on the device, its audit has the health STOPPED line, the stage records why, and no final check
-    follows (no deep step started); Ruling 2: the guard refuses PAN2's (same maker) tier nuclei call after it, though
-    PAN2 is not itself stopped. A pass: the call starts, then the final check comes after the device's last deep step,
+    follows (no deep step started); Ruling 2: the guard refuses PAN2's (same maker) deep steps after it, though PAN2 is
+    not itself stopped, and (lane r1, safety final MINOR-2) its baseline too. A pass: the call starts, then the final check comes after the device's last deep step,
     and PAN2 gets its own call."""
     g, state, lines = run_t7b_world(tmp_path, on, [base, base, seconds])
     pan = record(state, PAN)
@@ -511,24 +533,141 @@ def test_a3_the_health_rule_on_the_wire(tmp_path, on, base, seconds, verdict):
     assert any(f"health check before the call did not pass ({verdict})" in (s["reason"] or "")
                for s in pan["steps_skipped"] if s["step"] == "templates"), pan["steps_skipped"]
     pan2 = record(state, PAN2)
-    assert "templates" not in pan2["steps_run"] and PAN2 not in g._health_stopped
+    assert "templates" not in pan2["steps_run"] and "baseline" not in pan2["steps_run"] and PAN2 not in g._health_stopped
     assert any("run-wide stop: same maker as a stopped device" in (s["reason"] or "")
-               for s in pan2["steps_skipped"] if s["step"] == "templates"), pan2["steps_skipped"]
+               for s in pan2["steps_skipped"] if s["step"] == "baseline"), pan2["steps_skipped"]
     # no deep step on PAN, so no final check either (guard.final_check: "no deep step on its device")
     assert not [x for x in lines if x.get("result") == "FINAL" and PAN in (x.get("device") or [])]
-    # TODAY the run-wide stop refuses PAN2's tier nuclei call only: PAN2's baseline (two samples and a ping) still
-    # reaches it after PAN's stop, and no health check or final check follows (reported to the pen, not a ruling)
-    assert [(t, s) for t, _, s in allowed_on(lines, PAN2) if t != "lightread"] == [
-        ("health", "baseline"), ("health", "baseline"), ("ping", None)]
-    assert [x for x in lines if x.get("result") == "REFUSED" and x.get("tool") == guard_mod.TIERNUCLEI
+    # T11 lane r1 (safety final MINOR-2; pen ruling S1, fail closed): after PAN's stop
+    # nothing new reaches PAN2 but its light reads (done before any deep step): its baseline is refused at the guard's
+    # health door, so no sample, ping, check, tier call or final check reaches it
+    assert [(t, s) for t, _, s in allowed_on(lines, PAN2) if t != "lightread"] == []
+    assert [c for c in on["checks"] if c[0] == PAN2] == []
+    assert [x for x in lines if x.get("result") == "REFUSED" and x.get("tool") == guard_mod.HEALTH
             and _names(x, PAN2) and "run-wide stop: same maker" in x.get("reason", "")]
+    assert not [x for x in lines if x.get("tool") == guard_mod.TIERNUCLEI and _names(x, PAN2)]
+
+
+def silent_after_its_call(on, ip=PAN):
+    """A `setup`: once `ip`'s first tier nuclei call has run, every port check of `ip` fails and its ping exits 1, so its
+    final check finds it stopped answering entirely (healthjudge.ENTIRELY: the run-wide stop RUN_HALT_SILENT)."""
+    def setup(g):
+        run = g._run
+
+        def during():
+            if any(f"://{ip}:" in a for a in g.runs[-1]["argv"]):
+                for port in next(ps for x, _, ps in t7b.DEVICES if x == ip):
+                    on["check"][(ip, port)] = None
+                on["silent"] = True
+        g.during = during
+
+        def ping_lost(tool, args, argv, *a, **k):
+            rc = run(tool, args, argv, *a, **k)
+            return 1 if tool == "ping" and on.get("silent") and ip in argv else rc
+        g._run = ping_lost
+    return setup
+
+
+def test_a3_one_device_silent_entirely_stops_every_later_step_end_to_end(tmp_path, on):
+    """Tests review r1 MINOR-1, through the real pipeline, stage and Guard: PAN's final check is lost on every port and
+    the ping, so the guard sets the run-wide stop RUN_HALT_SILENT; PAN2 (next in the plan) gets no tier nuclei call and
+    (safety final MINOR-2) no baseline either: its health door line is REFUSED with RUN_HALT_SILENT, not "same maker"
+    (PAN was never health-stopped), and its record says why."""
+    g, state, lines = run_t7b_world(tmp_path, on, [], setup=silent_after_its_call(on))
+    final = [x for x in lines if x.get("result") == "FINAL" and PAN in (x.get("device") or [])]
+    assert [x["verdict"] for x in final] == [healthjudge.ENTIRELY] and g._run_halt == guard_mod.RUN_HALT_SILENT
+    assert PAN not in g._health_stopped and nuclei_on(lines, PAN) and nuclei_on(lines, PAN2) == []
+    assert [(t, s) for t, _, s in allowed_on(lines, PAN2) if t != "lightread"] == []
+    refused = [x for x in lines if x.get("result") == "REFUSED" and _names(x, PAN2) and x.get("tool") in TIER_DOORS]
+    assert refused and {x["reason"] for x in refused} == {guard_mod.RUN_HALT_SILENT}
+    pan2 = record(state, PAN2)
+    assert "baseline" not in pan2["steps_run"] and "templates" not in pan2["steps_run"]
+    assert any(guard_mod.RUN_HALT_SILENT in (s["reason"] or "") for s in pan2["steps_skipped"]), pan2["steps_skipped"]
+
+
+def watch_gates(g) -> list:
+    """Each door gate that let a step on (the health door's, the tier door's: both under the guard's lock), with the
+    guard's stop state read at that very moment, under the same lock: (gate, ip, port, run-wide stop, health-stopped)."""
+    seen = []
+    for name in ("_health_gate", "_tier_gate"):
+        real = getattr(g, name)
+
+        def gate(ip, port, *a, _real=real, _name=name, **k):
+            out = _real(ip, port, *a, **k)
+            seen.append((_name, ip, port, g._run_halt, frozenset(g._health_stopped)))
+            return out
+        setattr(g, name, gate)
+    return seen
+
+
+@pytest.mark.parametrize("how", ["health-stop", "silent-entirely"])
+def test_a3_the_stops_hold_at_the_default_parallel_whatever_the_order(tmp_path, monkeypatch, on, how):
+    """Tests review r1 MINOR-4: the shipped fragile_devices_parallel (fragile.PARALLEL_DEFAULT, 8 devices at a time), not
+    one at a time: PAN's health stop (one failed check) or PAN going silent entirely, with the other workers beside it.
+    No gate lets a new step on (baseline, check or tier call; final checks are owed, so not counted) once the stop that
+    covers its device is set: the run-wide stop for every device, the health stop for PAN's family (PAN, PAN2: same
+    maker). Each gate's state is read under the guard's own lock, the one its decision was made under. PAN2's worker
+    waits (threading.Event) for PAN's stop before its baseline, so the stop is certain to come first for it (not
+    vacuous); every other device runs in whatever order the workers take."""
+    import threading
+    seen, widths, stopped = [], [], threading.Event()
+    real = fragile._parallel
+    monkeypatch.setattr(fragile, "_parallel", lambda ctx: widths.append(real(ctx)) or widths[-1])
+
+    def setup(g):
+        seen.append(watch_gates(g))
+        if how == "silent-entirely":
+            silent_after_its_call(on)(g)
+        baseline = g.baseline
+
+        # C2: Set the Event where the stop is actually set, not in a gate that may not be called again
+        if how == "health-stop":
+            # _health_stop_record is called after a failed health check
+            real_stop = g._health_stop_record
+            def stop_with_signal(device, ip, port, reason, base, seconds, now):
+                rec = real_stop(device, ip, port, reason, base, seconds, now)
+                if ip == PAN:
+                    stopped.set()
+                return rec
+            g._health_stop_record = stop_with_signal
+        else:
+            # For silent-entirely, _run_halt is set in _final_keep when verdict is ENTIRELY
+            real_final = g._final_keep
+            def final_with_signal(device, todo, results, ping, cut=False):
+                record, over = real_final(device, todo, results, ping, cut=cut)
+                if device.ips == (PAN,) and g._run_halt == guard_mod.RUN_HALT_SILENT:
+                    stopped.set()
+                return record, over
+            g._final_keep = final_with_signal
+
+        def after_the_stop(ip, port):
+            if ip == PAN2:
+                ok = stopped.wait(timeout=30.0)  # C2: assert the wait succeeded
+                assert ok, "PAN2 baseline started before PAN's stop was set"
+            return baseline(ip, port)
+        g.baseline = after_the_stop
+    checks = [0.02, 0.02, None] if how == "health-stop" else []
+    g, state, lines = run_t7b_world(tmp_path, on, checks, parallel=None, setup=setup)
+    assert fragile.PARALLEL_DEFAULT == 8 and set(widths) == {8}
+    gates = seen[0]
+    assert PAN in {ip for _, ip, port, _, _ in gates if port is not None}
+    assert [x for x in lines if x.get("result") == "REFUSED" and _names(x, PAN2) and "run-wide stop" in x.get("reason", "")]
+    family = {PAN, PAN2}
+    if how == "health-stop":
+        assert PAN in g._health_stopped and nuclei_on(lines, PAN) == []
+        late = [x for x in gates if x[2] is not None and x[1] in family and PAN in x[4]]
+    else:
+        assert g._run_halt == guard_mod.RUN_HALT_SILENT and nuclei_on(lines, PAN)
+        late = [x for x in gates if x[2] is not None and x[3] is not None]
+    assert late == [], late
+    assert on["escaped"] == []
 
 
 # --- A0: the safety argument itself (T11 spec review MUST-3): no mode, or leave-alone, touches nothing new --------------------
 A0_RANGE = "192.0.2.48/29"      # the world's six devices; inside the CLI test site's scope.allow and its approval
 
 
-def cli_run(tmp_path, monkeypatch, w, site_text="", more=(), eng_keys=None, budget_s=None):
+def cli_run(tmp_path, monkeypatch, w, site_text="", more=(), eng_keys=None, budget_s=None, failed=()):
     """`scan run --profile standard` through the real CLI: the site.yml keys, the engagement's keys and `--fragile` go
     through engagement.fragile_settings and cli.tier_sources_for into the real Guard, exactly as a run builds them.
     Only `cli.run_pipeline` is wrapped: it hands the CLI's own state and context (and so the CLI-built guard, with the
@@ -537,7 +676,7 @@ def cli_run(tmp_path, monkeypatch, w, site_text="", more=(), eng_keys=None, budg
     lookup says none (the CLI's start warning is said on every machine) and `report.render_pdf` writes a stand-in PDF
     with no process, so the stage is `done` whether or not this machine has a browser (suite.sh exports CHROME_PATH, a
     focused run finds none) and the Popen trap stays whole. Returns (rc, guard, state, contact with every tiered address,
-    the calls that got past the fakes)."""
+    the calls that got past the fakes). `failed`: the stages the caller expects failed (then rc 1)."""
     import test_cli as tc
     import yaml
 
@@ -583,7 +722,8 @@ def cli_run(tmp_path, monkeypatch, w, site_text="", more=(), eng_keys=None, budg
     g = seen["guard"]
     state = RunState.load(g.ctx.run_dir)
     # every stage ran or skipped as planned, the report stage included: its two prints were the stand-in's, no browser's
-    assert rc == 0 and [n for n, st in state.stages.items() if st.state == "failed"] == [], state.stages
+    assert rc == (1 if failed else 0), (rc, state.stages)
+    assert [n for n, st in state.stages.items() if st.state == "failed"] == list(failed), state.stages
     assert state.stages["report"].state == "done", state.stages["report"]
     assert printed == [("report.html", "report.pdf", None), ("annex.html", "annex.pdf", None)], printed
     sliced = {k: w[k][start[k]:] for k in ("reads", "checks", "escaped")}
@@ -596,28 +736,83 @@ A0_CASES = [pytest.param("", (), None, id="no-fragile-mode"),
             pytest.param(f"fragile_mode: {ALONE}\n", (), {"fragile_mode": SLOW}, id="leave-alone-site-engagement-slow-deep")]
 
 
+@pytest.mark.parametrize("budget_s", [pytest.param(1, id="budget-fits-nothing"), pytest.param(None, id="no-budget")])
 @pytest.mark.parametrize("site_text, more, eng_keys", A0_CASES)
 def test_a0_no_mode_or_leave_alone_reaches_nothing_more_with_the_tiers_on(tmp_path, monkeypatch, on, site_text, more,
-                                                                          eng_keys):
+                                                                          eng_keys, budget_s):
     """MUST-3 (i): a site with no fragile_mode, an explicit leave-alone, and a leave-alone site that the CLI's
     `--fragile slow-deep` or the engagement's fragile_mode slow-deep tries to raise: through the real CLI build path the
     guard has no tier sources; with the tiers ON the guard's audit has no lightread / health (baseline, check, final) /
     tiernuclei line, and the calls that reach the world's fragile addresses (wire, processes, ALLOWED lines) are
     exactly those of the same run with the tiers OFF (none). The stage is the no-sources skip (SHOULD-4: under a time
-    budget that fits nothing, still not a budget skip)."""
-    rc, g, state, got_on, escaped = cli_run(tmp_path / "on", monkeypatch, on, site_text, more, eng_keys, budget_s=1)
+    budget that fits nothing, still not a budget skip), worded as the site's own leave-alone choice (lane r1 MINOR-3:
+    "not part of this scan", the run not partial). Tests review r1 NIT-2: also with no time budget at all, where a slow-deep
+    plan built by mistake would not be capped, so the contact check below is load-bearing."""
+    rc, g, state, got_on, escaped = cli_run(tmp_path / "on", monkeypatch, on, site_text, more, eng_keys,
+                                            budget_s=budget_s)
     assert rc == 0 and escaped == [] and g.tier_sources is None and g.runs == []
     lines = audit(g.audit_path)
     assert [x for x in lines if x.get("tool") in TIER_DOORS] == []
     st = state.stages["fragile"]
-    assert (st.state, st.reason) == ("skipped", fragile.NO_SOURCES) and state.fragile is None
+    assert (st.state, st.reason) == ("skipped", area_words.FRAGILE_LEFT_ALONE) and state.fragile is None
+    assert area_words.configured_off(st.state, st.reason) and state.state == "done"
     assert "fragile" not in run_mod.budget_skipped(state)
 
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     rc, g_off, state_off, got_off, escaped = cli_run(tmp_path / "off", monkeypatch, on, site_text, more, eng_keys,
-                                                     budget_s=1)
+                                                     budget_s=budget_s)
     assert rc == 0 and escaped == [] and g_off.runs == [] and "fragile" not in state_off.stages
     assert got_on == got_off == {ip: NONE for ip in TIERED}
+
+
+def test_a0_a_hand_typed_fragile_stage_on_a_no_mode_site_reaches_nothing(tmp_path, monkeypatch, on):
+    """Tests review r1 MINOR-3: the console's shape, `--stages discover,ports,fragile` (a stale or hand-made post, kept
+    with the tiers on; `fragile` needs ports, ports needs discover), on a site with no fragile_mode, no time budget: the
+    stage is planned and reached, the guard has no tier sources, the stage is the site's leave-alone skip, and nothing
+    reaches any tiered address."""
+    rc, g, state, got, escaped = cli_run(tmp_path, monkeypatch, on, "", ("--stages", "discover,ports,fragile"))
+    assert escaped == [] and g.tier_sources is None and g.runs == [] and got == {ip: NONE for ip in TIERED}
+    assert [x for x in audit(g.audit_path) if x.get("tool") in TIER_DOORS] == []
+    assert state.stages["ports"].state == "done" and "ssh" not in state.stages
+    st = state.stages["fragile"]
+    assert (st.state, st.reason) == ("skipped", area_words.FRAGILE_LEFT_ALONE) and state.state == "done"
+
+
+@pytest.mark.parametrize("site_text", ["fragile_mode: deep-please\n", "fragile_mode: Slow-Deep\n",
+                                       f"fragile_mode: [{SLOW}]\n", "fragile_mode: ''\n"])
+def test_a0_a_fragile_setting_that_did_not_read_reaches_nothing_and_is_a_gap(tmp_path, monkeypatch, on, capsys,
+                                                                             site_text):
+    """Lane r1 sfh MINOR-3 through the real CLI: a site.yml fragile_mode that does not read (with `--fragile slow-deep`
+    asking for more) builds no tier sources and reaches nothing, and is never quiet: the stage is failed with the
+    settings' own error, run.json `fragile` is that error record, the run is partial (rc 1), and stderr said it."""
+    rc, g, state, got, escaped = cli_run(tmp_path, monkeypatch, on, site_text, ("--fragile", SLOW), failed=("fragile",))
+    assert escaped == [] and g.tier_sources is None and g.runs == [] and got == {ip: NONE for ip in TIERED}
+    assert [x for x in audit(g.audit_path) if x.get("tool") in TIER_DOORS] == []
+    st = state.stages["fragile"]
+    error = state.fragile_settings["error"]
+    assert type(error) is str and error and (st.state, st.reason) == ("failed", f"{fragile.SETTINGS_UNREAD}: {error}")
+    assert state.fragile == {"error": st.reason} and state.state == "partial"
+    assert f"scan: warning: {error}" in capsys.readouterr().err
+
+
+def test_a0_a_sources_build_that_raises_reaches_nothing_and_is_recorded(tmp_path, monkeypatch, on, capsys):
+    """Lane r1 sfh MINOR-2 through the real CLI: a slow-deep site whose tier sources cannot be built gives the guard
+    none (fail closed), says so on stderr, records it in run.json fragile_settings and the SETTINGS audit line, and the
+    stage is failed with that why (the run partial), never a quiet "done"."""
+    from scanengine import cli
+
+    def broken(**_kw):
+        raise RuntimeError("sources bug")
+    monkeypatch.setattr(cli, "TierSources", broken)
+    rc, g, state, got, escaped = cli_run(tmp_path, monkeypatch, on, f"fragile_mode: {SLOW}\n", failed=("fragile",))
+    assert escaped == [] and g.tier_sources is None and g.runs == [] and got == {ip: NONE for ip in TIERED}
+    why = cli.SOURCES_UNBUILT.format(kind="RuntimeError")
+    assert state.fragile_settings["tier_sources_error"] == why and state.fragile_settings["mode"] == SLOW
+    st = state.stages["fragile"]
+    assert (st.state, st.reason) == ("failed", f"{fragile.NO_PLAN_BUILD}: {why}") and state.state == "partial"
+    settings = [x for x in audit(g.audit_path) if x.get("result") == "SETTINGS"]
+    assert [x.get("tier_sources_error") for x in settings] == [why] and settings[0]["tier_sources"] is False
+    assert f"scan: warning: {why}" in capsys.readouterr().err
 
 
 def test_a0_the_harness_sees_a_call_when_the_site_says_slow_deep(tmp_path, monkeypatch, on):

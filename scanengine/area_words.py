@@ -104,10 +104,15 @@ PLAIN_REASON = {
     "authorised time ends first": "Left out: it would not finish before the authorised scan time ends.",
 }
 # NEXT 336: a step the site's own settings leave out is not part of the scan, not a step that did not run. Keyed by the stage's
-# whole reason (never a head; the raw reason is never shown): today the SIEM read on a site with no SIEM (stages/wazuh.py; a
-# SIEM is an optional add-on, siem none).
+# whole reason (never a head; the raw reason is never shown): the SIEM read on a site with no SIEM (stages/wazuh.py; a SIEM is
+# an optional add-on, siem none), and (T11 lane r1, safety final MINOR-3) the fragile stage on a site whose fragile mode is
+# leave-alone by its own choice (absent or set; the pipeline's gate gives this reason only for settings that read).
+# A fragile setting that did not read is never this: it stays a gap.
+FRAGILE_LEFT_ALONE = "fragile mode leave-alone: this site leaves every device judged fragile alone"
 CONFIGURED_OFF = {
     "site has no SIEM configured": "This site has no SIEM connected (an optional add-on), so its monitoring was not read.",
+    FRAGILE_LEFT_ALONE: ("This site's settings leave devices the scanner judged fragile alone, so their deeper checks were "
+                         "not part of this scan."),
 }
 
 

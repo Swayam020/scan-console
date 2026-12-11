@@ -12,8 +12,8 @@ STAGE_ORDER and profiles.yml: the app must not import the engine's pipeline — 
 here (scanengine/pipeline.py defines the same tuple; keep them in sync) and the profiles file is
 read through the engine's own loader, `engagement.load_profiles`, so a profile the CLI would refuse
 is refused here as well. The one guard answer the form needs, whether the fragile tiers are on
-(`_tiers_on`), is a function-level import of that module, not the pipeline: while the tiers
-are off there is no `fragile` stage, so the form offers no box for it (NEXT 343 T8 review r0 MF-2,
+(`_tiers_on`), is a function-level import of that module, not the pipeline: the tiers are on
+since T11; while they are off (shadow mode) there is no `fragile` stage, so the form offers no box for it (NEXT 343 T8 review r0 MF-2,
 spec v6 §5.4)."""
 import ipaddress
 import logging

@@ -28,7 +28,7 @@ from app import web_scans
 from app.main import create_app
 from app.manager import ScanRequest
 from scanengine import oui, hostscope
-from scanengine import tools
+from scanengine import tiers, tools
 from scanengine.doctor import INSTALL          # the doctor's own fix line, the words the page must show
 from scanengine.engagement import Credentialed, new_engagement
 from scanengine.pipeline import STAGE_ORDER as ENGINE_STAGE_ORDER
@@ -463,8 +463,8 @@ def test_get_disables_the_stages_outside_the_selected_profile(tmp_path, monkeypa
     resp = client.get("/scans/new", params={"site": SITE})
     assert resp.status_code == 200
     boxes = stage_boxes(resp.text)
-    shown = set(web_scans.STAGE_ORDER) - {"fragile"}      # MF-2: no fragile stage while the tiers are off
-    assert set(boxes) == shown
+    shown = set(web_scans.STAGE_ORDER)                   # T11: the tiers are on, so the fragile box is offered too
+    assert set(boxes) == shown and "fragile" in disabled(boxes)     # quick does not run it
     quick = web_scans._profile_stages("quick")
     assert disabled(boxes) == shown - set(quick)
     assert all("checked" in boxes[s] for s in quick)
@@ -486,9 +486,9 @@ def test_get_with_a_profile_shows_that_profiles_stages(tmp_path, monkeypatch):
     boxes = stage_boxes(resp.text)
     standard = web_scans._profile_stages("standard")
     ticked = web_scans._default_stages("standard")
-    assert "fragile" not in standard and "fragile" not in ticked   # MF-2: the profile's fragile stage is not offered
+    assert "fragile" in standard and "fragile" in ticked   # T11: the profile's fragile stage is offered and ticked
     assert "winreg" in standard and "winreg" not in ticked   # the default is never a credentialed ask
-    assert disabled(boxes) == set(web_scans.STAGE_ORDER) - {"fragile"} - set(standard)
+    assert disabled(boxes) == set(web_scans.STAGE_ORDER) - set(standard)
     assert all("checked" in boxes[s] for s in ticked)
     assert "checked" not in boxes["winreg"]               # offered, just not ticked
     assert "disabled" not in boxes["winreg"]
@@ -509,7 +509,8 @@ def test_the_standard_form_ticks_winreg_with_the_credentialed_clause(tmp_path, m
 
 def test_the_form_shows_no_fragile_box_while_tiers_are_off(tmp_path, monkeypatch):
     """NEXT 343 T8 review r0 MF-2 (spec v6 §5.4): in shadow mode there is no fragile stage, so the standard form offers
-    no box for it and the profile's own stage list, as the form reads it, leaves it out."""
+    no box for it and the profile's own stage list, as the form reads it, leaves it out. T11: on since, so patched off."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     app, _, client = build(tmp_path, monkeypatch)
     resp = client.get("/scans/new", params={"site": SITE, "profile": "standard"})
     assert resp.status_code == 200
@@ -519,16 +520,31 @@ def test_the_form_shows_no_fragile_box_while_tiers_are_off(tmp_path, monkeypatch
 
 def test_a_stale_post_naming_fragile_while_tiers_are_off_launches_no_fragile_stage(tmp_path, monkeypatch):
     """A page rendered before the stage was withdrawn can still post `fragile`; in shadow mode it is planned as no stage,
-    so the engine command line never names it (the CLI drops a profile's entry and refuses a hand-written one)."""
+    so the engine command line never names it (the CLI drops a profile's entry and refuses a hand-written one). T11: on
+    since, so patched off."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     app, launcher, client = build(tmp_path, monkeypatch)
     resp = post(client, app, profile="standard", stages=["ports", "fragile"])
     assert resp.status_code == 303
     assert flag(launcher.argvs[0], "--stages") == "ports"
 
 
+def test_with_the_tiers_on_a_stale_post_naming_fragile_launches_it(tmp_path, monkeypatch):
+    """Tests review r1 MINOR-3, the on-counterpart: with the tiers on the form's filter keeps `fragile`, so a stale or
+    hand-made post naming it reaches the engine command line. What that run may touch is the CLI's and the guard's to
+    decide (test_fragile_tiers_on_pins: `--stages ports,fragile` on a site with no fragile mode reaches nothing)."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
+    app, launcher, client = build(tmp_path, monkeypatch)
+    resp = post(client, app, profile="standard", stages=["ports", "fragile"])
+    assert resp.status_code == 303
+    assert flag(launcher.argvs[0], "--stages") == "ports,fragile"
+
+
 def test_the_stage_refusal_lines_offer_only_the_stages_shown_while_tiers_are_off(tmp_path, monkeypatch):
     """NEXT 343 T8 review r1 n2: the refusal lines that list the stages a run may choose do not offer `fragile` while
-    the tiers are off: choosing it there would only be dropped (a stale post) or refused (a hand-written --stages)."""
+    the tiers are off: choosing it there would only be dropped (a stale post) or refused (a hand-written --stages). T11:
+    on since, so patched off."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     app, _, client = build(tmp_path, monkeypatch)
     shown_now = ", ".join(web_scans._shown_stages())
     assert "fragile" not in shown_now
@@ -545,7 +561,7 @@ def test_get_with_a_profile_the_engagement_does_not_approve_opens_on_its_first(t
     resp = client.get("/scans/new", params={"site": SITE, "profile": "full"})
     assert resp.status_code == 200
     assert "full" not in option_values(resp.text)
-    assert disabled(stage_boxes(resp.text)) == (set(web_scans.STAGE_ORDER) - {"fragile"}
+    assert disabled(stage_boxes(resp.text)) == (set(web_scans.STAGE_ORDER)       # T11: fragile is offered too
                                                 - set(web_scans._profile_stages("quick")))
 
 

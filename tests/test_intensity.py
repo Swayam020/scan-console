@@ -475,11 +475,11 @@ def test_m2_a_lone_nmap_call_peaks_at_main_s_300():
     assert nmap_lone_rate(TODAY, 64) == 300 and nmap_max_rate(TODAY, 64) == 300     # today unchanged
 
 
-def test_fragile_devices_parallel_is_deferred_to_t11():
-    """NEXT 343 T8 review r1 MF-B option (2): `fragile_devices_parallel` is NOT an intensity key yet. It waits for T11,
-    when FRAGILE_TIERS_ON flips and the key first bounds something; adding it now made every acknowledged site ask again
-    for a key that bounds nothing while the tiers are off. The stage still reads the field from the run's intensity with
-    its own default and clamp (`fragile._parallel`), so T11 only re-adds the key."""
+def test_fragile_devices_parallel_is_not_an_intensity_key():
+    """NEXT 343 T8 review r1 MF-B option (2), kept by the T11 lane decision (spec review SHOULD-6): `fragile_devices_parallel`
+    is NOT an intensity key, with the tiers on too: adding it makes every acknowledged site acknowledge again, while it
+    bounds nothing on a leave-alone site. The stage reads the field from the run's intensity with its own default and
+    clamp (`fragile._parallel`, 8 and 16; tests/test_fragile_tiers_live.py A5)."""
     assert "fragile_devices_parallel" not in KEYS and "fragile_devices_parallel" not in CEILINGS
     assert set(CEILINGS) == set(KEYS)                                   # every key, and no key without a ceiling
     assert (TODAY.fragile_devices_parallel, SCALE.fragile_devices_parallel) == (None, None)
