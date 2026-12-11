@@ -1,0 +1,20 @@
+{# P5 G3: the site's scope.deny and scope.fragile as the guard reads them now (app/web_scopelists.py
+   `panel`), READ-ONLY. The /ui Advanced view copies this page through advanced.js's lists, which take
+   no form but the page's own two, no other field name and no link but /scans/new and a run's: so no form
+   and no link here, only the add page's address as text. Removing an entry is a hand edit of the file. #}
+<section class="panel step scope-lists">
+  <h2>Never scan, and ports only</h2>
+  {% if scope_lists.error %}
+  <p class="help">{{ scope_lists.error }}</p>
+  {% else %}
+  {% for l in scope_lists.lists %}
+  <p><strong>{{ l.file }}</strong> ({{ "never scanned" if l.kind == "deny" else "fragile: ports only" }}):
+    {% if l.count %}{{ l.shown | join(", ") }}{% if l.more %} … and {{ l.more }} more{% endif %}{% else %}empty{% endif %}</p>
+  {% if l.refusal %}<p class="help">Adding to {{ l.file }} is not offered: {{ l.refusal }}.</p>{% endif %}
+  {% endfor %}
+  {% if scope_lists.lists | rejectattr("refusal") | list %}
+  <p class="help">Entries are added on the scope lists page, <code>{{ scope_lists.page }}</code>; they are
+    only ever added there: to remove one, edit the file by hand.</p>
+  {% endif %}
+  {% endif %}
+</section>

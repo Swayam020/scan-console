@@ -45,14 +45,17 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Protocol, cast
+from typing import Callable, Literal, Protocol, TypeVar, cast
 
 from app import quickstart_launch
 from app.quickstart_launch import QUICKSTART_DIR, QuickstartLauncher, build_argv, call_paths, launch
+from scanengine import sitelock
 from scanengine import startrecord
 from scanengine.auditlog import append as audit_append
 from scanengine.run import RUN_ID_RE, RunState, now_iso, private_mkdir, run_id_ok
 from scanengine.site import NAME_RE
+
+_T = TypeVar("_T")   # what `while_site_idle`'s edit returns
 
 LOG = logging.getLogger("scan-console.manager")
 
@@ -1165,6 +1168,79 @@ class ScanManager:
             threading.Thread(target=self._watch, daemon=True,
                              args=(req.site, run_id, proc, log_path)).start()
             return (req.site, run_id)
+
+    def while_site_idle(self, site: str, edit: Callable[[], _T]) -> _T:
+        """Run `edit`, a change to `site`'s own files (P5 G3: an append to its scope.deny or scope.fragile),
+        under the one lock, the slot lock and the site's own lock held EXCLUSIVE, so two edits never interleave,
+        no console start of either kind begins meanwhile, and no CLI run of this site can take the site lock
+        (cmd_run holds it shared from before its run folder to its end, and refuses a busy site with exit 2).
+        Refused, nothing run, with `RunInProgress` while any scan of this site may be live (`_site_busy_locked`:
+        every one, not the first one found), while this console's stop of such a run still finishes, or while
+        anyone holds the site lock (a CLI run in its start window, a report, a purge); another console holding
+        the slot lock is `SlotBusy`, a RunInProgress too. A running scan keeps the lists it started with
+        (cmd_run reads the scope once), so the edit waits for it."""
+        if not (isinstance(site, str) and NAME_RE.fullmatch(site)):
+            raise ValueError("not a site name")
+        with self._lock, self._slot_flock():
+            busy = self._site_busy_locked(site)
+            if busy is not None:
+                raise RunInProgress(site, busy)
+            stopping = self._stop_running
+            if stopping is not None and stopping.get("site") in (site, None):
+                raise StopFinishing(stopping["site"], stopping["run_id"])
+            try:
+                held = sitelock.acquire(self.runs_root / site, shared=False, block=False)
+            except sitelock.LockHeld:
+                raise RunInProgress(site, "") from None
+            with held:
+                return edit()
+
+    def _site_busy_locked(self, site: str) -> str | None:
+        """The run id of a scan of `site` that may be live ("" when the id cannot be told either), or None; under the
+        lock. Every source is read, not the first live run found, and "cannot tell" counts as live (fail closed):
+        - this console's slot when it names this site or no site yet;
+        - any `.quickstart/<id>.pid` marker naming a live engine or a pid whose identity cannot be told, whose site is
+          this one or not known yet (a call before its run folder may be this site's); a marker that is there but
+          cannot be read, or a .quickstart folder that cannot be listed;
+        - any folder in runs/<site>/ whose engine.pid names a live engine, cannot be read or cannot be told, whatever
+          its run.json says (cmd_run writes engine.pid before run.json); a runs/<site> that is not a plain folder or
+          cannot be listed."""
+        active = self._active
+        if active is not None and active.get("site") in (site, None):
+            return str(active.get("run_id") or "")
+        qdir = self.runs_root / QUICKSTART_DIR
+        try:
+            names = [entry.name for entry in os.scandir(qdir)]
+        except FileNotFoundError:
+            names = []
+        except OSError:
+            return ""
+        for run_id in sorted({n[:-len(".pid")] for n in names if n.endswith(".pid")}):
+            try:
+                raw = _read_small(qdir / f"{run_id}.pid", PID_FILE_MAX)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return run_id
+            pid = _pgid(raw.decode("ascii", "replace").strip())
+            if pid is None:
+                return run_id                               # a marker naming no pid: a start this check cannot read
+            if self._engine_identity(pid, record=qdir / f"{run_id}.start") is not False and self._site_by_pid(run_id, pid) in (site, None):
+                return run_id
+        base = self.runs_root / site
+        try:
+            if not stat.S_ISDIR(os.lstat(base).st_mode):
+                return ""
+            folders = [entry for entry in os.scandir(base) if entry.is_dir(follow_symlinks=False)]
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return ""
+        for folder in folders:
+            alive, unreadable, unknown = self._engine_pid_state(Path(folder.path))
+            if alive or unreadable or unknown:
+                return folder.name
+        return None
 
     @staticmethod
     def _stop_unmarked(proc) -> bool:

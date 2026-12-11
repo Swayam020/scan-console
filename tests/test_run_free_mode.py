@@ -328,23 +328,31 @@ def test_free_run_range_inside_the_network_is_scanned(acked, monkeypatch):
     assert ctx.scope.limit == (ipaddress.IPv4Network(NETWORK),)      # the authority's range, as ever
 
 
-def test_free_run_ranges_come_from_the_scope_check_ack_judged(acked, monkeypatch):
-    """One read: the Scope cmd_run loads is the one check_ack judges and the one the guard gets,
-    so an allow file rewritten after it was loaded changes nothing in this run [R:S2]."""
+@pytest.mark.parametrize("edit", [False, True])
+def test_free_run_ranges_come_from_the_scope_check_ack_judged(acked, monkeypatch, capsys, edit):
+    """One read: the Scope cmd_run loads is the one check_ack judges and the one the guard gets [R:S2]. An allow file
+    rewritten after it was loaded never reaches the guard: since P5 G3 r1 minor 2 the scope files are hashed before the
+    read and again under the site lock, so the run refuses (exit 2) before its run folder and its guard; before that
+    it ran on the scope it had loaded."""
     real = authority.authorisation.check_ack
     judged = []
 
     def check_then_edit(ack, site, network, scope=None):
         judged.append(scope)
         problems = real(ack, site, network, scope)
-        (acked.dir / "scope.allow").write_text("192.0.2.0/23\n")       # widened behind the check
+        if edit:
+            (acked.dir / "scope.allow").write_text("192.0.2.0/23\n")       # widened behind the check
         return problems
 
     monkeypatch.setattr(authority.authorisation, "check_ack", check_then_edit)
     seen = stub_pipeline(monkeypatch)
-    assert cli.main(free_args()) == 0
-    ctx = seen["ctx"]
+    capsys.readouterr()
+    assert judged == [] and cli.main(free_args()) == (2 if edit else 0)
     assert judged and judged[0] is not None
+    if edit:
+        assert cli.SCOPE_CHANGED in capsys.readouterr().err and "ctx" not in seen
+        return
+    ctx = seen["ctx"]
     assert ctx.target_range == NETWORK and ctx.scope.allow == judged[0].allow
     assert ctx.scope.limit == (ipaddress.IPv4Network(NETWORK),)
 

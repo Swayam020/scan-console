@@ -28,6 +28,7 @@ from fastapi.responses import RedirectResponse
 from app.console import Console, console
 from app.manager import RunInProgress, ScanRequest, ToolLeftRunning
 from app.security import check_token
+from app.web_scopelists import panel as scope_lists_panel
 from scanengine import authorisation, doctor, tools, vulns
 from scanengine import exceptions as site_exceptions
 from scanengine.engagement import EID_RE, Engagement, EngagementError
@@ -385,6 +386,8 @@ def _render(request: Request, status_code: int, *, site_name: str, site: Site | 
         # NEXT 70 (b): a retired site.yml key, said here as the CLI says it (`scan: note:`); a note,
         # never a gap: it stops nothing
         "notices": list(site.notices) if site is not None else [],
+        # P5 G3: the site's deny and fragile lists, read-only (the add form is on GET /scans/scope-lists)
+        "scope_lists": scope_lists_panel(site, {}) if site is not None else None,
     }, status_code)
 
 
