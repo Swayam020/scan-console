@@ -2255,26 +2255,14 @@ class Guard:
             raise Refused("no light-read plan: a health check needs the guard's own plan first")
         device = self._health_device(ip, port)
         current = self._tier_current(device, ip)
-        if not final:                                   # A.5: a device capped after its deep step keeps its final check
-            if current.tier == tiers.LEAVE_ALONE:
-                raise Refused(f"{ip}: its device is leave_alone")
-            if current.held is not None or (current.tier == tiers.EMBEDDED and tiers.EMBEDDED_LIVE is not True):
-                raise Refused(f"{ip}: embedded checks not switched on yet")         # A.4
-            if current.tier == tiers.TRULY_FRAGILE:
-                raise Refused(f"{ip}: its device is truly_fragile: light reads only")
+        self._health_tier_check(current, ip, final)       # A.5: a device capped after its deep step keeps its final check
         for x in device.ips:
             self._light_scope(x)
         if any(self._light_first.get(x) is False for x in device.ips):
             raise Refused(f"{ip}: its device's first light read got no answer at all, so it gets no health check")
         if not final and any(x in self._health_stopped for x in device.ips):
             raise Refused(f"{HEALTH_STOPPED}: {ip}: its device was stopped by a health check")
-        if not final:
-            # T11 lane r1 (safety final MINOR-2; lane decision, fail closed, pending the owner's S1 ruling): after a
-            # run-wide stop that covers this device no NEW baseline or health check starts on it; an owed final check
-            # (final: a device that already had a deep step) still runs, it is the device's own safety
-            halt = self._tier_halt(current)
-            if halt is not None:
-                raise Refused(halt)
+        self._health_halt_check(current, final)            # T11 lane r1 (safety final MINOR-2)
         if self._light_busy.intersection(device.ips):
             raise Refused(f"{ip}: a read or check of its device is in flight")
         if not final and (port in tiers.NEVER_PORTS or port in device.never):
@@ -2282,6 +2270,24 @@ class Guard:
         if not final and not self._light_done(device.ips):
             raise Refused(f"{ip}: light reads not finished: no health check yet")     # Q3
         return device
+
+    def _health_tier_check(self, current, ip, final) -> None:
+        """Under `_lock`: refuse a non-final health check for leave_alone, embedded, or truly_fragile devices."""
+        if final:
+            return
+        if current.tier == tiers.LEAVE_ALONE:
+            raise Refused(f"{ip}: its device is leave_alone")
+        if current.held is not None or (current.tier == tiers.EMBEDDED and tiers.EMBEDDED_LIVE is not True):
+            raise Refused(f"{ip}: embedded checks not switched on yet")         # A.4
+        if current.tier == tiers.TRULY_FRAGILE:
+            raise Refused(f"{ip}: its device is truly_fragile: light reads only")
+
+    def _health_halt_check(self, current, final) -> None:
+        """Under `_lock`: after a run-wide stop, no new baseline or health check starts; owed final checks still run."""
+        if not final:
+            halt = self._tier_halt(current)
+            if halt is not None:
+                raise Refused(halt)
 
     def _health_device(self, ip, port):
         """Under `_lock`: the one readable LightDevice the plan holds for (ip, port) under any read kind (port None:

@@ -555,7 +555,7 @@ def _stages(state, ctx, oui_table: dict, registry: dict, blocked: str | None,
     return blocked, vulns_devices
 
 
-def _over_budget(est, budget_s: int, used: float, guard) -> str | None:
+def _over_budget(est, budget_s: int | float, used: float, guard) -> str | None:
     """NEXT 277: the skip reason when a stage estimated at `est` s would not finish inside what is left of the budget or of the
     authorised window (guard.window_left), whichever ends first; None when it fits or its time is not known. A window end nearer
     than the budget's, or at the same time, names itself (NEXT 281 change request): the window is the hard cut."""
