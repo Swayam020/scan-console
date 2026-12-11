@@ -67,6 +67,23 @@ def plain_fragile_reason(why):
      "(judged without the extra-call ports 9443)",
      "on the local network; only TCP 443 open (an unconfirmed port counts) "
      "(judged without the extra-call ports 9443)"),
+    # C2 (r2): stacked NodePort range suffixes - report._SUFFIXES must match the range form.
+    # The second case has a duplicate "TCP 443 open" fact that plain_fragile_reason removes.
+    # If the regex doesn't match the NodePort suffix, the algorithm fails to strip and restore
+    # it properly, leaving the duplicate unprocessed.
+    ("on the local network; only TCP 443 open (an unconfirmed port counts) "
+     "(judged without the extra-call ports 6443 and 27 NodePorts in 30000-32767)",
+     "on the local network; only TCP 443 open (an unconfirmed port counts) "
+     "(judged without the extra-call ports 6443 and 27 NodePorts in 30000-32767)"),
+    ("on the local network; only TCP 443 open; TCP 443 open (an unconfirmed port counts) "
+     "(judged without the extra-call ports 5 NodePorts in 30000-32767)",
+     "on the local network; only TCP 443 open (an unconfirmed port counts) "
+     "(judged without the extra-call ports 5 NodePorts in 30000-32767)"),
+    # Port facts that need deduplication after stripping a pure NodePort suffix (no regular ports)
+    ("on the local network; only TCP 80 confirmed open; TCP 80 open "
+     "(judged without the extra-call ports 2 NodePorts in 30000-32767)",
+     "on the local network; only TCP 80 confirmed open "
+     "(judged without the extra-call ports 2 NodePorts in 30000-32767)"),
     ("TCP 179 open; no confirmed TCP 6443, 10250, 2379, 2380 open "
      "(an unconfirmed port counts) (judged without the extra-call ports 6443)",
      "TCP 179 open; the port check did not confirm TCP 6443, 10250, 2379, 2380 open "

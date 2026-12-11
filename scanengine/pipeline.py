@@ -493,9 +493,18 @@ def _stages(state, ctx, oui_table: dict, registry: dict, blocked: str | None,
 
         start_estimate = extra.get("estimate_s")      # the stage-start value, before any revision
         def revise_estimate(seconds, _stage=stage, _state=state, _dir=ctx.run_dir, _extra=extra,
-                            _start=start_estimate):
-            """NEXT 641b: let a stage revise its own estimate (e.g., once web carry plan is known)."""
-            if type(seconds) is not int or seconds < 0 or seconds > 10 ** 8:
+                            _start=start_estimate, *, add_to_start=False, label="carry"):
+            """NEXT 641b: let a stage revise its own estimate (e.g., once web carry plan is known).
+            NEXT 347: `add_to_start` makes it the stage-start estimate plus `seconds` (the ports stage's NodePort
+            bound, at plan time); with no int start estimate there is nothing to add to and nothing is revised.
+            `label` is what estimate_revised records."""
+            if type(seconds) is not int or seconds < 0:
+                return
+            if add_to_start:
+                if type(_start) is not int:
+                    return
+                seconds += _start
+            if seconds > 10 ** 8:
                 # int >= 0 only (bool is a subclass of int, so `type is int` rejects True/False);
                 # the cap keeps a huge value out of run.json (json refuses ints over 4300 digits)
                 return
@@ -504,7 +513,7 @@ def _stages(state, ctx, oui_table: dict, registry: dict, blocked: str | None,
             if "estimate_first_s" not in _extra and _start is not None:
                 _extra["estimate_first_s"] = _start
             _extra["estimate_s"] = seconds
-            _extra["estimate_revised"] = "carry"
+            _extra["estimate_revised"] = label
             _stage.counts = dict(_stage.counts or {}) | _extra
             _state.save(_dir)
 
@@ -780,7 +789,8 @@ def _classified_with(ctx: StageContext, oui_table: dict) -> tuple[dict, str | No
         ruleset = rules.load_layers(Path(ctx.config_dir) / "rules.yml", ctx.site_rules)
         # FIX 1 MUST-1 (+ round 2 (c)): no port the extra calls send takes a mark away, signature ports included,
         # except a port network-bgp's ports_none names (NEXT 339, decisions-log)
-        only = autofragile.extra_ports(ctx.profile, ctx.ports_extra, ruleset, usable(ctx, "naabu") is not None)
+        # NEXT 347: plus the NodePort range where the ports stage's NodePort call can run (classify_strip_ports)
+        only = autofragile.classify_strip_ports(ctx.profile, ctx.ports_extra, ruleset, usable(ctx, "naabu") is not None)
         return autofragile.classify(ctx.run_dir, oui_table, ctx.scope, ruleset, extra_only=only), None, ruleset
     except Exception as exc:  # broad: fail closed: any classify failure makes every open-port address fragile
         # fail closed: the fallback below treats every address with an open port as fragile

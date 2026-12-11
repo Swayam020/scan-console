@@ -104,7 +104,7 @@ def test_the_pipeline_passes_the_runs_extra_call_only_ports(tmp_path, monkeypatc
     found, why = pipeline._classified(ctx, ta.OUI)
     # round 2 (c): every port the extra calls send, signature ports included (tests/test_fix1_round2.py)
     ruleset = rules.load_layers(ta.CONFIG_RULES.parent / "rules.yml", None)
-    assert why is None and seen["extra_only"] == autofragile.extra_ports(STANDARD, (23456,), ruleset, True)
+    assert why is None and seen["extra_only"] == autofragile.classify_strip_ports(STANDARD, (23456,), ruleset, True)
     assert set(extra_only()) <= set(seen["extra_only"])
     assert found[IP]["signature"] == "printer-maker"
 

@@ -758,7 +758,7 @@ def test_quick_bills_the_name_urls_httpx_probes():                  # NEXT 72 re
 # NEXT 641b: revise_estimate hook (through the real pipeline) and the web stage's call
 
 
-def _pipeline_web_counts(tmp_path, monkeypatch, values, start=100, result_counts=None):
+def _pipeline_web_counts(tmp_path, monkeypatch, values, start=100, result_counts=None, kw=None):
     """Run the REAL run_pipeline with a web registry stage that calls ctx.revise_estimate for each
     value in `values`; `estimate` is pinned so the stage starts with `start` (None = no estimate).
     Returns the stage's final counts (in memory) and the ones saved in run.json."""
@@ -770,7 +770,7 @@ def _pipeline_web_counts(tmp_path, monkeypatch, values, start=100, result_counts
 
     def stage_fn(ctx):
         for value in values:
-            ctx.revise_estimate(value)
+            ctx.revise_estimate(value, **(kw or {}))
         return StageResult("done", counts=dict(result_counts or {"services": 5}))
 
     state = run_pipeline(new_state(["discover", "ports", "web"]), pipeline_ctx(run), {},
@@ -816,6 +816,20 @@ def test_revise_estimate_without_a_start_estimate_and_two_calls_sets_no_first_va
     assert counts["estimate_s"] == 70 and saved["estimate_s"] == 70
     assert counts["estimate_revised"] == "carry"
     assert "estimate_first_s" not in counts and "estimate_first_s" not in saved
+
+
+@pytest.mark.parametrize("start,values,want", [(100, [139], 239), (100, [10 ** 8], None), (None, [139], None)],
+                         ids=["added", "over-cap", "no-start"])
+def test_revise_estimate_added_to_the_start_value(tmp_path, monkeypatch, start, values, want):
+    """347 item 8: the ports stage revises to the stage-START estimate plus the NodePort call's bound, labelled as its
+    own; an unknown start stays unknown (no estimate is invented) and the sum keeps the 10**8 cap."""
+    counts, saved = _pipeline_web_counts(tmp_path, monkeypatch, values, start=start,
+                                         kw={"add_to_start": True, "label": "nodeports"})
+    if want is None:
+        assert "estimate_revised" not in counts and counts.get("estimate_s") == start
+    else:
+        assert counts["estimate_s"] == saved["estimate_s"] == want and counts["estimate_first_s"] == start
+        assert counts["estimate_revised"] == "nodeports"
 
 
 def test_the_revise_hook_does_not_outlive_the_stage_loop(tmp_path, monkeypatch):

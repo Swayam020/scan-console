@@ -330,3 +330,10 @@ def test_real_nuclei_lines_parse_to_host_port_times():
 def test_nmap_792_is_a_verified_version():
     assert "7.92" in giveups.REGEX_VERSIONS["nmap"]
     assert giveups.version_check("nmap", "7.92") is None
+
+
+def test_the_one_slot_k8s_confirmation_log_is_read(tmp_path):
+    """347 (r2 MF-2): today's k8s hosts are confirmed into ports-k8s.log; its give-ups count like ports.log's."""
+    d = run_dir(tmp_path)
+    (d / "ports-k8s.log").write_text(BANNER + NMAP_GIVEUP.format(ip="192.0.2.5"))
+    assert giveups.stage_counts(d, "ports", TOOLS)["gave_up"] == 1

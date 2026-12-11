@@ -120,7 +120,7 @@ def test_a_shared_mac_dell_pair_on_esxi_ports_is_fragile_and_never_planned_under
     got = plan_ips(guard_for(tmp_path, run, PROFILES["standard"], naabu))
     assert ESXI in got and not got & {PAIR_A, PAIR_B}, got
     ruleset = rules.load_layers(CONFIG_RULES, None)
-    only = autofragile.extra_ports(PROFILES["standard"], (), ruleset, naabu)
+    only = autofragile.classify_strip_ports(PROFILES["standard"], (), ruleset, naabu)
     judged = dict(autofragile.judged_devices(run, ta.OUI, SCOPE, ruleset, extra_only=only))
     entry = judged[(PAIR_A, PAIR_B)]
     assert entry["signatures"] == ["hypervisor-esxi-auth", "bmc-maker"], entry
@@ -145,6 +145,9 @@ def test_the_guard_strips_exactly_what_the_pipeline_strips(tmp_path, monkeypatch
     assert why is None, why
     plan = plan_ips(guard_for(tmp_path, run, PROFILES[profile], naabu, extras))
     assert len(seen) == 2 and seen[0] == seen[1], seen
+    # 347: both strip the helper's set (the extra calls' ports, plus the NodePort range where that call can run)
+    ruleset = rules.load_layers(CONFIG_RULES, None)
+    assert seen[0] == sorted(autofragile.classify_strip_ports(PROFILES[profile], extras, ruleset, naabu))
     want = {ip for ip, e in found.items() if all(s in hvread.HYPERVISOR_SIGNATURES for s in e["signatures"])
             and not hvread.slp_only(tuple(e["signatures"]))}
     assert plan == want, (plan, want)
