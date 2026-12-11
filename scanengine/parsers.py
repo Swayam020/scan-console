@@ -1,6 +1,7 @@
 """Tool output -> plain dicts. Pure functions; nothing here runs a tool."""
 import ipaddress
 import json
+import logging
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -435,30 +436,55 @@ def parse_ip_addr(text: str) -> dict[str, tuple[str, ipaddress.IPv4Network]]:
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 NXC_FIELD_RE = re.compile(r"\(([A-Za-z][A-Za-z0-9 ]*):([^()]*)\)")
+_log = logging.getLogger(__name__)     # csec-f6: a refused nxc line is named by its address only
 
 
 def parse_nxc_smb(text: str) -> dict[str, dict]:
     """nxc smb host lines -> ip -> {name, domain, os, signing, smbv1, null_auth, dc}.
     `SMB <ip> <port> <NAME> [*] <os> (name:N) (domain:D) (signing:True) (SMBv1:False) ...`;
     only a line carrying a complete (signing:…) field is a host record (a torn line, the [+]
-    null-session line and the progress bar are not)."""
-    hosts = {}
-    for raw in text.splitlines():
-        line = ANSI_RE.sub("", raw)
+    null-session line and the progress bar are not).
+    csec-f6: the OS, name and domain are the server's own text, so a separator in one could print a
+    record line for another host. Lines split on "\\n" only (nxc's own); a line that repeats a tag
+    carries a forged tail and is no record; an address whose record lines disagree gets none (no
+    record = not answered, never a verdict); the server's text is CTRL-scrubbed and bounded.
+    Residual (pinned by a test): a target that prints no line of its own still takes a clean forged line."""
+    hosts: dict[str, dict] = {}
+    conflicted: set[str] = set()
+    for raw in text.split("\n"):
+        line = ANSI_RE.sub("", raw.removesuffix("\r"))
         fields = line.split()
         if len(fields) < 6 or fields[0] != "SMB" or not _ipv4(fields[1]) or "[*]" not in fields:
             continue
-        tags = {k.strip().lower(): v.strip() for k, v in NXC_FIELD_RE.findall(line)}
+        ip = fields[1]
+        pairs = [(k.strip().lower(), v.strip()) for k, v in NXC_FIELD_RE.findall(line)]
+        tags = dict(pairs)
+        if len(tags) != len(pairs):
+            _log.warning("nxc smb: a line for %s repeats a field tag; not a host record", ip)
+            continue
         if tags.get("signing") not in ("True", "False"):
             continue
         detail = line.split("[*]", 1)[1]
         os_name = detail.split(" (", 1)[0].strip()
-        hosts[fields[1]] = {"name": tags.get("name") or fields[3], "domain": tags.get("domain", ""),
-                            "os": os_name, "signing": tags["signing"] == "True",
-                            "smbv1": tags.get("smbv1") == "True",
-                            "null_auth": tags.get("null auth") == "True",
-                            "dc": tags.get("dc") == "True"}
+        record = {"name": _scanned(tags.get("name") or fields[3]), "domain": _scanned(tags.get("domain", "")),
+                  "os": _scanned(os_name), "signing": tags["signing"] == "True",
+                  "smbv1": tags.get("smbv1") == "True",
+                  "null_auth": tags.get("null auth") == "True",
+                  "dc": tags.get("dc") == "True"}
+        if ip in conflicted:
+            continue
+        if hosts.get(ip, record) != record:
+            del hosts[ip]
+            conflicted.add(ip)
+            _log.warning("nxc smb: %s has host lines that disagree; no record kept", ip)
+            continue
+        hosts[ip] = record
     return hosts
+
+
+def _scanned(value: str) -> str:
+    """A device's own text (nxc's name, domain, OS): control characters made spaces, bounded."""
+    return _text(textscrub.CTRL.sub(" ", value).strip())
 
 
 SCANNED_TEXT_MAX = 200     # a page title or Server header is the target's to choose: bounded
