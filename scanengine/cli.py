@@ -201,6 +201,7 @@ from scanengine import (authorisation, authority, baseline, cdn, doctor, engagem
                         environment, estimate, hostscope, inventory, loadavg, onboarding, oui, purge,
                         purge_delete, report, prestart, resolve, scopeprop, siem, tools, vulns)
 from scanengine import exceptions as site_exceptions
+from scanengine import startrecord
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.authority import effective_time_budget
 from scanengine.grammar import Ctx
@@ -304,6 +305,16 @@ def _refused(line: str) -> int:
     if _REFUSALS is not None:
         _REFUSALS.append(line)
     return 2
+
+
+def _write_start_record(run_dir: Path) -> None:
+    """csec F8: engine.start (`scanengine.startrecord`), so the console can tell this engine from a process that later
+    holds its pid. Any failure writes no record (the console then reads argv only, as before) and never stops the run."""
+    try:
+        startrecord.write_record(run_dir / "engine.start", os.getpid())
+    except (OSError, ValueError) as exc:
+        print(f"scan: no engine.start written ({exc}); the console tells this engine by its command line only",
+              file=sys.stderr)
 
 
 def _site_lock(site_runs: Path):
@@ -637,6 +648,7 @@ def cmd_run(args) -> int:
             private_mkdir(run_dir)                      # a racing same-id start raises and exits 2
         args.run_dir = run_dir                      # where `scan quickstart` finds the report
         (run_dir / "engine.pid").write_text(f"{os.getpid()}\n")   # how a caller stops this engine
+        _write_start_record(run_dir)                # csec F8: beside engine.pid, never inside it
         profile_sha = engagement.profile_digest(profile)     # D-23: the profile as run, on every audit line
         # what authorised the run, on every audit line: the engagement and its checksum, or a free
         # run's acknowledgement in their place (D-24a)

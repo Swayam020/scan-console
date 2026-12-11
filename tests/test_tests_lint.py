@@ -41,6 +41,9 @@ ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
     ("tests/test_print_flock.py", "dash-c-engine"): (
         1, "HOLDER takes scanengine.sitelock.acquire_print on a tmp run folder in a second process so the test can "
            "see the lock refuse: one lock call, no engine CLI, no scan"),
+    ("tests/test_manager_quickstart.py", "dash-c-engine"): (
+        1, "csec F8 CHILD_RECORD imports scanengine.startrecord, writes its own engine.pid + engine.start on a tmp run "
+           "folder, then execs into the module-form fake (tests/fake_quickstart.py, held): no engine CLI, no scan"),
     ("tests/test_creds.py", "dash-c-engine"): (
         1, "NO_SITE imports scanengine.creds in a clean interpreter and prints whether scanengine.site came along: "
            "an import-cycle check, no engine CLI, no scan"),
