@@ -232,6 +232,40 @@ def test_tier_sources_that_cannot_be_read_are_not_none_and_the_budget_still_caps
     assert [x["max_tier"] for x in audit(tmp_path) if x.get("result") == "CAPPED"] == ["leave_alone"]
 
 
+def test_a_guard_with_no_tier_sources_attribute_is_not_none_and_the_budget_still_caps(tmp_path, monkeypatch):
+    """Tests review r1 NIT-1: a guard object with no `tier_sources` attribute at all (gone after the hand-off) is not
+    "no sources": the gate's default is not None, so the budget checks follow: under a budget that fits nothing the plan
+    is capped to leave_alone and the stage is the budget skip (the run partial), never the quiet NO_SOURCES skip."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
+    g = make_guard(tmp_path)
+    real = type(g)
+    ts = g.tier_sources
+    box = {"gone": False}
+
+    class Missing(real):
+        @property
+        def tier_sources(self):
+            if box["gone"]:
+                raise AttributeError("tier_sources")
+            return ts
+
+        @tier_sources.setter
+        def tier_sources(self, value):
+            pass
+    g.__class__ = Missing
+
+    def ssh_drops(ctx):
+        box["gone"] = True
+        assert not hasattr(ctx.guard, "tier_sources")
+        return StageResult("done")
+    state, seen = run(tmp_path, g, budget_s=399, ssh_stage=ssh_drops)
+    st = state.stages["fragile"]
+    assert st.state == "skipped" and st.reason.startswith("time budget:") and st.reason != fragile.NO_SOURCES
+    assert "could not be judged" not in st.reason and "fragile" not in seen
+    assert "fragile" in budget_skipped(state) and state.state == "partial" and state.fragile["devices"]
+    assert [x["max_tier"] for x in audit(tmp_path) if x.get("result") == "CAPPED"] == ["leave_alone"]
+
+
 @pytest.mark.parametrize("budget_s, site, window", BUDGET_CASES)
 def test_sources_gone_after_the_plan_was_built_still_get_the_cap(tmp_path, monkeypatch, budget_s, site, window):
     """Safety review r1 nit 2: the no-sources skip is for a guard that has no plan. A guard whose plan was built at the

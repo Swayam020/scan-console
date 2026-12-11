@@ -1,10 +1,9 @@
 """NEXT 343 T11 (spec v6 §2.2, §2.5, §3, §5.4, §8 T11, Rulings 2-3; v6.1 §A.2, I-CEIL-3): the fragile tiers switched on.
-Acceptance tests written before the switch: A1-A4 fail while FRAGILE_TIERS_ON is False or `--fragile` is hidden, and
-pass once T11 flips the flag (EMBEDDED_LIVE stays False) and shows the flag; A5 pins the lane decision that
+Acceptance tests that pin the tiers-on behaviour: A1-A4, and A5 the lane decision that
 `fragile_devices_parallel` stays out of the intensity keys.
 
 None of these tests sets FRAGILE_TIERS_ON: they read the shipped value (`live` puts it back after the T7b `wire` fixture
-sets it True), so the end-to-end pins below run against what main ships. The world is the real Guard and the real
+sets it True), so the end-to-end pins below run against the shipped state. The world is the real Guard and the real
 pipeline and `fragile` stage; only the wire and subprocess layer the T7b tests fake is faked (lightwire.read and
 .check, the guard's `_run`, the nuclei help probe), each call recorded, and any socket connect or process start that
 gets past those fakes fails the test. Documentation addresses only."""
@@ -20,6 +19,7 @@ import pytest
 import test_next343_t7b_door as t7b
 from helpers import make_ctx, make_scope
 from test_autofragile import write_run
+from test_fragile_tiers_on_pins import TOOL_PATHS
 from test_next343_t7a_guard import RULES, STANDARD
 from test_next343_t7b_door import FIX, PAN, PAN2, wire, wire_calls  # noqa: F401 (wire: fixture)
 
@@ -77,13 +77,13 @@ def write_world(tmp_path):
 
 def make_world_guard(tmp_path):
     """The real Guard over the A2 world: the site's fragile_mode slow-deep (TierSources.mode, as the CLI builds it),
-    SITE on the site's scope.fragile, the T12 template fixture tree, a fake nuclei path (its `_run` is faked)."""
+    SITE on the site's scope.fragile, the T12 template fixture tree, every tool the guard knows at a fake path
+    (TOOL_PATHS: its `_run` is faked), so a deep call is refused by the guard, never by a missing tool."""
     run, csv = write_world(tmp_path)
     ts = TierSources(rules=RULES, oui=csv, profile=STANDARD, ports_extra=(), mode="slow-deep", fragile_deep=(),
                      ot_light=False)
     scope = make_scope(["192.0.2.0/24"], fragile=[f"{SITE}/32"])
-    g = Guard(Ctx(scope, run, FIX), tmp_path / "audit.jsonl", {"ping": "/bin/ping", "nuclei": "/fake/nuclei"},
-              tier_sources=ts)
+    g = Guard(Ctx(scope, run, FIX), tmp_path / "audit.jsonl", TOOL_PATHS, tier_sources=ts)
     g._exclusion_stats = guard_mod.outside_fetch.ListStats(entries=0, walked=0, unreadable=0)
     return wire_calls(g)
 
@@ -197,7 +197,8 @@ def test_a2_truly_fragile_light_reads_only_leave_alone_nothing_infrastructure_it
         rec = next(d for d in state.fragile["devices"] if ip in d["ips"])
         assert rec["steps_run"] == [] and rec["reads"] == [], ip
     tools = {r["tool"] for r in g.runs}
-    assert tools <= {"nuclei", "ping"}, tools                       # no nmap -sV, httpx, testssl, ssh-audit, ...
+    # tests review r1 NIT-3: the guard has a path for every tool (TOOL_PATHS), so this is a real check
+    assert set(TOOL_PATHS) > {"nuclei", "ping"} and tools <= {"nuclei", "ping"}, tools    # no nmap, httpx, testssl, ...
     assert all(INF in " ".join(map(str, r["argv"])) for r in g.runs)    # every process the stage started is INF's
 
 

@@ -1,8 +1,8 @@
-"""NEXT 343 T11 prep (spec v6 §2.1-2.2, §3, §4, §5.4; v6.1 §A.2, §A.10; T11 spec review lane-a-r0 MUST-3, SHOULD-7,
-SHOULD-8): what the code does once the fragile tiers are on, pinned offline while main still ships them off.
+"""NEXT 343 T11 (spec v6 §2.1-2.2, §3, §4, §5.4; v6.1 §A.2, §A.10; T11 spec review lane-a-r0 MUST-3, SHOULD-7,
+SHOULD-8): what the code does with the fragile tiers on.
 
 Every test here sets FRAGILE_TIERS_ON True with monkeypatch (EMBEDDED_LIVE stays False): nothing in this file reads or
-changes the shipped value, so it can sit on main before the flip and keeps holding after it. The world is the real Guard,
+changes the shipped value, so the pins hold on any FRAGILE_TIERS_ON value. The world is the real Guard,
 the real pipeline and the real `fragile` stage, with the stages before it faked (test_fragile_pipeline's way); only the
 wire and subprocess layer the T7b tests fake is faked (lightwire.read and .check, the guard's `_run`, the nuclei help
 probe), each call recorded, and any socket connect or process start that gets past those fakes fails the test.
@@ -716,17 +716,20 @@ A0_CASES = [pytest.param("", (), None, id="no-fragile-mode"),
             pytest.param(f"fragile_mode: {ALONE}\n", (), {"fragile_mode": SLOW}, id="leave-alone-site-engagement-slow-deep")]
 
 
+@pytest.mark.parametrize("budget_s", [pytest.param(1, id="budget-fits-nothing"), pytest.param(None, id="no-budget")])
 @pytest.mark.parametrize("site_text, more, eng_keys", A0_CASES)
 def test_a0_no_mode_or_leave_alone_reaches_nothing_more_with_the_tiers_on(tmp_path, monkeypatch, on, site_text, more,
-                                                                          eng_keys):
+                                                                          eng_keys, budget_s):
     """MUST-3 (i): a site with no fragile_mode, an explicit leave-alone, and a leave-alone site that the CLI's
     `--fragile slow-deep` or the engagement's fragile_mode slow-deep tries to raise: through the real CLI build path the
     guard has no tier sources; with the tiers ON the guard's audit has no lightread / health (baseline, check, final) /
     tiernuclei line, and the calls that reach the world's fragile addresses (wire, processes, ALLOWED lines) are
     exactly those of the same run with the tiers OFF (none). The stage is the no-sources skip (SHOULD-4: under a time
     budget that fits nothing, still not a budget skip), worded as the site's own leave-alone choice (lane r1 MINOR-3:
-    "not part of this scan", the run not partial)."""
-    rc, g, state, got_on, escaped = cli_run(tmp_path / "on", monkeypatch, on, site_text, more, eng_keys, budget_s=1)
+    "not part of this scan", the run not partial). Tests review r1 NIT-2: also with no time budget at all, where a slow-deep
+    plan built by mistake would not be capped, so the contact check below is load-bearing."""
+    rc, g, state, got_on, escaped = cli_run(tmp_path / "on", monkeypatch, on, site_text, more, eng_keys,
+                                            budget_s=budget_s)
     assert rc == 0 and escaped == [] and g.tier_sources is None and g.runs == []
     lines = audit(g.audit_path)
     assert [x for x in lines if x.get("tool") in TIER_DOORS] == []
@@ -737,9 +740,22 @@ def test_a0_no_mode_or_leave_alone_reaches_nothing_more_with_the_tiers_on(tmp_pa
 
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     rc, g_off, state_off, got_off, escaped = cli_run(tmp_path / "off", monkeypatch, on, site_text, more, eng_keys,
-                                                     budget_s=1)
+                                                     budget_s=budget_s)
     assert rc == 0 and escaped == [] and g_off.runs == [] and "fragile" not in state_off.stages
     assert got_on == got_off == {ip: NONE for ip in TIERED}
+
+
+def test_a0_a_hand_typed_fragile_stage_on_a_no_mode_site_reaches_nothing(tmp_path, monkeypatch, on):
+    """Tests review r1 MINOR-3: the console's shape, `--stages discover,ports,fragile` (a stale or hand-made post, kept
+    with the tiers on; `fragile` needs ports, ports needs discover), on a site with no fragile_mode, no time budget: the
+    stage is planned and reached, the guard has no tier sources, the stage is the site's leave-alone skip, and nothing
+    reaches any tiered address."""
+    rc, g, state, got, escaped = cli_run(tmp_path, monkeypatch, on, "", ("--stages", "discover,ports,fragile"))
+    assert escaped == [] and g.tier_sources is None and g.runs == [] and got == {ip: NONE for ip in TIERED}
+    assert [x for x in audit(g.audit_path) if x.get("tool") in TIER_DOORS] == []
+    assert state.stages["ports"].state == "done" and "ssh" not in state.stages
+    st = state.stages["fragile"]
+    assert (st.state, st.reason) == ("skipped", area_words.FRAGILE_LEFT_ALONE) and state.state == "done"
 
 
 @pytest.mark.parametrize("site_text", ["fragile_mode: deep-please\n", "fragile_mode: Slow-Deep\n",

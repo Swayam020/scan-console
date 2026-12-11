@@ -529,6 +529,17 @@ def test_a_stale_post_naming_fragile_while_tiers_are_off_launches_no_fragile_sta
     assert flag(launcher.argvs[0], "--stages") == "ports"
 
 
+def test_with_the_tiers_on_a_stale_post_naming_fragile_launches_it(tmp_path, monkeypatch):
+    """Tests review r1 MINOR-3, the on-counterpart: with the tiers on the form's filter keeps `fragile`, so a stale or
+    hand-made post naming it reaches the engine command line. What that run may touch is the CLI's and the guard's to
+    decide (test_fragile_tiers_on_pins: `--stages ports,fragile` on a site with no fragile mode reaches nothing)."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
+    app, launcher, client = build(tmp_path, monkeypatch)
+    resp = post(client, app, profile="standard", stages=["ports", "fragile"])
+    assert resp.status_code == 303
+    assert flag(launcher.argvs[0], "--stages") == "ports,fragile"
+
+
 def test_the_stage_refusal_lines_offer_only_the_stages_shown_while_tiers_are_off(tmp_path, monkeypatch):
     """NEXT 343 T8 review r1 n2: the refusal lines that list the stages a run may choose do not offer `fragile` while
     the tiers are off: choosing it there would only be dropped (a stale post) or refused (a hand-written --stages). T11:
