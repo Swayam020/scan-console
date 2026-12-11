@@ -8,8 +8,10 @@ same check runs on exactly the list that is logged and run, before the ALLOWED l
 
 Real Guard over fake tool paths (never FakeGuard), a planted password, RFC 5737 hosts.
 """
+import ast
 import json
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -572,13 +574,13 @@ def test_a_value_matching_a_fixed_result_is_refused_before_anything(tmp_path, mo
 @pytest.mark.parametrize("tool", sorted(GRAMMARS))
 def test_fake_guard_and_the_real_guard_agree_on_the_env_gates_for_every_tool(tmp_path, monkeypatch,
                                                                              tool):
-    """nit2: FakeGuard and Guard share `takes_env_extra` and the length rule; this pins their
-    parity over every tool in GRAMMARS (a stage test on the fake never passes a call the real
+    """nit2: FakeGuard and Guard share `takes_env_extra`, the length rule and the fixed-result rule
+    (X4); this pins their parity over every tool in GRAMMARS (a stage test on the fake never passes a call the real
     guard's env gates refuse)."""
     from helpers import FakeGuard
     assert _guard.takes_env_extra(GRAMMARS[tool]) == (type(GRAMMARS[tool]) is CredGrammar)
-    for extra in ({PW_ENV: NEUTRAL}, {PW_ENV: "short"}):
-        ctx = cred_ctx(tmp_path / tool / str(len(extra[PW_ENV])))
+    for extra in ({PW_ENV: NEUTRAL}, {PW_ENV: "short"}, {PW_ENV: "ALLOWED"}):
+        ctx = cred_ctx(tmp_path / tool / extra[PW_ENV])
         spy_popen(monkeypatch)
         real = Guard(ctx, tmp_path / "audit.jsonl", {tool: ECHO}, GRAMMARS)
         fake = FakeGuard(tmp_path, vet=False)
@@ -588,49 +590,138 @@ def test_fake_guard_and_the_real_guard_agree_on_the_env_gates_for_every_tool(tmp
                 guard.call(tool, [IP], "x.log", env_extra=extra)
                 outcomes.append(None)
             except Refused as exc:
-                outcomes.append(str(exc) if str(exc) in (cred_only(), too_short()) else "other")
+                outcomes.append(str(exc) if str(exc) in (cred_only(), too_short(), fixed_word())
+                                else "other")
         if _guard.takes_env_extra(GRAMMARS[tool]):
-            assert outcomes[1] == (too_short() if extra[PW_ENV] == "short" else None)
-            assert outcomes[0] in (outcomes[1], "other")   # the real one may refuse later, in its vet
+            expected = {"short": too_short(), "ALLOWED": fixed_word()}.get(extra[PW_ENV])
+            assert outcomes[1] == expected
+            if expected is None:
+                assert outcomes[0] in (None, "other")  # the real one may refuse later, in its vet
+            else:                                      # both refuse at the same gate, before any vet
+                assert outcomes[0] == expected
         else:                                        # the CredGrammar gate comes before the length rule
             assert outcomes == [cred_only(), cred_only()]
 
 
-def test_a_refused_fixed_result_word_is_not_redacted_from_later_audit_lines(tmp_path, monkeypatch):
-    """X3: after refusing a password that matches a fixed result word, later audit lines still
-    show the actual ALLOWED or REFUSED text plainly (the refused value is not registered for
-    redaction). _keep_out_of_audit runs AFTER the gate checks, not before."""
+def fixed_word():
+    """R2: the fixed refusal of a value inside a fixed audit result word (looked up at run time)."""
+    return _guard.ENV_EXTRA_MATCHES_FIXED_RESULT
+
+
+# X3 (r5 M1): every value long enough is kept before any line of the call is written, except a value
+# inside a fixed result word: that one is refused, never kept, and withheld from its own line's fields
+# other than `result`. One case per early gate of Guard.call, so each refusal path has its own line.
+FIXED_PIECE = "EFUSED"                     # inside REFUSED, the result word of every line below
+EARLY_GATES = {   # gate: (tool, args, extra values beside the password and FIXED_PIECE, reason)
+    "bad-name": ("winreg-inv", cred_args, {"bad_name": "Other-val-9"}, lambda: _guard.ENV_EXTRA_REFUSAL),
+    "argv": ("winreg-inv", lambda: [*cred_args()[:2], "--user", SECRET, *cred_args()[4:]], {},
+             lambda: SECRET_IN_ARGV),
+    "cred-only": ("testssl-mass", lambda: list(MASS_ARGS), {}, cred_only),
+    "too-short": ("winreg-inv", cred_args, {"SCAN_SHORT": "ab"}, too_short),
+    "fixed-result": ("winreg-inv", cred_args, {}, fixed_word),
+}
+
+
+@pytest.mark.parametrize("gate", sorted(EARLY_GATES))
+def test_an_early_refusal_line_masks_the_recorded_secret_and_withholds_the_fixed_piece(
+        tmp_path, monkeypatch, gate):
+    """r5 M1, the NIT-4 P2 setup on every early gate: the run folder is named after the password and
+    the site holds a value refused as a piece of a result word. The REFUSED line masks the run (the
+    password is kept first) and the site (the refused value is withheld from its own line), and
+    its own result word stays whole."""
+    tool, args, more, reason = EARLY_GATES[gate]
+    ctx = run_ctx(tmp_path, tmp_path / SECRET)
+    started = spy_popen(monkeypatch)
+    g = Guard(ctx, tmp_path / "audit.jsonl", {"winreg-inv": ECHO, "testssl-mass": ECHO},
+              {name: GRAMMARS[name] for name in ("winreg-inv", "testssl-mass")},
+              audit_extra={"site": f"site-{FIXED_PIECE}"})
+    with pytest.raises(Refused) as caught:
+        g.call(tool, args(), "x.log", env_extra={PW_ENV: SECRET, "SCAN_WORD": FIXED_PIECE, **more})
+    assert str(caught.value) == reason() and started == []
+    raw, lines = audit(tmp_path)
+    assert len(lines) == 1
+    line = lines[0]
+    assert line["result"] == "REFUSED" and line["reason"] == reason() and line["tool"] == tool
+    assert line["run"] == REDACTED and SECRET not in raw                # kept before the line
+    assert line["site"] == REDACTED and raw.count(FIXED_PIECE) == 1     # only inside REFUSED
+
+
+@pytest.mark.parametrize("extra", [{PW_ENV: "ALLOWED"}, {PW_ENV: "ALLOWED", "SCAN_SHORT": "ab"},
+                                   {"bad_name": "ALLOWED"}],
+                         ids=["fixed-result-gate", "too-short-gate", "bad-name-gate"])
+def test_a_refused_fixed_result_word_is_not_redacted_from_later_audit_lines(tmp_path, monkeypatch,
+                                                                            extra):
+    """X3: a value refused as a piece of a result word is never kept, whichever gate refuses its
+    call, so the later ALLOWED line of a good call reads ALLOWED, not <redacted>."""
     ctx = cred_ctx(tmp_path)
     started = spy_popen(monkeypatch)
     g = cred_guard(ctx, tmp_path)
-    # First call: refuse ALLOWED (env_extra_matches_fixed runs before _keep_out_of_audit)
     with pytest.raises(Refused):
-        g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: "ALLOWED"})
+        g.call("winreg-inv", cred_args(), "winreg.log", env_extra=extra)
     assert started == []
-    raw, lines = audit(tmp_path)
-    assert lines[0]["result"] == "REFUSED"
-    # The value "ALLOWED" is not in the REFUSED line (that's expected)
-
-    # Second call: a normal ALLOWED result (password is different, call succeeds)
-    started.clear()
-    g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: NEUTRAL})
-    raw, lines = audit(tmp_path)
-    # X3: the ALLOWED result word is visible, NOT <redacted>
-    # If the bug existed (registering refused values), ALLOWED would be redacted
-    assert lines[-1]["result"] == "ALLOWED"
-    assert "ALLOWED" in raw  # still visible, not redacted from the earlier refused value
+    assert g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: NEUTRAL}) == 0
+    assert len(started) == 1
+    _, lines = audit(tmp_path)
+    assert [line["result"] for line in lines] == ["REFUSED", "ALLOWED"]
+    assert lines[-1]["run"] == "run" and lines[-1]["tool"] == "winreg-inv"
 
 
-def test_an_efUSED_refusal_line_keeps_REFUSED_visible(tmp_path, monkeypatch):
-    """X3 part 2: a password that is a substring of REFUSED (e.g., "EFUSED") is refused, and the
-    refusal line's result word stays visible in the audit (the value is not registered for
-    redaction before the REFUSED line is written)."""
+def test_an_efused_refusal_line_keeps_its_own_result_word(tmp_path, monkeypatch):
+    """X3: "EFUSED" is a piece of REFUSED. Its call is refused with the fixed reason, and that
+    refusal's own line still reads REFUSED (the value is not kept before the line is written)."""
     ctx = cred_ctx(tmp_path)
     started = spy_popen(monkeypatch)
     g = cred_guard(ctx, tmp_path)
-    with pytest.raises(Refused):
-        g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: "EFUSED"})
-    assert started == []
-    raw, lines = audit(tmp_path)
-    assert lines[0]["result"] == "REFUSED"
-    assert "REFUSED" in raw  # the result word is visible, not <redacted>
+    with pytest.raises(Refused) as caught:
+        g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: FIXED_PIECE})
+    assert str(caught.value) == fixed_word() and started == []
+    _, lines = audit(tmp_path)
+    assert len(lines) == 1
+    assert lines[0]["result"] == "REFUSED" and lines[0]["reason"] == fixed_word()
+
+
+# X4 (r5 M2): every result word the engine's code writes, read from the code itself. A "result" whose
+# value is no literal word must be named here with why it is no guard audit result; any other one
+# fails the test (it cannot be read, so it cannot be shown to be refused).
+NOT_GUARD_RESULTS = {
+    ("guard.py", "None"): "the listener's outcome dict, returned, never audited",
+    ("guard.py", "result"): "the listener's outcome dict, returned, never audited",
+    ("report.py", "REMADE_RESULT"): "report.py's own line, written by auditlog, never redacted by a guard",
+    ("stages/fragile.py", "result"): "the fragile stage's step list, not an audit line",
+    ("selffix.py", "result"): "a self-fix action row, not an audit line",
+    ("pipeline.py", "work()"): "a worker thread's return box",
+}
+
+
+def result_words_in_code():
+    """(words, unread): every string literal written under a "result" key anywhere in scanengine/,
+    as a dict literal key or a subscript assignment, and each other "result" value not named in
+    NOT_GUARD_RESULTS, as "file:line: value"."""
+    root = Path(_guard.__file__).parent
+    words, unread = set(), []
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root).as_posix()
+        for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+            pairs = []
+            if isinstance(node, ast.Dict):
+                pairs = list(zip(node.keys, node.values))
+            elif isinstance(node, ast.Assign):
+                pairs = [(t.slice, node.value) for t in node.targets if isinstance(t, ast.Subscript)]
+            for key, value in pairs:
+                if not (isinstance(key, ast.Constant) and key.value == "result"):
+                    continue
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    words.add(value.value)
+                elif (rel, ast.unparse(value)) not in NOT_GUARD_RESULTS:
+                    unread.append(f"{rel}:{node.lineno}: {ast.unparse(value)}")
+    return words, unread
+
+
+def test_every_result_word_in_the_code_is_refused_as_an_env_value():
+    """X4: SETTINGS (cli.py) was missing from FIXED_AUDIT_RESULTS. Every result word the code writes
+    is in the set, and a value equal to it is refused by the fixed-result gate."""
+    words, unread = result_words_in_code()
+    assert unread == []
+    assert {"ALLOWED", "REFUSED", "SETTINGS"} <= words           # the reader found the code's words
+    assert sorted(words - _guard.FIXED_AUDIT_RESULTS) == []
+    assert [w for w in sorted(words) if not _guard.env_extra_matches_fixed({PW_ENV: w})] == []

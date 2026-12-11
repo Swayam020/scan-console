@@ -304,18 +304,19 @@ def env_extra_too_short(env_extra) -> bool:
     return any(v and len(v) < AUDIT_SECRET_MIN for v in (env_extra or {}).values())
 
 
+def in_fixed_result(value) -> bool:
+    """R2: True when `value` is a non-empty piece of a fixed audit result word (ALLOWED, REFUSED, etc)."""
+    return bool(value) and any(value in result for result in FIXED_AUDIT_RESULTS)
+
+
 def env_extra_matches_fixed(env_extra) -> bool:
     """R2: True when any value is a substring of a fixed audit result word (ALLOWED, REFUSED, etc).
 
     `redact_audit` works by substring, so a value that appears inside one of those results would
-    leave an audit line without a verdict (<redacted> instead of ALLOWED). Refuse before any call.
+    leave an audit line without a verdict (<redacted> instead of ALLOWED). Refuse before any call;
+    such a value is never kept for redaction (`Guard._keep_out_of_audit`), so it masks no result word.
     """
-    for v in (env_extra or {}).values():
-        if v:
-            for result in FIXED_AUDIT_RESULTS:
-                if v in result:
-                    return True
-    return False
+    return any(in_fixed_result(v) for v in (env_extra or {}).values())
 
 
 def redact_audit(value, secrets):
@@ -3203,33 +3204,32 @@ class Guard:
         An `env_extra` key outside `SCAN_[A-Z0-9_]+` is refused first, by name only. Then any
         non-empty env_extra (a value, an empty value or an unset) on a tool whose grammar is not
         exactly a CredGrammar is refused with ENV_EXTRA_CRED_ONLY, and a value shorter than
-        AUDIT_SECRET_MIN with ENV_EXTRA_TOO_SHORT, both before the vet (NEXT 637-carry). Every value
-        long enough is kept before any of these lines is written, and redacted from every field of
-        every audit line from then on (NIT-4)."""
+        AUDIT_SECRET_MIN with ENV_EXTRA_TOO_SHORT, both before the vet (NEXT 637-carry), and last a
+        value inside a fixed result word with ENV_EXTRA_MATCHES_FIXED_RESULT (R2). Every value long
+        enough is kept first, before any of these lines is written, and redacted from every field of
+        every audit line from then on (NIT-4), except a value inside a fixed result word: that one is
+        never kept, so it masks no result word, and its call is always refused. A refusal line of
+        this call withholds it from every field but `result` (r5 M1)."""
+        withhold = self._keep_out_of_audit(env_extra)
         leaks = secret_leaks(args, env_extra, log_name)
         redacted = [REDACTED if leak else a for a, leak in zip(args, leaks[:len(args)], strict=True)]
+
+        def refuse(reason: str, **more) -> Refused:
+            self._audit({"result": "REFUSED", "tool": tool, "args": redacted, "reason": reason, **more},
+                        withhold=withhold)
+            return Refused(reason)
+
         bad = env_extra_bad_names(env_extra)
         if bad:
-            self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
-                         "reason": ENV_EXTRA_REFUSAL, "keys": bad})
-            raise Refused(ENV_EXTRA_REFUSAL)
+            raise refuse(ENV_EXTRA_REFUSAL, keys=bad)
         if any(leaks):
-            self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
-                         "reason": SECRET_IN_ARGV})
-            raise Refused(SECRET_IN_ARGV)
+            raise refuse(SECRET_IN_ARGV)
         if env_extra and not takes_env_extra(self.grammars.get(tool)):
-            self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
-                         "reason": ENV_EXTRA_CRED_ONLY})
-            raise Refused(ENV_EXTRA_CRED_ONLY)
+            raise refuse(ENV_EXTRA_CRED_ONLY)
         if env_extra_too_short(env_extra):
-            self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
-                         "reason": ENV_EXTRA_TOO_SHORT})
-            raise Refused(ENV_EXTRA_TOO_SHORT)
+            raise refuse(ENV_EXTRA_TOO_SHORT)
         if env_extra_matches_fixed(env_extra):
-            self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
-                         "reason": ENV_EXTRA_MATCHES_FIXED_RESULT})
-            raise Refused(ENV_EXTRA_MATCHES_FIXED_RESULT)
-        self._keep_out_of_audit(env_extra)
+            raise refuse(ENV_EXTRA_MATCHES_FIXED_RESULT)
         return self._call(tool, args, log_name, timeout, exclusive=exclusive, quiet_gate=True,
                           env_extra=env_extra)
 
@@ -3512,25 +3512,31 @@ class Guard:
         self._audit({"result": "LISTEN-LEFT", "tool": LISTEN_TOOL, "args": [],
                      "reason": "the listener's capture was still running at the run's end"})
 
-    def _keep_out_of_audit(self, env_extra) -> None:
+    def _keep_out_of_audit(self, env_extra) -> tuple[str, ...]:
         """NIT-4: remember every value of this call's env_extra at least AUDIT_SECRET_MIN long, for
         `_audit` to redact from then on. Never forgotten: a later line of any call (its run, site,
-        reason or args) holding the value is redacted too. A shorter value is refused by `call`."""
-        keep = [v for v in (env_extra or {}).values() if isinstance(v, str) and len(v) >= AUDIT_SECRET_MIN]
+        reason or args) holding the value is redacted too. A shorter value is refused by `call`.
+        A value inside a fixed result word is not kept (it would mask that word on every later line,
+        r4 X3); `call` refuses it. Returns those values, for the call's own refusal line to withhold."""
+        values = [v for v in (env_extra or {}).values() if isinstance(v, str) and len(v) >= AUDIT_SECRET_MIN]
+        keep = [v for v in values if not in_fixed_result(v)]
         if keep:
             with self._audit_lock:
                 self._audit_secrets.update(keep)
+        return tuple(v for v in values if in_fixed_result(v))
 
-    def _audit(self, record: dict) -> None:
+    def _audit(self, record: dict, *, withhold: tuple[str, ...] = ()) -> None:
         """The record is this guard's, the write is auditlog's, so a site's log has one writer and a
         purge can rotate it in front of a line this guard is about to add. NIT-4: every field, `run`
         and audit_extra's `site` included, goes through `redact_audit` against every env value a call
-        has passed, so none of them is ever written."""
+        has passed, so none of them is ever written. `withhold`: values redacted from this one line,
+        in every field but `result` (a refused value inside a fixed result word, r5 M1)."""
         with self._audit_lock:
-            append(self.audit_path, redact_audit({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                                                  "run": self.ctx.run_dir.name,
-                                                  **self.audit_extra, **record},
-                                                 tuple(self._audit_secrets)))
+            line = redact_audit({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "run": self.ctx.run_dir.name,
+                                 **self.audit_extra, **record}, tuple(self._audit_secrets))
+            if withhold:
+                line = {k: v if k == "result" else redact_audit(v, withhold) for k, v in line.items()}
+            append(self.audit_path, line)
 
 
 # --- NEXT 495: the passive listener's blocks, filter, pinned binaries and pcap counting (§4.1, §4.4, §5.3) ---
