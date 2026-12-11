@@ -39,6 +39,7 @@ names, RFC 5737 addresses only, no network and no tools.
 """
 import dataclasses
 import os
+import urllib.error
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -48,6 +49,7 @@ import yaml
 from helpers import tool_infos
 from scanengine import analyse, engagement, environment, tools
 from scanengine import exceptions as site_exceptions
+from scanengine.analyst_prompt import REDIRECT_REFUSED, Redirected
 from scanengine.analyst_validate import AnalystError
 from scanengine.doctor import Check, blocking, check_site, gap_lines, render
 from scanengine.engagement import EngagementError
@@ -796,6 +798,120 @@ def test_a_site_with_no_analyst_block_gets_no_analyst_check_at_all(site, tmp_pat
     assert one(checks, "siem").ok is True                 # the site's SIEM is spoken of ...
     assert [c.id for c in checks if c.id.split(":")[0] == "analyst"] == []        # ... the analyst
     assert failing(checks) == []
+
+
+# --- the endpoint's answer to response_format, when the doctor was already allowed to probe -----
+
+def test_an_endpoint_that_accepts_response_format_says_so_on_the_analyst_line(tmp_path):
+    """ANALYST-400: one line on the analyst check, from the probe the CLI builds only under
+    `--probe`. Bought by the same permission as `/models`, never a call of its own."""
+    lab = make_site(tmp_path / "sites", "analyst", analyst=analyst_block())
+    checks = check_site(lab, now=NOW, selected=STANDARD, tools_infos=inventory(),
+                        analyst_probe=answering([{"id": "lab/model"}]),
+                        analyst_format_probe=answering(True), **provisioned(tmp_path))
+    got = one(checks, "analyst")
+    assert got.ok is True and got.blocking is False
+    assert "accepts response_format" in got.detail
+
+
+def test_a_400_to_response_format_is_a_pass_with_a_note_not_a_gap(tmp_path):
+    """The Spark model's 400 (grammar library missing) costs the analyst its strict JSON and
+    nothing else: the client falls back to plain JSON in text, so the doctor says so and carries
+    on. Not a failure, not a blocking row, not a pre-run gap."""
+    lab = make_site(tmp_path / "sites", "analyst", analyst=analyst_block())
+    checks = check_site(lab, now=NOW, selected=STANDARD, tools_infos=inventory(),
+                        analyst_probe=answering([]),
+                        analyst_format_probe=answering(False), **provisioned(tmp_path))
+    got = one(checks, "analyst")
+    assert (got.ok, got.blocking) == (True, False)
+    assert "refuses response_format: the analyst will fall back to plain JSON" in got.detail
+    assert blocking(checks) == [] and gap_lines(checks) == []
+
+
+def test_without_the_format_probe_the_analyst_line_does_not_mention_response_format(tmp_path):
+    """No `--probe` means no call and no word: the check is the `/models` one it was before."""
+    lab = make_site(tmp_path / "sites", "analyst", analyst=analyst_block())
+    checks = check_site(lab, now=NOW, selected=STANDARD, tools_infos=inventory(),
+                        analyst_probe=answering([{"id": "lab/model"}]),
+                        **provisioned(tmp_path))
+    assert "response_format" not in one(checks, "analyst").detail
+
+
+def test_an_unsupported_models_route_is_not_followed_by_the_format_probe(tmp_path):
+    """The format probe rides on an endpoint that answered `/models`; one that refused the route
+    has answered already, and the check keeps that sentence alone. The probe records its calls,
+    since the check swallows whatever a probe raises (r1 m2)."""
+    calls = []
+    lab = make_site(tmp_path / "sites", "analyst", analyst=analyst_block())
+    checks = check_site(lab, now=NOW, selected=STANDARD, tools_infos=inventory(),
+                        analyst_probe=raiser(ValueError("the model endpoint answered HTTP 404")),
+                        analyst_format_probe=lambda: calls.append("format") or True,
+                        **provisioned(tmp_path))
+    got = one(checks, "analyst")
+    assert got.ok is True and "response_format" not in got.detail
+    assert calls == []
+
+
+FORMAT_URL = f"{ANALYST_URL}/chat/completions"
+
+
+def _format_failure(tmp_path, exc):
+    """The analyst row when `/models` answered and the format probe, the run's own POST, raised."""
+    lab = make_site(tmp_path / "sites", "analyst", analyst=analyst_block())
+    checks = check_site(lab, now=NOW, selected=STANDARD, tools_infos=inventory(),
+                        analyst_probe=answering([{"id": "lab/model"}]),
+                        analyst_format_probe=raiser(exc), **provisioned(tmp_path))
+    got = one(checks, "analyst")
+    # the POST the run makes failed, so the run loses its notes: a gap, never an ok, never a stop
+    assert (got.ok, got.blocking) == (False, False)
+    assert got.detail.startswith(ANALYST_ADVISORY) and got.fix
+    assert blocking(checks) == [] and gap_lines(checks) == [got.detail]
+    return got
+
+
+@pytest.mark.parametrize("code", [401, 403, 404, 500])
+def test_a_format_probe_answered_with_another_http_code_is_a_gap_naming_the_code(tmp_path, code):
+    """ANALYST-400 r1 MF1: `/models` answered but the POST the run makes did not. The row says the
+    code in the client's words and never the server's own reason phrase."""
+    got = _format_failure(tmp_path, urllib.error.HTTPError(
+        FORMAT_URL, code, "SERVER-CHOSEN-PHRASE", None, None))
+    assert f"the model endpoint answered HTTP {code}" in got.detail
+    assert "SERVER-CHOSEN-PHRASE" not in got.detail
+
+
+def test_a_format_probe_refused_as_a_redirect_is_a_gap(tmp_path):
+    """The http->https case: `/models` answered, the POST was redirected and refused, so the run's
+    own call will be refused the same way."""
+    got = _format_failure(tmp_path, Redirected(REDIRECT_REFUSED))
+    assert "the model endpoint redirected; refused" in got.detail
+
+
+def test_a_format_probe_that_timed_out_is_a_gap_naming_the_kind(tmp_path):
+    got = _format_failure(tmp_path, urllib.error.URLError(TimeoutError("timed out")))
+    assert "TimeoutError" in got.detail
+
+
+def test_a_format_probe_that_raised_an_analyst_error_keeps_the_client_sentence(tmp_path):
+    got = _format_failure(tmp_path, AnalystError("cannot read the analyst key file (No such file)"))
+    assert "cannot read the analyst key file (No such file)" in got.detail
+
+
+def test_a_format_probe_answer_that_is_not_a_verdict_is_a_gap(tmp_path):
+    """Only True or False is a verdict; anything else the doctor cannot read fails closed."""
+    lab = make_site(tmp_path / "sites", "analyst", analyst=analyst_block())
+    checks = check_site(lab, now=NOW, selected=STANDARD, tools_infos=inventory(),
+                        analyst_probe=answering([{"id": "lab/model"}]),
+                        analyst_format_probe=answering("yes"), **provisioned(tmp_path))
+    got = one(checks, "analyst")
+    assert (got.ok, got.blocking) == (False, False)
+    assert "gave no verdict" in got.detail and gap_lines(checks) == [got.detail]
+
+
+def test_a_format_probe_that_raised_something_unknown_is_a_gap_naming_only_its_kind(tmp_path):
+    """Fail closed on what the doctor cannot read: a gap, worded by the exception's kind alone, so
+    no text it did not write reaches the doctor's output."""
+    got = _format_failure(tmp_path, ValueError("raw text the doctor never wrote"))
+    assert "ValueError" in got.detail and "raw text" not in got.detail
 
 
 # --- the site's own folder: the descriptor, the approval, the scope, the exceptions -------------

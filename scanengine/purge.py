@@ -62,7 +62,7 @@ RAW_DIRS = ("tls/", "ssh/", "winreg/", ".nxc/", ".tool-config/", ".chrome-")   #
 RAW_NAMES = ("arp.txt", "naabu.json", "naabu-extra.json", "naabu-extra-fragile.json",
              "httpx.json", "nuclei.jsonl", "nuclei-pass-a.jsonl",
              "nuclei-pass-b.jsonl", "nuclei-carried.jsonl", "wazuh_agents.txt",
-             "wazuh_agents.json", "tool-pgids", "engine.pid",
+             "wazuh_agents.json", "tool-pgids", "engine.pid", "engine.start",
              "nuclei-outputs")      # NEXT 361: the guard's list of the run's nuclei -jle files
 # Derived is a name list and nothing else, so a new tool's output is never deleted by accident
 # (plan §1). `vulns.stale.json` is a set-aside `vulns.json` (scanengine/vulns.py:144-147) and so

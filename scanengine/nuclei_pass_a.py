@@ -21,6 +21,8 @@ full set is A-recommended/v7 and the split A-recommended/v8 (v6 was the NEXT 93 
 NEXT 346/416 (4 Dec) adds the identity checks: a service whose root names no product (a bare JSON 404, a bare redirect)
 is identified only by asking its API path, so PASS_A_AI gains the inference-server API checks and PASS_A_MONITORING holds
 the Prometheus API checks; both run on every confirmed web service, any port. Full set v9 -> v11, split v10 -> v12.
+NEXT 564b (9 Dec) adds PASS_A_PLATFORM, the same kind of identity check for a Kubernetes API server: full set v11 -> v13,
+split v12 -> v14.
 """
 from __future__ import annotations
 
@@ -32,7 +34,7 @@ import yaml
 
 from scanengine.grammar import NUCLEI_EXCLUDED_TAGS
 
-PASS_A_RULE = "A-recommended/v11"   # NEXT 346/416: the identity checks below (v9 -> v11, split v10 -> v12)
+PASS_A_RULE = "A-recommended/v13"   # NEXT 564b: PASS_A_PLATFORM (v11 -> v13, split v12 -> v14); 346/416 made v11
 # The split (B2) is the rule webcarry.PASS_A_SPLIT_RULE records (the web stage records it under `scale`): the split plus
 # PASS_A_DETECT (TECHWAF-1, 24 Nov). This constant (PASS_A_RULE) is what `today` and the scale fallback run: their Pass B
 # is nuclei -as, which already runs both detect templates. The version history is the docstring above.
@@ -138,6 +140,17 @@ PASS_A_MONITORING = (
 # llamacpp-detect follows redirects (host-redirects: true, max-redirects: 2) and the guard forces -fhr -mr 3 on every
 # call without -H (guard.py: up to three same-host hops per request).
 
+# NEXT 564b (9 Dec): platform APIs, the same kind of identity check. A Kubernetes API server answers / with a 401/403 JSON
+# to an anonymous caller, so httpx names no tech, Pass B picks no template (config/pass-b-tags.yml maps no Kubernetes), and
+# the cluster's version (scanengine/vulnkb/eol.yml matches nuclei_template kubernetes-version) was never read.
+# kubernetes-version is one GET {{BaseURL}}/version, word-matched on gitVersion + goVersion + platform, gitVersion
+# extracted; only that file, not the kubernetes dirs (kubelet, kube-api). Cost per confirmed web service: +1 request by its
+# max-request; worst case +4 same-host requests: the template sets no redirect keys, but the guard forces -fhr -mr 3 on
+# every call without -H (one request plus up to three same-host hops). With the five above: +7 requests, worst case +28.
+PASS_A_PLATFORM = (
+    "http/technologies/kubernetes/kubernetes-version.yaml",
+)
+
 # TECHWAF-1 (Swayam 24 Nov): the two broad detection templates, added to every Pass A call of the
 # split (rule v4) only. Tagged `tech`, they reach a service only through nuclei -as, and the split's
 # Pass B is a -t list picked by tech, so in Task 16 Step 2 neither ran (16 info rows lost against
@@ -201,7 +214,8 @@ def pass_a_template_paths(tech: list[str] | None = None,
     runs; a product template runs only when httpx named that product on the service. The result is
     then per-template paths. With no readable tree, or no readable tag map, to split, the full set
     stands (fail-safe). The caller passes tag_map (as select_pass_b does); None loads it once here."""
-    full = [*PASS_A_EXPOSURE_DIRS, *PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI, *PASS_A_MONITORING]
+    full = [*PASS_A_EXPOSURE_DIRS, *PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI, *PASS_A_MONITORING,
+            *PASS_A_PLATFORM]
     if tech is None or templates_dir is None or not Path(templates_dir).is_dir():
         return full
     from scanengine.nuclei_pass_b import load_tag_map     # pass B imports this module
@@ -211,7 +225,8 @@ def pass_a_template_paths(tech: list[str] | None = None,
     if not tag_map:
         return full                                   # unreadable or empty map: no split
     product_tags = {tag for tags in tag_map.values() for tag in tags} - PASS_A_NOT_PRODUCT_TAGS
-    allowlisted = {*PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI, *PASS_A_MONITORING}   # R20: always generic
+    allowlisted = {*PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI, *PASS_A_MONITORING,
+                   *PASS_A_PLATFORM}                                                            # R20: always generic
     wanted = {tag for name in tech
               for tag in tag_map.get(name.split(":", 1)[0].strip().lower(), ())}
     root = Path(templates_dir)
@@ -236,7 +251,7 @@ def list_pass_a(templates_dir: Path | None) -> list[str]:
     found: list[str] = []
     for rel_dir in PASS_A_EXPOSURE_DIRS:
         found.extend(_yaml_under(root, rel_dir))
-    for rel in (*PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI, *PASS_A_MONITORING):
+    for rel in (*PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI, *PASS_A_MONITORING, *PASS_A_PLATFORM):
         path = root / rel
         if path.is_file() and path.suffix.lower() in _YAML_SUFFIXES:
             found.append(rel)

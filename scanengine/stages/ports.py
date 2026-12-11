@@ -12,8 +12,8 @@ to look for on top of the top-N list: one more guarded call for exactly those po
 files (naabu-extra.json / ports-extra.xml) and the same merge. A site's `ports: extra:`
 (run.json `ports_extra`) joins that same call: it scans the union of the two lists, so a site and a
 profile can never write the same files twice. A profile with `common_ports: true` (FIX 1, `standard`)
-adds scanengine.common_ports' 38 documented service defaults that the top 1000 misses (SIEM agents,
-data clusters, containers, consoles, AI servers) to that same call, after its own and the site's
+adds scanengine.common_ports' 42 documented service defaults that the top 1000 misses (SIEM agents,
+data clusters, containers, consoles and remote-access/sync services, AI servers) to that same call, after its own and the site's
 ports; they never join the site-fragile call below. Under `today` the one-call confirmation (below) sends each
 non-site-fragile host the union of every such host's open ports, common ones included: port listing
 only, at most the list's ports more (FIX 1 review MINOR-3, accepted). A port only the extra call lists
@@ -78,7 +78,7 @@ from scanengine import autofragile
 from scanengine.grammar import Refused
 from scanengine.guard import QuietRefused, Stopped
 from scanengine.intensity import slots_of
-from scanengine.parsers import jsonl, parse_naabu, parse_nmap
+from scanengine.parsers import jsonl, nmap_problem, parse_naabu, parse_nmap
 from scanengine.scope import Scope, ip_key, parse_ipv4
 from scanengine.stages import (NO_TIME, QUIET_REFUSED, RECALL_FLOOR, StageContext, StageResult,
                                confirmed_only, no_time_rows, note_not_checked, recall_items,
@@ -728,8 +728,10 @@ def _nmap_extra(ctx: StageContext, ips: list[str], extra: list[int], spec: _Extr
         return failed, counts
     if not used:                                      # no call: never claim it found nothing
         return None
-    if not (ctx.run_dir / spec.xml).exists():         # nmap wrote nothing: it found nothing
-        return 0, counts
+    if not (ctx.run_dir / spec.xml).exists():
+        # SFH-9D ST7 (NEXT 231, as discover reads it): nmap writes -oX even when it finds nothing, so a 0 exit with no
+        # file is a failed call, never "found 0"; the caller falls back (no retry is added)
+        return f"failed: {nmap_problem(ctx.run_dir / spec.xml)}", counts
     try:
         parsed = parse_nmap(ctx.run_dir / spec.xml)
     except ParseError:              # a 0 exit and no readable XML: never merged, the call failed

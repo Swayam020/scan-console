@@ -125,13 +125,15 @@ def _nuclei_slots(ctx) -> int:
     return min(found) if found else 1
 
 
-def cap(guard) -> None:
-    """Narrow-only: every device leave_alone from now on (Guard.cap_tiers, audited by the guard); a guard with no such
-    door, or one that raises, changes nothing (no door is called after a skip anyway)."""
+def cap(guard) -> str | None:
+    """Narrow-only: every device leave_alone from now on (Guard.cap_tiers, audited by the guard). None when it was asked;
+    a guard with no such door, or one that raises, changes nothing (no door is called after a skip anyway) and gives the
+    exception's type name, which the caller records as `cap_failed` (SFH-9D ST1: the type only, never its text)."""
     try:
         guard.cap_tiers(LEAVE_ALONE)
-    except Exception:  # broad: fail closed: a cap that raises changes nothing; no door is called after a skip
-        pass
+    except Exception as exc:  # broad: fail closed: a cap that raises changes nothing; no door is called after a skip
+        return type(exc).__name__
+    return None
 
 
 def left_out(guard, reason: str, minutes: int | None) -> dict:
@@ -495,8 +497,8 @@ def run(ctx) -> StageResult:
         return StageResult("skipped", reason=SHADOW)
     minutes = budget_minutes(ctx)
     if minutes is None:
-        cap(guard)
-        return StageResult("skipped", reason=BAD_BUDGET)
+        failed = cap(guard)
+        return StageResult("skipped", {"cap_failed": failed} if failed else {}, BAD_BUDGET)
     if getattr(guard, "tier_sources", None) is None:
         return StageResult("skipped", reason=NO_SOURCES)
     record = guard.tier_record()
@@ -548,11 +550,12 @@ def run(ctx) -> StageResult:
 
 
 def _counts(guard, devices: list, ph: _Phase, minutes: int) -> dict:
+    unreadable = None
     try:
         final = guard.tier_record()
         now = {tuple(d["ips"]): d for d in final.get("devices", [])} if isinstance(final, dict) else {}
-    except Exception:  # broad: fail closed: a plan record it cannot read leaves each device's own tier and why
-        now = {}
+    except Exception as exc:  # broad: fail closed: a plan record it cannot read leaves each device's own tier and why
+        now, unreadable = {}, f"tier record unreadable ({type(exc).__name__})"     # SFH-9D ST2: the record says so
     out = []
     for d in devices:
         e = now.get(d.ips) or {}
@@ -573,6 +576,8 @@ def _counts(guard, devices: list, ph: _Phase, minutes: int) -> dict:
     if ph.entries_asked:
         counts["tier_templates"] = len(ph.entries) if ph.entries is not None else ph.entries_error
     counts[RECORD] = {"budget_minutes": minutes, "devices": out}
+    if unreadable:
+        counts[RECORD]["error"] = unreadable
     return counts
 
 
