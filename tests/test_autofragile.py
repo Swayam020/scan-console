@@ -712,3 +712,29 @@ def test_the_why_names_the_nodeport_range_not_every_port(tmp_path, nodeports, wo
     assert got["signature"] == "embedded-unknown-maker" and got["why"].endswith(suffix) and len(got["why"]) < 300
     plain = plain_fragile_reason(got["why"])
     assert plain.endswith(" " + suffix) and plain.count("judged without") == 1 and plain_fragile_reason(plain) == plain
+
+
+def test_a_ports_only_rule_with_nodeports_names_the_range(tmp_path):
+    """C1 (r2): The bare view path (autofragile.py:150-152) uses stripped_words for the
+    suffix when NodePorts are in extra_only but not all the match ports. The suffix must be
+    "N NodePorts in 30000-32767", not a 2,768-port list (< 300 chars). If line 152 reverts
+    to ', '.join(dropped), a device with all NodePorts open produces a why > 20000 chars."""
+    from scanengine.report import plain_fragile_reason
+    # Use network-bgp (ports_any=[179], ports_none=[6443, 10250, 2379, 2380]):
+    # judged with [179, 6443, NodePorts] fails (6443 in ports_none)
+    # bare with [179] succeeds (179 not in extra_only)
+    # -> line 152 suffix uses stripped_words(dropped)
+    cisco_mac = "c4:64:13:00:00:00"  # Cisco OUI for on_link matching
+    nodeports = list(range(30000, 32768))  # every NodePort (2768 ports)
+    write_run(tmp_path, [{"ip": "192.0.2.10", "mac": cisco_mac, "family": "network-device"}],
+              {"192.0.2.10": [179, 6443, *nodeports]})
+    # Custom extra_only: 6443 + NodePorts but NOT 179 (to exercise bare path)
+    from scanengine.autofragile import NODEPORT_RANGE
+    extra_only = [6443, *nodeports]
+    got = classify(tmp_path, OUI, SCOPE, RULES, extra_only=extra_only)["192.0.2.10"]
+    assert got["signature"] == "network-bgp"
+    # The suffix must be compact, not the full port list (would be ~19.5 KB)
+    assert len(got["why"]) < 300, f"why too long ({len(got)} chars), stripped_words path broken"
+    # Must include the range form, not individual ports
+    assert "2768 NodePorts in 30000-32767" in got["why"], "NodePort range not compacted"
+    assert "30000, 30001," not in got["why"], "Individual NodePorts listed (not compact)"
