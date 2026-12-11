@@ -147,6 +147,37 @@
       (a page load: what you typed here is not kept); choosing another profile above without it keeps
       these boxes, and the start refuses a stage that profile does not run.{% endif %}</p>
     {% endif %}
+    {% if estimate %}
+    {# P5 G1: the engine's own figures (scanengine/prestart.form_estimate) for the engagement, range, profile and
+       stages this page was rendered with. There is no script: they move only when a refused start or the profile
+       link renders the page again (a plain GET reload resets the boxes), and the visible sentence below says so. #}
+    <div class="estimate">
+      <p><strong>Estimated time</strong></p>
+      {% if estimate.unknown %}
+      <p class="help">{{ estimate.unknown }}</p>
+      {% else %}
+      <ul class="help">
+        {% if estimate.discover %}<li>Finding devices ({{ estimate.targets }} address{{ "" if estimate.targets == 1 else "es" }}): about {{ estimate.discover }}.</li>{% endif %}
+        {% if estimate.ports %}<li>Ports: {{ estimate.ports }}.</li>{% endif %}
+        {% for stage, text in estimate.later %}<li>{{ stage }}: about {{ text }} if every address answered and had one open service per stage.</li>{% endfor %}
+      </ul>
+      {% if estimate.no_estimate %}<p class="help">No estimate for: {{ estimate.no_estimate | join(", ") }}.</p>{% endif %}
+      {% if estimate.budget %}<p class="help">{{ estimate.budget }}</p>{% endif %}
+      <p class="help">Model figures, not limits: the real time depends on how many devices answer.{% if estimate.later | selectattr(0, "equalto", "versions") | list %}
+        The versions figure includes a typical slowest call, so it is not a bound.{% endif %}{% if estimate.names_added %}
+        Hostnames add to them.{% endif %}</p>
+      {% endif %}
+      <p><strong>Speed this scan would run at</strong> (read-only)</p>
+      <ul class="help">
+        {% for label, value in estimate.rates %}<li>{{ label }}: {{ value }}</li>{% endfor %}
+      </ul>
+      {% if estimate.notes %}<p class="help">Why these rates are capped:</p>
+      <ul class="help">{% for n in estimate.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
+      <p class="help">The time and speed above are for the engagement, range, profile and stages as this page loaded.
+        Changing them here does not update the figures; they update when a start is refused or after you
+        choose a profile link.</p>
+    </div>
+    {% endif %}
     {% if show_baseline %}
     <label class="check"><input type="checkbox" name="baseline" value="on"
       {% if values.baseline %}checked{% endif %}> Log the window to the triage baseline</label>
