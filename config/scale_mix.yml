@@ -1,0 +1,12 @@
+# Default service mix for scale testing - made-up web-heavy office profile
+# Weights represent approximate frequency in a typical office network
+services:
+  http: 0.30      # HTTP on port 80
+  https: 0.25     # HTTPS on port 443
+  ssh: 0.15       # SSH on port 22
+  smb: 0.10       # SMB on port 445
+  rdp: 0.08       # RDP on port 3389
+  dns: 0.05       # DNS on port 53
+  snmp: 0.03      # SNMP on port 161
+  mysql: 0.02     # MySQL on port 3306
+  postgres: 0.02  # PostgreSQL on port 5432
