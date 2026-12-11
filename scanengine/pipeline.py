@@ -671,7 +671,13 @@ def _no_sources(state: RunState) -> tuple[str, str]:
         elif type(built) is str and built:
             why = f"{fragile.NO_PLAN_BUILD}: {built}"
         elif "error" in rec and error is None and built is None and rec.get("mode") == "leave-alone":
-            return "skipped", FRAGILE_LEFT_ALONE
+            # N2: FRAGILE_LEFT_ALONE only when the site itself chose it, not when engagement/cli lowered it
+            said = rec.get("said") or {}
+            if said.get("site") == "leave-alone":
+                return "skipped", FRAGILE_LEFT_ALONE
+            # engagement or --fragile lowered it: still a skip, but say which
+            who = next((w for w, m in said.items() if m == "leave-alone"), "engagement or --fragile")
+            return "skipped", f"fragile mode leave-alone: {who} set leave-alone"
     state.fragile = {"error": why}
     return "failed", why
 

@@ -538,7 +538,7 @@ def test_a3_the_health_rule_on_the_wire(tmp_path, on, base, seconds, verdict):
                for s in pan2["steps_skipped"] if s["step"] == "baseline"), pan2["steps_skipped"]
     # no deep step on PAN, so no final check either (guard.final_check: "no deep step on its device")
     assert not [x for x in lines if x.get("result") == "FINAL" and PAN in (x.get("device") or [])]
-    # T11 lane r1 (safety final MINOR-2; lane decision, fail closed, pending the owner's S1 ruling): after PAN's stop
+    # T11 lane r1 (safety final MINOR-2; pen ruling S1, fail closed): after PAN's stop
     # nothing new reaches PAN2 but its light reads (done before any deep step): its baseline is refused at the guard's
     # health door, so no sample, ping, check, tier call or final check reaches it
     assert [(t, s) for t, _, s in allowed_on(lines, PAN2) if t != "lightread"] == []
@@ -607,9 +607,10 @@ def test_a3_the_stops_hold_at_the_default_parallel_whatever_the_order(tmp_path, 
     No gate lets a new step on (baseline, check or tier call; final checks are owed, so not counted) once the stop that
     covers its device is set: the run-wide stop for every device, the health stop for PAN's family (PAN, PAN2: same
     maker). Each gate's state is read under the guard's own lock, the one its decision was made under. PAN2's worker
-    waits (real time, at most 5 s) for PAN's stop before its baseline, so the stop is certain to come first for it (not
+    waits (threading.Event) for PAN's stop before its baseline, so the stop is certain to come first for it (not
     vacuous); every other device runs in whatever order the workers take."""
-    seen, widths = [], []
+    import threading
+    seen, widths, stopped = [], [], threading.Event()
     real = fragile._parallel
     monkeypatch.setattr(fragile, "_parallel", lambda ctx: widths.append(real(ctx)) or widths[-1])
 
@@ -619,11 +620,19 @@ def test_a3_the_stops_hold_at_the_default_parallel_whatever_the_order(tmp_path, 
             silent_after_its_call(on)(g)
         baseline = g.baseline
 
+        # Signal when PAN's stop is set (under the guard's lock, so race-free)
+        real_gate = g._health_gate
+        def gate_with_signal(ip, port, *a, **k):
+            try:
+                return real_gate(ip, port, *a, **k)
+            finally:
+                if ip == PAN and (PAN in g._health_stopped or g._run_halt is not None):
+                    stopped.set()
+        g._health_gate = gate_with_signal
+
         def after_the_stop(ip, port):
             if ip == PAN2:
-                end = time.monotonic() + 5
-                while PAN not in g._health_stopped and g._run_halt is None and time.monotonic() < end:
-                    time.sleep(0.005)
+                stopped.wait(timeout=5.0)  # N4: event-based, not time-poll
             return baseline(ip, port)
         g.baseline = after_the_stop
     checks = [0.02, 0.02, None] if how == "health-stop" else []

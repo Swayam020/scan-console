@@ -1003,7 +1003,7 @@ def health_lines(tmp_path, ip, result):
 
 @pytest.mark.parametrize("how", HALTS)
 def test_after_a_run_wide_stop_no_new_baseline_starts_on_a_device_it_covers(g, wire, tmp_path, how):
-    """Lane r1 safety final MINOR-2 (lane decision, fail closed, pending the owner's S1 ruling): after any run-wide stop
+    """Lane r1 safety final MINOR-2 (pen ruling S1, fail closed): after any run-wide stop
     the guard starts no NEW baseline on a device the stop covers, every trigger: one device silent entirely, a final
     check cut by an error, three health-stopped devices, the same maker, the same product pattern. Refused and audited,
     and not one check sample went out."""
