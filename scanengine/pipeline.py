@@ -281,7 +281,18 @@ def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
                 names = len(ctx.scope.name_addresses.names_for(ip))
                 bare = 1 if ctx.scope.in_site(ip) or not names else 0
                 per_device[ip] = per_device.get(ip, 0) + bare + names
-            return {"services": len(cands), "device_urls": list(per_device.values())}
+            # NEXT 345: the URLs web.run's own probe-only httpx call asks (bare-address side only), from ports.json
+            # with its unconfirmed rows (a host holding one gets none); the services they turn up are not billed here.
+            # Without a usable httpx web.run makes no probe call, so none is billed (345 r1, safety minor 3).
+            # Billed at HTTPX_S_PER_URL (0.31 s, measured on web candidates that answer); a silent probe-only port
+            # costs ~2 s of wall time (https then http, 10 s each, 10 threads), so a mostly silent list can run ~6x
+            # over this bill, up to PROBE_TIMEOUT (spec 345 MF-4 chose the measured rate; P11 measures).
+            probe_n = 0
+            if usable(ctx, "httpx") is not None:
+                raw = _read_json(ctx, "ports.json")
+                probe = web.probe_only(keep(versions) if versions is not None else None, keep(raw))
+                probe_n = sum(1 for ip, _url in probe if web.bare_side(ctx.scope, ip))
+            return {"services": len(cands), "device_urls": list(per_device.values()), "probe_only": probe_n}
         if name == "tls":
             from scanengine.stages import tls
             todo = tls.targets(ctx)
