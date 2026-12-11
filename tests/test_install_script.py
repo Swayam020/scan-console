@@ -492,6 +492,59 @@ class TestMutants:
                 # Local side should be 127.0.0.1 or just :port (implicit loopback)
                 assert "127.0.0.1:" in line or ":8765:" in line, f"SSH line doesn't bind to loopback: {line}"
 
+    def test_ssh_line_exact_loopback_format(self, fake_root: Path) -> None:
+        """Catches M6c: ssh -L *:8765 (binds to all interfaces).
+
+        The ssh line must be exactly:
+          ssh -N -o ExitOnForwardFailure=yes -L <port>:127.0.0.1:<port> <user>@<host>
+        or:
+          ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:<port>:127.0.0.1:<port> <user>@<host>
+
+        A '-L *:8765' mutant or '-L 0.0.0.0:8765' must fail this test.
+        """
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--dry-run", "--root", str(fake_root)],
+            capture_output=True,
+            text=True,
+            cwd=INSTALL_SCRIPT.parents[2],
+        )
+        assert result.returncode == 0
+
+        ssh_lines = [
+            line.strip()
+            for line in result.stdout.split("\n")
+            if "ssh" in line and "-L" in line
+        ]
+        assert ssh_lines, "No ssh tunnel line found in output"
+
+        for line in ssh_lines:
+            # Extract the -L argument
+            # Format: ssh -N -o ... -L <bind>:127.0.0.1:<port> user@host
+            # <bind> must be exactly <port> or 127.0.0.1:<port>
+            import re
+
+            match = re.search(r"-L\s+(\S+):127\.0\.0\.1:(\d+)", line)
+            assert match, f"SSH line doesn't match expected format: {line}"
+
+            bind_spec = match.group(1)
+            port = match.group(2)
+
+            # bind_spec must be either:
+            # 1. Just the port number (implicit 127.0.0.1)
+            # 2. 127.0.0.1:<port> (explicit loopback)
+            if ":" in bind_spec:
+                # Must be 127.0.0.1:<port>
+                assert bind_spec == f"127.0.0.1:{port}", (
+                    f"SSH line binds to {bind_spec}, not 127.0.0.1: {line}"
+                )
+            else:
+                # Just port number is OK (ssh uses 127.0.0.1 by default)
+                assert bind_spec == port, f"Unexpected bind spec: {bind_spec}"
+
+            # Must NOT have * or 0.0.0.0 or any interface bind
+            assert "*" not in line, f"SSH line has wildcard bind (*): {line}"
+            assert "0.0.0.0" not in line, f"SSH line binds to 0.0.0.0: {line}"
+
     def test_dry_run_does_not_mkdir_real_path(self, fake_root: Path) -> None:
         """Catches M7: dry-run executes real mkdir."""
         # The fake root ensures we only touch paths under it
@@ -724,6 +777,19 @@ class TestUidValidation:
             env=env,
         )
         assert result.returncode != 0, "Negative SCAN_UID should be refused"
+
+    def test_uid_leading_zero_refused(self, fake_root: Path) -> None:
+        """SCAN_UID=08 is refused (bash reads as octal, becomes uid 8)."""
+        env = os.environ.copy()
+        env["SCAN_UID"] = "08"
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--dry-run", "--root", str(fake_root)],
+            capture_output=True,
+            text=True,
+            cwd=INSTALL_SCRIPT.parents[2],
+            env=env,
+        )
+        assert result.returncode != 0, "SCAN_UID=08 should be refused (leading zero)"
 
 
 class TestExactDockerArgv:
