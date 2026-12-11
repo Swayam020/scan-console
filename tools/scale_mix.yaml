@@ -1,0 +1,6 @@
+services:
+  http: 0.3
+  https: 0.3
+  ssh: 0.2
+  smb: 0.1
+  rdp: 0.1

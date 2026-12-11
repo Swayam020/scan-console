@@ -15,16 +15,18 @@ import yaml
 FIXED_TIMESTAMP = "2026-11-13T10:01:02.123456+05:30"
 FIXED_TIMESTAMP_HTTP = "2026-11-13T10:05:01.1+05:30"
 
-# Single seed for reproducibility
-random.seed(42)
+# Default seed (can be overridden via CLI)
+DEFAULT_SEED = 42
 
 
-def generate_addresses(n: int, base_network: str = "10.0.0") -> list[str]:
+def generate_addresses(n: int, base_network: str = "10.0.0", seed: int | None = None) -> list[str]:
     """Generate n unique IP addresses across 10.0.0.0/8.
 
     Uses algorithm that fills /24s before wrapping to next /16,
     giving unique addresses up to the /8 limit (16M addresses).
     """
+    if seed is not None:
+        random.seed(seed)
     addrs = []
     parts = base_network.split(".")
     # Fill 254 hosts per /24 (skip .0 and .255), then move to next /24
@@ -221,7 +223,7 @@ def write_nmap_xml(output_dir: Path, addresses: list[str]):
 
 
 def write_versions_xml(output_dir: Path, addresses: list[str], mix: dict):
-    """Write nmap version scan XML with rich service info."""
+    """Write nmap version scan XML with rich service info (attributes on <service>)."""
     output_dir.mkdir(parents=True, exist_ok=True)
     root = ET.Element("nmaprun", {
         "scanner": "nmap",
@@ -248,12 +250,14 @@ def write_versions_xml(output_dir: Path, addresses: list[str], mix: dict):
                     port = {"ssh": 22, "http": 80, "https": 443}[svc]
                     port_el = ET.SubElement(ports, "port", {"protocol": "tcp", "portid": str(port)})
                     state_el = ET.SubElement(port_el, "state", {"state": "open"})
-                    service = ET.SubElement(port_el, "service", {"name": svc})
-
+                    # Use attributes on <service> like real nmap
                     prod, ver = random.choice(product_versions.get(svc, [("unknown", "1.0")]))
-                    ET.SubElement(service, "product", name=prod)
-                    ET.SubElement(service, "version", name=ver)
-                    ET.SubElement(service, "extrainfo", name="Ubuntu")
+                    service = ET.SubElement(port_el, "service", {
+                        "name": svc,
+                        "product": prod,
+                        "version": ver,
+                        "extrainfo": "Ubuntu"
+                    })
 
     tree = ET.ElementTree(root)
     tree.write(output_dir / "versions.xml", encoding="unicode", xml_declaration=True)
@@ -264,7 +268,11 @@ def main():
     parser.add_argument("--addresses", type=int, required=True, help="Number of addresses")
     parser.add_argument("--mix", type=Path, required=True, help="YAML mix file")
     parser.add_argument("--output", type=Path, required=True, help="Output run directory")
+    parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Random seed")
     args = parser.parse_args()
+
+    # Seed random for reproducibility
+    random.seed(args.seed)
 
     with open(args.mix) as f:
         mix = yaml.safe_load(f)

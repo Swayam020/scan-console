@@ -109,3 +109,56 @@ def test_reproducibility_with_fixed_seed(tmp_path):
 
     assert addrs1 == addrs2, "Same seed should produce same addresses"
     assert addrs1[0] == "10.0.0.1", "First address should be deterministic"
+
+
+def test_httpx_parseable_with_real_parser(tmp_path):
+    """Test that generated httpx.json is parseable with real parse_httpx."""
+    import tools.synth_run as synth_run
+
+    run_dir = tmp_path / "run"
+    addresses = synth_run.generate_addresses(10, seed=42)
+    mix = {"services": {"http": 0.5, "https": 0.3}}
+    synth_run.write_httpx_jsonl(run_dir, addresses, mix)
+
+    # Parse with real parser
+    from scanengine.parsers import parse_httpx
+    results = list(parse_httpx(run_dir / "httpx.json"))
+    # May be empty if all failed, but should not error
+    assert True, "Should parse without error"
+
+
+def test_testssl_parseable_with_real_parser(tmp_path):
+    """Test that generated testssl.json is parseable with real parse_testssl."""
+    import tools.synth_run as synth_run
+
+    run_dir = tmp_path / "run"
+    addresses = synth_run.generate_addresses(10, seed=42)
+    mix = {"services": {"https": 0.5}}
+    synth_run.write_testssl_json(run_dir, addresses, mix)
+
+    # Parse with real parser (returns list of findings)
+    from scanengine.parsers import parse_testssl
+    findings = parse_testssl(run_dir / "testssl.json")
+    assert isinstance(findings, list), "Should return findings list"
+
+
+def test_versions_xml_has_service_attributes(tmp_path):
+    """Test that versions.xml uses attributes on <service> (not child elements)."""
+    import tools.synth_run as synth_run
+
+    run_dir = tmp_path / "run"
+    addresses = synth_run.generate_addresses(5, seed=42)
+    mix = {"services": {"http": 0.5, "https": 0.3}}
+    synth_run.write_versions_xml(run_dir, addresses, mix)
+
+    # Read and check XML structure
+    xml_content = (run_dir / "versions.xml").read_text()
+
+    # Should have product= as attribute, not <product name=>
+    assert 'product="' in xml_content, "product should be attribute"
+    assert 'version="' in xml_content, "version should be attribute"
+    assert 'extrainfo="' in xml_content, "extrainfo should be attribute"
+
+    # Should NOT have child elements with name=
+    assert "<product name=" not in xml_content, "product should not be child element"
+    assert "<version name=" not in xml_content, "version should not be child element"
