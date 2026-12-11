@@ -1,9 +1,18 @@
 """tls: protocol and vulnerability checks with testssl.sh, one ip:port at a time (spec §5).
 
 Targets: non-fragile ports versions marked as TLS (ssl-cert script, https/ssl* service), STARTTLS
-services, or httpx reached over https. `--protocols --vulnerable` only: the default check set
-took ~4x as long (160 s vs 42 s per target, 13 Nov) for certificate and header rows the parser
-discards anyway.
+services, or httpx reached over https. `--protocols --vulnerable`, not the default check set: that
+took ~4x as long (160 s vs 42 s per target, 13 Nov) for cipher, client-simulation and header rows
+the parser discards anyway. SPEC 353-S2: a target the scan holds no whole certificate for (no
+versions.json cert with a readable end date and a key certs can judge, certs.cert_read) also gets
+`--server-defaults`, the certificate read, placed after the checks in the argv: never a name target,
+never a `--starttls mysql` or xmpp one, never an address outside scope or fragile (cert_plan), and
+never on the retry of a timed-out target. testssl itself RUNS the read before --vulnerable (lets_roll:
+server defaults, then vulnerabilities), so a read that stalls spends the target's time first; that is
+why a timed-out read target, on either path, gets one retry without it. Every testssl call carries the
+guard's forced `--nodns min`, so testssl makes no PTR or CAA lookup; for the same reason an xmpp
+address target is skipped (XMPP_NEEDS_NAME: testssl would send its PTR placeholder as the XMPP domain).
+The cert read only toggles a flag on a target built here: no host, no port and no call is added.
 
 testssl exits non-zero for findings too; its real errors are the ERR_* codes 244–255 (and
 ERR_CHILD 242). A target is checked when rc < 240 and the JSON parses with at least one
@@ -32,7 +41,9 @@ that reason (no retry) for a STARTTLS target or a port nmap and httpx never saw 
 its retry where they did (no SNI to an IP target); anything else stays a timeout. The sequential path reads ERR_CLUELESS
 with that row the same way, without a retry. A non-empty
 existing per-target log would make the child exit ERR_FCREATE, so it is pre-checked like the JSON.
-tls.json and the counts keep their keys; counts gain mode, parallel and targets_file_sha256.
+tls.json and the counts keep their keys; counts gain mode, parallel and targets_file_sha256 (and, SPEC
+353-S2, when a target was chosen for the cert read: certread_targets, certs_kept, certread_whole and
+certread_lost; certread_basis when versions.json was missing or unreadable, certread_counts).
 Targets are grouped into rounds by host (`rounds_by_host`: round k holds each host's k-th target).
 Under the `today` preset the rounds are written as ONE file, round robin by host (each host's 1st
 port, then each host's 2nd, ...), and one call is made, exactly main's; counts record
@@ -52,13 +63,17 @@ files are named for the name and the address it was pinned to (`tls/<name>_<ip>_
 serving two approved names is two targets, and one name pinned to two addresses is two too. A
 name never joins the mass call — the file carries one --ip for the whole call, not one per line,
 and four children against one CDN host is what timed out on 14 Nov — so a name target always runs
-one testssl at a time. tls.json stays keyed by address, and a name's rows say so.
+one testssl at a time. tls.json stays keyed by address, and a name's rows say so, plus (SPEC
+353-S2) one top-level "certs" list, [{ip, port, cert}], of the certificates the cert read returned
+(parsers.parse_testssl_cert); inventory appends them after nmap's rows.
 
 A mass target the batch ran out of time on is retried ONCE on the sequential path, into
 `<stem>.retry.json`: an answer there counts as checked and the mass error name is never recorded;
 a second no-answer keeps it. counts gain `retried` and `recovered`, only when non-zero, and
 `failed` is the post-retry number. A target that timed out on the sequential path is not retried:
-it already had a testssl to itself.
+it already had a testssl to itself; it is failed under the error name `timeout`. The one exception
+(353-S2 r1): a sequential call that carried the cert read gets the same one retry without it, counted
+in the same `retried` and `recovered`.
 """
 import hashlib
 import json
@@ -69,10 +84,11 @@ import subprocess
 import time
 from pathlib import Path
 
-from scanengine.grammar import (TESTSSL_LINE_TOKEN, TESTSSL_MASS_MAX_WAIT, TESTSSL_STARTTLS, Ctx,
-                                mass_line, mass_targets_path)
+from scanengine import certs
+from scanengine.grammar import (TESTSSL_CERT_READ, TESTSSL_LINE_TOKEN, TESTSSL_MASS_MAX_LINE,
+                                TESTSSL_MASS_MAX_WAIT, TESTSSL_STARTTLS, Ctx, mass_line, mass_targets_path)
 from scanengine.guard import QuietRefused
-from scanengine.parsers import parse_httpx, parse_testssl
+from scanengine.parsers import parse_httpx, parse_testssl, parse_testssl_cert, read_testssl_json
 from scanengine.scope import ip_key
 from scanengine.stages import (QUIET, RECALL_FLOOR, StageContext, StageResult, confirmed_only,
                               no_time_rows, note_not_checked, quiet_snapshot, recall_items,
@@ -81,6 +97,7 @@ from scanengine.stages import (QUIET, RECALL_FLOOR, StageContext, StageResult, c
 
 CHECKS = ("--protocols", "--vulnerable")
 TARGET_TIMEOUT = 300        # seconds per target; the guard kills the group past it
+TARGET_TIMED_OUT = "timeout"    # error name of a sequential call the guard killed at TARGET_TIMEOUT (353-S2 r1 SFH 2)
 
 # testssl.sh:75-86 plus ERR_CHILD (242). Cutoff is 240: rc >= 240 is a real error.
 TESTSSL_ERR = {
@@ -191,15 +208,99 @@ def refused_databases(ctx: StageContext) -> frozenset[tuple[str, int]]:
     return frozenset(out)
 
 
+# 353-S2 r1 (SR 1, PEN Q 353-6): `--starttls xmpp` needs the XMPP domain. testssl takes it from the PTR name when the target is
+# an IPv4 address (testssl.sh:23115-23127), and the guard's forced `--nodns min` sets that "name" to the text "(instructed to
+# minimize DNS queries)", so the handshake always fails and would read as "did not offer TLS"; an IPv6 address is sent as the
+# domain itself. A name target carries the name. So an xmpp address target is skipped before any call, with this reason.
+XMPP_NEEDS_NAME = "not checked: XMPP STARTTLS needs the server's domain name"
+
+
 def skip_reason(target, refused: frozenset[tuple[str, int]]) -> str | None:
     """Why `target` (ip, port, service, name) gets no testssl call, or None when it is called. The one rule both the stage
     (_plan) and the estimate (pipeline._exact_inputs) read."""
-    ip, port, service, _name = target
+    ip, port, service, name = target
     if classify_tls(service, port) == "skip":
         return f"{ip}:{port} unknown STARTTLS service {service}"
     if (ip, port) in refused:                       # refused_databases holds STARTTLS mysql ports only
         return f"{ip}:{port} {DB_REFUSED}"
+    if name is None and starttls_protocol(service, port) == "xmpp":
+        return f"{ip}:{port} {XMPP_NEEDS_NAME}"
     return None
+
+
+# SPEC 353-S2: the --starttls values a cert read may ride (None = implicit TLS). Allow-only: mysql is absent (each handshake
+# testssl aborts counts toward the server's max_connect_errors, and a read is ~15-25 handshakes); xmpp is absent (r1 SR 1: an
+# xmpp address target is never called, XMPP_NEEDS_NAME, and a name target never reads).
+CERT_READ_STARTTLS = frozenset({None, "ldap", "smtp", "imap", "pop3", "ftp", "postgres"})
+CERTS_KEY = "certs"          # tls.json's one key that is not an address: the cert reads' certificates
+
+
+def held_certs(run_dir: Path) -> frozenset[tuple[str, int]] | None:
+    """(ip, port) of each versions.json port whose nmap certificate certs holds whole (certs.cert_read). Empty when there is
+    no versions.json (no nmap certificate anywhere); None when it cannot be parsed, so nothing is read (fail closed)."""
+    path = run_dir / "versions.json"
+    if not path.exists():
+        return frozenset()
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    out = set()
+    for ip, host in data.items():
+        ports = host.get("ports") if isinstance(host, dict) else None
+        for p in ports if isinstance(ports, list) else []:
+            if isinstance(p, dict) and type(p.get("port")) is int and certs.cert_read(p.get("cert")):
+                out.add((ip, p["port"]))
+    return frozenset(out)
+
+
+BASIS_NO_VERSIONS = "no versions.json"
+BASIS_UNREADABLE = "versions.json unreadable"
+
+
+def cert_plan(ctx: StageContext, start) -> tuple[frozenset[tuple[str, int]], str | None]:
+    """SPEC 353-S2: (the (ip, port) of the planned targets `start` ((ip, port, proto, name)) that get --server-defaults, the
+    basis). Only a target that is the address itself, in this run's scope and not fragile, with an allowed --starttls (or
+    none), on a port the scan holds no whole certificate for. A subset of `start`: it never adds a target. The basis (r1
+    SFH 4/8, counts `certread_basis`) is None when versions.json was read; BASIS_NO_VERSIONS when there is none (no nmap
+    certificate anywhere: every eligible target is read); BASIS_UNREADABLE when it cannot be parsed (nothing is read)."""
+    if not (ctx.run_dir / "versions.json").exists():
+        held, basis = frozenset(), BASIS_NO_VERSIONS
+    else:
+        held = held_certs(ctx.run_dir)
+        basis = BASIS_UNREADABLE if held is None else None
+    if held is None:
+        return frozenset(), basis
+    return frozenset((ip, port) for ip, port, proto, name in start
+                     if name is None and proto in CERT_READ_STARTTLS and ctx.scope.allows(ip)
+                     and not ctx.scope.is_fragile(ip) and (ip, port) not in held), basis
+
+
+def cert_reads(ctx: StageContext, start) -> frozenset[tuple[str, int]]:
+    """cert_plan's targets alone."""
+    return cert_plan(ctx, start)[0]
+
+
+def certread_counts(counts: dict, reads: frozenset, basis: str | None) -> None:
+    """r1 SFH 3, 4/8: what the cert reads chose and what came back, into the stage counts. certread_targets: chosen (Q
+    353-3); certs_kept: certificates that landed in tls.json "certs"; certread_whole: those certs holds whole
+    (certs.cert_read); certread_lost: chosen with no certificate back (failed, timed out, retried without the read, quiet,
+    or no hostCert#1 rows). certread_basis: why the choice was not made from a readable versions.json. Nothing when no target
+    was chosen and the basis is normal."""
+    kept = counts.pop("certs_kept", 0)
+    whole = counts.pop("certread_whole", 0)
+    if reads:
+        counts |= {"certread_targets": len(reads), "certs_kept": kept, "certread_whole": whole,
+                   "certread_lost": len(reads) - kept}
+    if basis is not None:
+        counts["certread_basis"] = basis
+
+
+def _reads(target, reads: frozenset) -> bool:
+    """This planned target's call carries the cert read (never a name's)."""
+    return target[3] is None and (target[0], target[1]) in reads
 
 
 def _tls_evidence(p: dict) -> bool:
@@ -220,10 +321,7 @@ def _is_tls(p: dict) -> bool:
 
 def usable_testssl_json(path: Path) -> bool:
     """True when the JSON parses as a list with at least one non-scanProblem row."""
-    try:
-        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, ValueError):
-        return False
+    data = read_testssl_json(path)
     if not isinstance(data, list):
         return False
     return any(isinstance(row, dict) and row.get("id") not in (None, "scanProblem")
@@ -335,10 +433,7 @@ def early_exit(path: Path, target: str, killed: set[str] | None) -> str | None:
     timeout, retried once."""
     if killed is None or path.name in killed:
         return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, ValueError):
-        return None
+    data = read_testssl_json(path)
     rows = [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
     if any(r.get("id") == "scanProblem" and r.get("severity") == "FATAL"
            and str(r.get("finding", "")).startswith(f"Can't connect to '{target}'") for r in rows):
@@ -394,20 +489,14 @@ def not_tls_is_skip(target, seen: frozenset[tuple[str, int]] | None) -> bool:
 
 def interrupted_testssl_json(path: Path) -> bool:
     """True when testssl's JSON footer says the scan was interrupted (killed child)."""
-    try:
-        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, ValueError):
-        return False
+    data = read_testssl_json(path)
     return isinstance(data, list) and any(
         isinstance(row, dict) and row.get("id") == "scanTime"
         and "interrupted" in str(row.get("finding", "")).lower() for row in data)
 
 
 def _has_scanproblem(path: Path) -> bool:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, ValueError):
-        return False
+    data = read_testssl_json(path)
     return isinstance(data, list) and any(
         isinstance(row, dict) and row.get("id") == "scanProblem" for row in data)
 
@@ -484,7 +573,10 @@ def _finish(ctx, todo, issues, checked, failed, skipped, errors, skip_reasons, e
 
 def _finish_counts(ctx, todo, issues, checked, failed, skipped, errors, skip_reasons, extra=None):
     counts: dict = {"targets": len(todo), "checked": checked, "failed": failed,
-                    "skipped": skipped, "issues": sum(len(v) for v in issues.values())}
+                    "skipped": skipped, "issues": sum(len(v) for k, v in issues.items() if k != CERTS_KEY)}
+    if issues.get(CERTS_KEY):               # read back by certread_counts, which owns the certread keys
+        counts["certs_kept"] = len(issues[CERTS_KEY])
+        counts["certread_whole"] = sum(certs.cert_read(r["cert"]) for r in issues[CERTS_KEY])
     if errors:
         counts["errors"] = errors
     if skip_reasons:
@@ -526,16 +618,18 @@ def _run(ctx: StageContext) -> StageResult:
     plain = [t for t in todo if t[3] is None]
     named = [t for t in todo if t[3] is not None]
     start, *_ = _plan(ctx, plain, mass=True)
+    reads, basis = cert_plan(ctx, start)    # SPEC 353-S2: chosen once, for every path below
     if parallel > 1 and len(start) >= 2:
-        why = _mass_unwritable(ctx, start)
+        why = _mass_unwritable(ctx, start, reads)
         if why is None:
-            result = _run_mass(ctx, plain, parallel, named, quiet_rows)
+            result = _run_mass(ctx, plain, parallel, named, quiet_rows, reads)
         else:
-            result = _run_sequential(ctx, todo, quiet_rows)   # slower, but the TLS stage still runs
+            result = _run_sequential(ctx, todo, quiet_rows, reads)   # slower, but the TLS stage still runs
             result.counts["parallel_fallback"] = why
             result = _with_note(result, why)
     else:
-        result = _run_sequential(ctx, todo, quiet_rows)
+        result = _run_sequential(ctx, todo, quiet_rows, reads)
+    certread_counts(result.counts, reads, basis if start else None)
     note_not_checked(result.counts, quiet_rows)
     return result
 
@@ -561,52 +655,91 @@ def _quiet_round(ctx: StageContext, rnd, quiet_rows: list | None = None) -> list
 
 
 MASS_UNWRITABLE = ("run path cannot be written as a testssl targets line (a space, '+', non-ASCII "
-                   "or another character outside [A-Za-z0-9._:/-]); ran one testssl per target")
+                   "or another character outside [A-Za-z0-9._:/-], or a line too long); ran one testssl per target")
 
 
-def _mass_unwritable(ctx: StageContext, start) -> str | None:
+def _mass_unwritable(ctx: StageContext, start, reads: frozenset = frozenset()) -> str | None:
     """Why the mass file cannot be written here, or None. Its lines carry the absolute run path,
     which the testssl-mass grammar only accepts in [A-Za-z0-9._:/-]; the sequential path passes
     relative paths, so it still works under such a folder. Only the plain plan is ever given here,
-    so a name never reaches a line of that file."""
+    so a name never reaches a line of that file. Each line is checked as it will be written,
+    cert read included (SPEC 353-S2), for its characters and for the guard's TESTSSL_MASS_MAX_LINE (r1 SR 4: the read
+    makes a line 18 characters longer)."""
     gctx = Ctx(ctx.scope, ctx.run_dir, ctx.templates_dir or ctx.run_dir)
     tls_dir = str(mass_targets_path(gctx).parent)
     if not tls_dir.isascii() or not TESTSSL_LINE_TOKEN.fullmatch(tls_dir):
         return MASS_UNWRITABLE               # a space would also split the path into two tokens
-    for ip, port, proto, _name in start:
-        line = mass_line(f"{ip}:{port}", proto, gctx)
-        if not line.isascii() or any(not TESTSSL_LINE_TOKEN.fullmatch(t) for t in line.split(" ")):
+    for t in start:
+        line = mass_line(f"{t[0]}:{t[1]}", t[2], gctx, certread=_reads(t, reads))
+        if (len(line) > TESTSSL_MASS_MAX_LINE or not line.isascii()
+                or any(not TESTSSL_LINE_TOKEN.fullmatch(t) for t in line.split(" "))):
             return MASS_UNWRITABLE
     return None
 
 
 def _single_argv(stem: str, ip: str, port: int, proto: str | None,
-                 name: str | None) -> list[str]:
+                 name: str | None, certread: bool = False) -> list[str]:
     """One target's own testssl call. Every option comes before the target, which testssl reads
     last, and the target is the final token. A name call carries testssl's own --ip pin, so the
     connection goes to the address this run vetted and the TLS is named after the name the run
-    asked about; a plain call gets the guard's forced `--ip one` and resolves nothing at all."""
+    asked about; a plain call gets the guard's `--ip one` and connects to the target's own address.
+    Either way the guard's forced `--nodns min` (SPEC 353-S2 v2) stops testssl's PTR and CAA
+    lookups. `certread` adds --server-defaults after the checks in the argv (testssl still runs it
+    before --vulnerable), never on a name call."""
     mid = ["--starttls", proto] if proto else []
+    read = [TESTSSL_CERT_READ] if certread and name is None else []
     pin = ["--ip", ip] if name else []
-    return ["--quiet", "--jsonfile", f"{stem}.json", *mid, *CHECKS, *pin, f"{name or ip}:{port}"]
+    return ["--quiet", "--jsonfile", f"{stem}.json", *mid, *CHECKS, *read, *pin,
+            f"{name or ip}:{port}"]
 
 
-def _add_rows(issues: dict, ip: str, port: int, name: str | None, json_path: Path) -> None:
+def _add_rows(issues: dict, ip: str, port: int, name: str | None, json_path: Path,
+              certread: bool = False) -> None:
     """A checked target's rows, under the address it was pinned to (inventory, the rules and the
     device pages key on the address), each saying which port was tested and, for a name target,
-    which name served it."""
+    which name served it. A call that carried the cert read (SPEC 353-S2) also adds its
+    certificate to tls.json's "certs" list; no other call's certificate rows are kept."""
     mark = {"port": port} if name is None else {"port": port, "name": name}
     rows = [r | mark for r in parse_testssl(json_path)]
     if rows:
         issues.setdefault(ip, []).extend(rows)
+    cert = parse_testssl_cert(json_path) if certread and name is None else None
+    if cert is not None:
+        issues.setdefault(CERTS_KEY, []).append({"ip": ip, "port": port, "cert": cert})
+
+
+def _timed_out(ctx: StageContext, target, read: bool, issues: dict, errors: dict, quiet_rows: list | None,
+               tally: dict) -> tuple[int, int]:
+    """(checked, failed) for a sequential call the guard killed at TARGET_TIMEOUT (353-S2 r1 SFH 2). A call that carried the
+    cert read gets ONE retry without it (_retry, spec v2 b: testssl runs --server-defaults before --vulnerable, so a stalling
+    read can use up the time first), counted in `tally` as the mass path counts its own (retried, recovered); a quiet mark
+    before it, or the quiet gate on it, is "not checked" (a quiet row), never a failure. Any other timeout, and a retry with
+    no answer either, is failed under TARGET_TIMED_OUT: a failed target always says why."""
+    if read:
+        if _quiet_now(ctx, target[0]):        # NEXT 624b: a mark that landed before the retry
+            if quiet_rows is not None:
+                quiet_rows.append({"item": target[0], "why": QUIET})
+            return 0, 0
+        outcome = _retry(ctx, target, issues, quiet_rows)
+        if outcome == QUIET:                  # the race on the retry: not checked, never a failure
+            return 0, 0
+        tally["retried"] = tally.get("retried", 0) + 1
+        if outcome:
+            tally["recovered"] = tally.get("recovered", 0) + 1
+            return 1, 0
+    _bump(errors, TARGET_TIMED_OUT)
+    return 0, 1
 
 
 def _sequential(ctx: StageContext, start, issues: dict, errors: dict,
-                skip_reasons: list[str], quiet_rows: list | None = None) -> tuple[int, int, int]:
+                skip_reasons: list[str], quiet_rows: list | None = None,
+                reads: frozenset = frozenset(), tally: dict | None = None) -> tuple[int, int, int]:
     """One testssl at a time over `start`, rows, error names and skip reasons into the caller's: (checked,
     failed, skipped). A target that runs out of time here already had a call to itself, so it is not
-    retried; nor is one that answered "not a TLS server" (NEXT 327 r2: read as the mass path reads it)."""
+    retried, unless that call carried the cert read (_timed_out: one retry without it, counted in `tally`); nor is one
+    that answered "not a TLS server" (NEXT 327 r2: read as the mass path reads it)."""
     checked = failed = skipped = 0
+    tally = {} if tally is None else tally
     seen: frozenset[tuple[str, int]] | None = None
     seen_read = False                        # SFH-9D ST6: None is "unreadable" now, so it is no "not read yet" mark
     for ip, port, proto, name in start:
@@ -615,15 +748,18 @@ def _sequential(ctx: StageContext, start, issues: dict, errors: dict,
                 quiet_rows.append({"item": ip, "why": QUIET})
             continue
         stem = _stem(ip, port, name)
+        read = _reads((ip, port, proto, name), reads)
         try:
-            rc = ctx.guard.call("testssl", _single_argv(stem, ip, port, proto, name),
+            rc = ctx.guard.call("testssl", _single_argv(stem, ip, port, proto, name, certread=read),
                                 f"{stem}.log", timeout=TARGET_TIMEOUT)
         except QuietRefused:                # the race: a one-target call is not checked, never a retry
             if quiet_rows is not None:
                 quiet_rows.append({"item": ip, "why": QUIET})
             continue
         except subprocess.TimeoutExpired:
-            failed += 1
+            n_checked, n_failed = _timed_out(ctx, (ip, port, proto, name), read, issues, errors, quiet_rows, tally)
+            checked += n_checked
+            failed += n_failed
             continue
         if rc == 245 and early_exit(ctx.run_dir / f"{stem}.json", f"{ip}:{port}", set()) == "not_tls":
             if not seen_read:                                       # ERR_CLUELESS with testssl's own not-TLS row
@@ -645,22 +781,27 @@ def _sequential(ctx: StageContext, start, issues: dict, errors: dict,
             failed += 1
             continue
         checked += 1
-        _add_rows(issues, ip, port, name, json_path)
+        _add_rows(issues, ip, port, name, json_path, certread=read)
     return checked, failed, skipped
 
 
-def _run_sequential(ctx: StageContext, todo, quiet_rows: list | None = None) -> StageResult:
+def _run_sequential(ctx: StageContext, todo, quiet_rows: list | None = None,
+                    reads: frozenset = frozenset()) -> StageResult:
     issues: dict[str, list[dict]] = {}
     start, failed, skipped, errors, skip_reasons = _plan(ctx, todo, mass=False)
+    tally: dict[str, int] = {}
     checked, failed_now, skipped_now = _sequential(ctx, start, issues, errors, skip_reasons,
-                                                   quiet_rows)
-    return _finish(ctx, todo, issues, checked, failed + failed_now, skipped + skipped_now, errors, skip_reasons)
+                                                   quiet_rows, reads, tally)
+    return _finish(ctx, todo, issues, checked, failed + failed_now, skipped + skipped_now, errors, skip_reasons,
+                   tally)
 
 
 def _retry(ctx: StageContext, target, issues: dict, quiet_rows: list | None = None):
-    """A target the batch ran out of time on, given the one testssl it never had: its own call, its
-    own timeout, and `<stem>.retry.json`, because the mass pass left <stem>.json and <stem>.log
-    behind and testssl refuses to overwrite either. True when that second call answered, False when
+    """A target the batch ran out of time on, given the one testssl it never had (or a sequential
+    cert-read call that timed out, _timed_out): its own call, its own timeout, and `<stem>.retry.json`,
+    because the first pass left <stem>.json and <stem>.log behind and testssl refuses to overwrite either. Never with the cert read (SPEC 353-S2 r1 #4):
+    a read that timed out must not also cost the target's protocol and vulnerability rows twice.
+    True when that second call answered, False when
     it did not, and QUIET when the quiet gate refused it (a one-target call: not checked, never a
     failure): the row is recorded here."""
     ip, port, proto, name = target
@@ -700,7 +841,7 @@ def _sha256(path: Path) -> str | None:
 
 
 def _mass_call(ctx: StageContext, gctx, path: Path, items, parallel: int, tls_dir: Path,
-               quiet_rows: list | None, refused: list[int]):
+               quiet_rows: list | None, refused: list[int], reads: frozenset = frozenset()):
     """One round's testssl-mass call, with 624d1's QuietRefused race clause (§4.3): on the gate's refusal
     rename the refused call's own file to `tls/targets-refused-<k>.txt` first (`_write_targets_file` is
     O_EXCL, so the re-call needs the path free; `<k>` is unique per refused call), re-read the quiet set,
@@ -714,8 +855,8 @@ def _mass_call(ctx: StageContext, gctx, path: Path, items, parallel: int, tls_di
     started = time.monotonic()
     recalled = False
     while True:
-        text = "".join(mass_line(f"{ip}:{port}", proto, gctx) + "\n"
-                       for ip, port, proto, _name in items)
+        text = "".join(mass_line(f"{t[0]}:{t[1]}", t[2], gctx, certread=_reads(t, reads)) + "\n"
+                       for t in items)
         try:
             _write_targets_file(path, text)
         except FileExistsError:
@@ -758,7 +899,7 @@ def _mass_call(ctx: StageContext, gctx, path: Path, items, parallel: int, tls_di
 
 
 def _run_mass(ctx: StageContext, todo, parallel: int, named=(),
-              quiet_rows: list | None = None) -> StageResult:
+              quiet_rows: list | None = None, reads: frozenset = frozenset()) -> StageResult:
     """The one testssl-mass call over `todo`, this run's own addresses. `named` are its name
     targets: never a line of that file (one --ip for the whole call, not one per line, and four
     children against one CDN host is what timed out on 14 Nov), so they run here one testssl at a
@@ -799,14 +940,14 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=(),
         rnd = _quiet_round(ctx, rnd, quiet_rows)
         if len(rnd) < 2:                      # a lone target: the sequential path, a testssl to itself
             n_checked, n_failed, n_skipped = _sequential(ctx, rnd, issues, errors, skip_reasons,
-                                                         quiet_rows)
+                                                         quiet_rows, reads, extra)
             checked += n_checked
             failed += n_failed
             skipped += n_skipped
             continue
         mass_rounds += 1
         rc, budget_out, called, written, fatal = _mass_call(
-            ctx, gctx, path, rnd, parallel, tls_dir, quiet_rows, refused)
+            ctx, gctx, path, rnd, parallel, tls_dir, quiet_rows, refused, reads)
         if fatal is not None:
             return StageResult("failed", reason=fatal, counts=extra)
         if mass_rounds == 1 and written is not None:
@@ -876,7 +1017,8 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=(),
             _bump(errors, MASS_SCANPROBLEM if _has_scanproblem(json_path) else MASS_UNKNOWN)
             continue
         checked += 1
-        _add_rows(issues, ip, port, name, json_path)
+        _add_rows(issues, ip, port, name, json_path,
+                  certread=_reads((ip, port, proto, name), reads))
     retried = recovered = 0
     for target, err_name in timed_out:
         if _quiet_now(ctx, target[0]):                # NEXT 624b: a mark that landed before the retry
@@ -893,9 +1035,9 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=(),
         else:
             failed += 1
             _bump(errors, err_name)
-    if retried:
-        extra["retried"] = retried
+    if retried:                                       # plus any a lone round's timed-out read made (_timed_out)
+        extra["retried"] = extra.get("retried", 0) + retried
     if recovered:
-        extra["recovered"] = recovered
+        extra["recovered"] = extra.get("recovered", 0) + recovered
     return _finish(ctx, todo, issues, checked, failed, skipped, errors, skip_reasons, extra,
                    note=note)

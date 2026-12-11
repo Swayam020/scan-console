@@ -85,6 +85,8 @@ def test_a_hostname_url_for_a_name_is_allowed_when_the_call_carries_the_pin(ctx)
     assert targets == [f"https://{APP}:443"]
     assert final[-1] == f"https://{APP}:443"                   # URI comes last
     assert final.count("--ip") == 1 and final[final.index("--ip") + 1] == APP_IP   # not "one"
+    # SPEC 353-S2 v2 (PTA 6): a name call, where a hostname is in play, still carries the guard's forced --nodns min
+    assert final.count("--nodns") == 1 and final[final.index("--nodns") + 1] == "min"
 
 
 def test_a_testssl_name_call_without_the_ip_pin_is_refused(ctx):
@@ -148,6 +150,7 @@ def test_a_testssl_ip_one_call_still_vets_exactly_as_today(ctx):
     args = ["--quiet", "--jsonfile", "tls/192.0.2.5_443.json", "192.0.2.5:443"]
     final, targets = GRAMMARS["testssl"].vet(args, ctx)
     assert final == ["--warnings", "batch", "--connect-timeout", "10", "--openssl-timeout", "10",
+                     "--nodns", "min",                                  # SPEC 353-S2 v2: forced on every call
                      "--ip", "one", "--quiet", "--jsonfile",
                      str((ctx.run_dir / "tls/192.0.2.5_443.json").resolve()), "192.0.2.5:443"]
     assert targets == ["192.0.2.5:443"]

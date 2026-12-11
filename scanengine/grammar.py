@@ -500,14 +500,20 @@ GRAMMARS.update({
     "nxc": Grammar(lead=("smb",), valued={"-t": int_between(1, 32)}, positional=target_ip,
                    defaults=(("-t", "16"),)),
     # testssl.sh: one ip:port (or one of this run's names, pinned) per call, protocol and
-    # vulnerability checks only. Its own options must precede the target, so the guard's go first,
-    # --ip included: a range call gets the guard's `--ip one` (resolve nothing), a name call gives
-    # its own pin and replaces it.
+    # vulnerability checks, and (SPEC 353-S2) `--server-defaults`, the certificate read the tls
+    # stage adds only where the scan holds no certificate. Its own options must precede the target,
+    # so the guard's go first, --ip included: a range call gets the guard's `--ip one` (connect to
+    # the target's own address), a name call gives its own pin and replaces it. `--nodns min` is the
+    # guard's on every call (SPEC 353-S2 v2): testssl 3.2.5 otherwise looks up every target's PTR
+    # (lets_roll -> determine_rdns) and, under --server-defaults, walks the DNS CAA records label by
+    # label; `min` stops both (`none` is fatal with --ip one). A caller's --nodns, -n, -S or
+    # --server_defaults is not in this grammar, so it is refused.
     "testssl": Grammar(
-        bare=frozenset({"--quiet", "--protocols", "--vulnerable"}),
+        bare=frozenset({"--quiet", "--protocols", "--vulnerable", "--server-defaults"}),
         valued={"--jsonfile": out_path, "--starttls": one_of(*TESTSSL_STARTTLS), "--ip": ip_pin},
         positional=target_pinned_hostport,
-        forced_before=("--warnings", "batch", "--connect-timeout", "10", "--openssl-timeout", "10"),
+        forced_before=("--warnings", "batch", "--connect-timeout", "10", "--openssl-timeout", "10",
+                       "--nodns", "min"),
         defaults_before=(("--ip", "one"),),      # one pin per call: --ip is not repeatable
         name_pinned="--ip",
         single_target_last=True),
@@ -610,14 +616,20 @@ def mass_line_outputs(target: str, ctx: Ctx) -> tuple[str, str]:
 
 
 TESTSSL_MASS_CHECKS = ("--protocols", "--vulnerable")
+TESTSSL_CERT_READ = "--server-defaults"      # SPEC 353-S2: the certificate read, after the checks in the line
+# (its place in the argv only: testssl runs server defaults BEFORE --vulnerable, lets_roll)
 
 
-def mass_line(target: str, starttls: str | None, ctx: Ctx) -> str:
-    """The one canonical line for a target: what the tls stage writes and all this accepts."""
+def mass_line(target: str, starttls: str | None, ctx: Ctx, certread: bool = False) -> str:
+    """The canonical line for a target: what the tls stage writes and all this accepts. Two forms
+    only: today's, and (certread) today's with --server-defaults after the checks (in the line;
+    testssl runs it before --vulnerable). No line carries --nodns: the parent's forced `--nodns min`
+    reaches every child."""
     jsonfile, logfile = mass_line_outputs(target, ctx)
     mid = ["--starttls", starttls] if starttls else []
+    read = [TESTSSL_CERT_READ] if certread else []
     return " ".join(["--jsonfile", jsonfile, "--logfile", logfile, *mid, *TESTSSL_MASS_CHECKS,
-                     target])
+                     *read, target])
 
 
 def vet_testssl_line(line: str, ctx: Ctx, first: bool = False) -> str:
@@ -636,10 +648,11 @@ def vet_testssl_line(line: str, ctx: Ctx, first: bool = False) -> str:
                       " or a doubled, leading or trailing space")
     _, targets = TESTSSL_LINE.vet(tokens, ctx)     # scope, outputs in the run, documented starttls
     starttls = tokens[tokens.index("--starttls") + 1] if "--starttls" in tokens else None
-    if line != mass_line(targets[0], starttls, ctx):
+    certread = TESTSSL_CERT_READ in tokens        # exact equality below: once, in its one place
+    if line != mass_line(targets[0], starttls, ctx, certread=certread):
         raise Refused(f"targets file: line for {targets[0]} is not the canonical "
                       "--jsonfile tls/<ip>_<port>.json --logfile tls/<ip>_<port>.log "
-                      "[--starttls p] --protocols --vulnerable <ip>:<port>")
+                      "[--starttls p] --protocols --vulnerable [--server-defaults] <ip>:<port>")
     return targets[0]
 
 
@@ -765,7 +778,8 @@ GRAMMARS["testssl-mass"] = MassTestsslGrammar(
     valued={"--file": _testssl_targets_file, "--mode": one_of("parallel")},
     target_flags=frozenset({"--file"}),
     # the pin testssl no longer carries in forced_before: a mass file has no names in it (a
-    # NAME:PORT line is refused), so the call still says --ip one and resolves nothing
+    # NAME:PORT line is refused), so the call still says --ip one; the testssl forced options
+    # (--nodns min included, SPEC 353-S2 v2) are the parent's, and every child inherits them
     forced_before=(*GRAMMARS["testssl"].forced_before, "--ip", "one"))
 
 

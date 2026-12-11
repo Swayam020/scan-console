@@ -743,10 +743,18 @@ from scanengine.intensity import Intensity                          # noqa: E402
 SEQUENTIAL = Intensity(50, 10, 1)
 
 
+# what parsers._cert keeps from a full ssl-cert table: a port nmap read a certificate on carries it (NEXT 353 step 2)
+NMAP_CERT = {"not_before": "2024-01-01T00:00:00", "not_after": "2030-01-01T00:00:00", "key_type": "rsa", "key_bits": 2048,
+             "self_signed": False}
+
+
 def versions_json(tmp_path, table):
+    """`cert` True: nmap's ssl-cert ran and read a full certificate (dates, key size), so the tls stage holds the certificate
+    and makes no testssl cert read there (SPEC 353-S2); False: no certificate data, the port is a cert-read gap."""
     (tmp_path / "versions.json").write_text(json.dumps(
         {ip: {"ports": [{"port": n, "proto": "tcp", "service": svc, "product": "",
-                         "scripts": {"ssl-cert": "x"} if cert else {}, "cert_sha1": None}
+                         "scripts": {"ssl-cert": "x"} if cert else {}, "cert_sha1": None,
+                         **({"cert": NMAP_CERT} if cert else {})}
                         for n, svc, cert in ps], "hostscripts": {}} for ip, ps in table.items()}))
 
 
@@ -790,7 +798,10 @@ def test_tls_targets_come_from_versions_and_httpx_and_skip_fragile(tmp_path):
     assert sorted(saved) == ["192.0.2.5", "192.0.2.6", "192.0.2.7"]
     assert {r["port"] for r in saved["192.0.2.5"]} == {443, 3389}    # the port is the target's
     assert result.state == "done"
+    # SPEC 353-S2: 636 (no ssl-cert) and 8443 (httpx only) hold no nmap certificate: those two calls carry the read
+    assert [a[-1] for _, a in guard.calls if "--server-defaults" in a] == ["192.0.2.6:636", "192.0.2.7:8443"]
     assert result.counts == {"targets": 4, "checked": 4, "failed": 0, "skipped": 0, "issues": 24,
+                             "certread_targets": 2, "certs_kept": 0, "certread_whole": 0, "certread_lost": 2,
                              "parallel_source": "default"}
 
 
@@ -914,11 +925,14 @@ def test_tls_maps_nmap_services_to_documented_starttls_protocols(tmp_path):
     guard = play_testssl(tmp_path)
     result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
     got = {a[-1]: _starttls_of(a) for _, a in guard.calls}
+    # 353-S2 r1 (SR 1): an xmpp ADDRESS target is skipped (testssl needs the XMPP domain, and the forced --nodns min
+    # leaves it none); a name target still gets --starttls xmpp (test_tls_parallel 353s2 xmpp tests)
     assert got == {"192.0.2.5:25": "smtp", "192.0.2.5:587": "smtp", "192.0.2.5:143": "imap",
-                   "192.0.2.5:110": "pop3", "192.0.2.5:21": "ftp", "192.0.2.5:5222": "xmpp",
+                   "192.0.2.5:110": "pop3", "192.0.2.5:21": "ftp",
                    "192.0.2.5:5432": "postgres", "192.0.2.5:3306": "mysql"}
     vet_calls(guard)
-    assert result.state == "done" and result.counts["checked"] == 8
+    assert result.state == "done" and result.counts["checked"] == 7 and result.counts["skipped"] == 1
+    assert result.counts["skip_reasons"] == ["192.0.2.5:5222 not checked: XMPP STARTTLS needs the server's domain name"]
 
 
 def test_tls_unknown_starttls_service_is_skipped_not_failed(tmp_path):

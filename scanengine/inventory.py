@@ -35,7 +35,7 @@ from pathlib import Path
 
 from scanengine import cdn, webgroup
 from scanengine.oui import vendor
-from scanengine.parsers import parse_httpx, parse_nuclei, testssl_capped
+from scanengine.parsers import clean_cert, parse_httpx, parse_nuclei, testssl_capped
 from scanengine.run import check_schema, hypervisor_record
 from scanengine.scope import Scope, ip_key
 from scanengine.wazuh import parse_pipe_register, register_unreadable
@@ -353,12 +353,31 @@ def _tls_port(p: dict) -> bool:
             and (p.get("tunnel") == "ssl" or "https" in svc or svc.startswith("ssl") or isinstance(p.get("cert"), dict)))
 
 
+TLS_CERTS_KEY = "certs"      # SPEC 353-S2: tls.json's one key that is not an address (stages/tls.py writes it)
+
+
+def _tls_certs(tls_json) -> dict[str, list[dict]]:
+    """SPEC 353-S2: {ip: [{ip, port, cert}]} from tls.json's "certs" list (the tls stage's testssl certificate reads), each
+    row re-checked: a dict with a str address, a real port and a cert object parsers.clean_cert accepts whole; anything
+    else is dropped, never printed and never an error. An older tls.json (no key) or a value that is not a list: none."""
+    rows = tls_json.get(TLS_CERTS_KEY) if isinstance(tls_json, dict) else None
+    out: dict[str, list[dict]] = defaultdict(list)
+    for r in rows if isinstance(rows, list) else []:
+        if not isinstance(r, dict):
+            continue
+        ip, port, cert = r.get("ip"), r.get("port"), clean_cert(r.get("cert"))
+        if isinstance(ip, str) and type(port) is int and 0 < port < 65536 and cert is not None:
+            out[ip].append({"ip": ip, "port": port, "cert": cert})
+    return out
+
+
 def _records(run_dir: Path, oui_table: dict, cdn_table: cdn.Table) -> dict[str, dict]:
     ports = _load(run_dir, "ports.json", {})
     filtered = _filtered_ports(run_dir)          # NEXT 512
     versions = _load(run_dir, "versions.json", {})
     smb = _load(run_dir, "smb.json", {})
     tls_issues = _load(run_dir, "tls.json", {})
+    tls_certs = _tls_certs(tls_issues)            # SPEC 353-S2: after nmap's rows, so nmap's fields win (certs._merged)
     ssh = _load(run_dir, "ssh.json", {})
     agents = defaultdict(list)            # every registration, by the address it last used
     for a in _agents(run_dir) or []:
@@ -406,7 +425,8 @@ def _records(run_dir: Path, oui_table: dict, cdn_table: cdn.Table) -> dict[str, 
                        # NEXT 353 step 2: nmap's ssl-cert object per port (parsers._cert), with its address: certs.py
                        # checks it against the run start; build() drops a fragile address's rows
                        "certs": [{"ip": ip, "port": p["port"], "cert": p["cert"]} for p in vports
-                                 if isinstance(p.get("cert"), dict) and p.get("proto", "tcp") == "tcp"],
+                                 if isinstance(p.get("cert"), dict) and p.get("proto", "tcp") == "tcp"]
+                                + tls_certs.get(ip, []),
                        # r1: every TLS port nmap saw on this address (ssl tunnel, an https/ssl* name or a cert), so the
                        # annex can count the ones with no certificate data per address and port
                        "tls_ports": [{"ip": ip, "port": p["port"]} for p in vports if _tls_port(p)],

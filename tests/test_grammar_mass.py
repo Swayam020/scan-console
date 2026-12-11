@@ -21,11 +21,12 @@ def ctx(tmp_path):
     return Ctx(make_scope(["192.0.2.0/24"], deny=["192.0.2.1/32"]), run, tmp_path / "tpl")
 
 
-def line(ctx, target="192.0.2.5:443", starttls=None):
+def line(ctx, target="192.0.2.5:443", starttls=None, certread=False):
     js, log = mass_line_outputs(target, ctx)
     mid = ["--starttls", starttls] if starttls else []
+    read = ["--server-defaults"] if certread else []    # SPEC 353-S2 v2 (--nodns min is the parent's, forced)
     return " ".join(["--jsonfile", js, "--logfile", log, *mid, "--protocols", "--vulnerable",
-                     target])
+                     *read, target])
 
 
 def write(ctx, text, mode=0o600):
@@ -50,11 +51,36 @@ def test_line_helper_matches_the_grammar_builder(ctx):
     assert line(ctx, "192.0.2.6:389", "ldap") == mass_line("192.0.2.6:389", "ldap", ctx)
 
 
+def test_353s2_the_certread_line_is_one_canonical_form_and_is_accepted(ctx):
+    """SPEC 353-S2 v2: mass_line(..., certread=True) is today's line with `--server-defaults` after the checks, and no
+    --nodns (the parent's forced `--nodns min` reaches every child); the default stays today's line; a file mixing both forms
+    is accepted line by line."""
+    from scanengine import grammar
+    tdir = str(mass_targets_path(ctx).parent)
+    assert grammar.mass_line("192.0.2.5:443", None, ctx, certread=True) == (
+        f"--jsonfile {tdir}/192.0.2.5_443.json --logfile {tdir}/192.0.2.5_443.log "
+        "--protocols --vulnerable --server-defaults 192.0.2.5:443")
+    assert grammar.mass_line("192.0.2.6:389", "ldap", ctx, certread=True) == (
+        f"--jsonfile {tdir}/192.0.2.6_389.json --logfile {tdir}/192.0.2.6_389.log "
+        "--starttls ldap --protocols --vulnerable --server-defaults 192.0.2.6:389")
+    assert grammar.mass_line("192.0.2.5:443", None, ctx) == line(ctx)            # today's line, unchanged
+    assert grammar.mass_line("192.0.2.5:443", None, ctx, certread=False) == line(ctx)
+    path = write(ctx, line(ctx) + "\n" + line(ctx, "192.0.2.6:389", "ldap", certread=True) + "\n"
+                 + line(ctx, "192.0.2.7:443", certread=True) + "\n")
+    final, targets = MASS.vet(args(path), ctx)
+    assert targets == ["192.0.2.5:443", "192.0.2.6:389", "192.0.2.7:443"]
+    assert final.count("--nodns") == 1 and final[final.index("--nodns") + 1] == "min"
+    for target, starttls in (("192.0.2.6:389", "ldap"), ("192.0.2.7:443", None)):
+        assert grammar.vet_testssl_line(line(ctx, target, starttls, certread=True), ctx) == target
+
+
 def test_accepts_the_stage_written_file(ctx):
     path = write(ctx, line(ctx) + "\n" + line(ctx, "192.0.2.6:389", "ldap") + "\n")
     final, targets = MASS.vet(args(path), ctx)
-    assert final[:8] == list(MASS.forced_before)
-    assert final[8:] == args(path)
+    # SPEC 353-S2 v2: the parent's forced globals gain --nodns min (every child inherits them)
+    assert final[:10] == list(MASS.forced_before) == ["--warnings", "batch", "--connect-timeout", "10",
+                                                      "--openssl-timeout", "10", "--nodns", "min", "--ip", "one"]
+    assert final[10:] == args(path)
     assert targets == ["192.0.2.5:443", "192.0.2.6:389"]   # audit lists the line targets
 
 
@@ -160,6 +186,27 @@ def _bad_lines(c):
             "--jsonfile", "--starttls ldap --jsonfile", 1).replace(" --starttls ldap --protocols",
                                                                      " --protocols"),
         "huge": good.replace("--protocols", "--protocols " * 900).replace("  ", " "),
+        # SPEC 353-S2 v2: the cert-read line is exactly one canonical form; every other spelling is refused, and a line
+        # never carries --nodns (the parent's, forced) in any spelling
+        "certread with nodns": line(c, certread=True).replace("--server-defaults", "--server-defaults --nodns min"),
+        "nodns without certread": good.replace("--vulnerable", "--vulnerable --nodns min"),
+        "nodns none": good.replace("--vulnerable", "--vulnerable --nodns none"),
+        "nodns equals form": line(c, certread=True).replace("--server-defaults", "--server-defaults --nodns=min"),
+        "nodns short form": line(c, certread=True).replace("--server-defaults", "--server-defaults -n min"),
+        "certread before checks": line(c, certread=True).replace(
+            "--protocols --vulnerable --server-defaults", "--server-defaults --protocols --vulnerable"),
+        "certread between checks": line(c, certread=True).replace(
+            "--protocols --vulnerable --server-defaults", "--protocols --server-defaults --vulnerable"),
+        "certread before outputs": line(c, certread=True).replace(" --server-defaults", "").replace(
+            "--jsonfile", "--server-defaults --jsonfile", 1),
+        "certread short form": line(c, certread=True).replace("--server-defaults", "-S"),
+        "certread underscore alias": line(c, certread=True).replace("--server-defaults", "--server_defaults"),
+        "certread twice": line(c, certread=True).replace("--server-defaults", "--server-defaults --server-defaults"),
+        "certread after target": line(c) + " --server-defaults",
+        "certread without checks": line(c, certread=True).replace("--protocols --vulnerable ", ""),
+        "certread out of scope": line(c, "198.51.100.5:443", certread=True),
+        "certread denied": line(c, "192.0.2.1:443", certread=True),
+        "certread extra flag": line(c, certread=True).replace("--server-defaults", "--server-defaults --headers"),
     }
 
 
@@ -228,7 +275,9 @@ TOKENS = ["--file", "--ip", "all", "-e", "--ssl-native", "--mx", "--add-ca", "--
           "lmtp", "ldap", "198.51.100.5:443", "192.0.2.1:443", "192.0.2.6:443", "/etc/passwd",
           "../x", "--jsonfile", "--logfile", "--csvfile", "--htmlfile", "-oA", "--quiet",
           "--protocols", "--vulnerable", "EOF", "#", "Nmap", "7", "scan", "initiated",
-          "--warnings", "off", "--connect-timeout", "0", "--parallel", "--mode", "serial"]
+          "--warnings", "off", "--connect-timeout", "0", "--parallel", "--mode", "serial",
+          # SPEC 353-S2 v2: the cert read and testssl's DNS switch, in every spelling
+          "--server-defaults", "--server_defaults", "-S", "--nodns", "min", "none", "-n", "--nodns=min"]
 
 
 def mutate(rng, text, c):
@@ -257,7 +306,7 @@ def mutate(rng, text, c):
 def test_fuzz_mutated_files_are_refused_unless_still_safe(ctx):
     rng = random.Random(20261113)
     base = (line(ctx) + "\n" + line(ctx, "192.0.2.6:389", "ldap") + "\n"
-            + line(ctx, "192.0.2.7:8443") + "\n")
+            + line(ctx, "192.0.2.7:8443", certread=True) + "\n")
     allowed = refused = 0
     tls_dir = str(mass_targets_path(ctx).parent) + "/"
     for _ in range(4000):
@@ -274,7 +323,7 @@ def test_fuzz_mutated_files_are_refused_unless_still_safe(ctx):
             toks = ln.split(" ")
             assert toks[-1] in targets and ctx.scope.allows(toks[-1].partition(":")[0])
             assert set(toks) - {"--jsonfile", "--logfile", "--starttls", "--protocols",
-                                "--vulnerable", "--quiet", toks[-1]} <= (
+                                "--vulnerable", "--server-defaults", "--quiet", toks[-1]} <= (
                 {t for t in toks if t.startswith(tls_dir)} | {"ldap", "smtp", "imap", "pop3",
                                                               "ftp", "xmpp", "postgres", "mysql"})
             js, log = mass_line_outputs(toks[-1], ctx)
