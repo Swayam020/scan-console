@@ -1,7 +1,10 @@
 import ipaddress
 import json
+import logging
 
+import pytest
 from helpers import nmap_xml, xhost, xport, xscript
+
 from scanengine import oui
 from scanengine.parsers import nuclei_lines, parse_ip_neigh, parse_nmap, parse_nuclei
 
@@ -161,8 +164,18 @@ def test_parse_ip_addr_maps_each_address_to_its_interface_and_subnet():
 from scanengine.parsers import parse_nxc_smb                         # noqa: E402
 
 
-def test_parse_nxc_smb_reads_host_lines_through_colour_and_suffixes():
-    got = parse_nxc_smb((FIXTURES / "m5" / "nxc-smb.log").read_text())
+def _nxc_log(variant: str) -> str:
+    text = (FIXTURES / "m5" / "nxc-smb.log").read_text()
+    if variant == "crlf":
+        return text.replace("\n", "\r\n")
+    if variant == "repeated":           # csec-f6: an identical second line for a host is still that host
+        return text + "".join(line + "\n" for line in text.splitlines() if "(signing:" in line)
+    return text
+
+
+@pytest.mark.parametrize("variant", ["as-is", "crlf", "repeated"])
+def test_parse_nxc_smb_reads_host_lines_through_colour_and_suffixes(variant):
+    got = parse_nxc_smb(_nxc_log(variant))
     assert got["192.0.2.10"] == {"name": "DC01", "domain": "corp.example",
                                  "os": "Windows Server 2019 Standard 17763 x64", "signing": True,
                                  "smbv1": False, "null_auth": True, "dc": True}
@@ -173,6 +186,84 @@ def test_parse_nxc_smb_reads_host_lines_through_colour_and_suffixes():
     # the null-session [+] line, the error line, the progress bar and the torn line say nothing
     # about signing: no host record from them; the stray address is the stage's to drop
     assert sorted(got) == ["192.0.2.10", "192.0.2.11", "192.0.2.12", "192.0.2.13", "192.0.2.200"]
+
+
+# csec-f6: the OS, NetBIOS name and DNS domain are the SMB server's own text. A separator inside one must not
+# print a record line for another in-scope host.
+def _smb_line(ip, name="FS05", os_="Windows Server 2012 R2 9600 x64", signing="False", smbv1="True",
+              domain="corp.example", tail=""):
+    return (f"SMB         {ip}     445    {name}   [*] {os_} (name:{name}) (domain:{domain}) "
+            f"(signing:{signing}) (SMBv1:{smbv1}){tail}")
+
+
+REAL_05 = {"name": "FS05", "domain": "corp.example", "os": "Windows Server 2012 R2 9600 x64",
+           "signing": False, "smbv1": True, "null_auth": False, "dc": False}
+FORGED_05 = ("SMB         192.0.2.5     445    DC01   [*] Windows Server 2019 (name:DC01) (domain:corp.example) "
+             "(signing:True) (SMBv1:False) (DC:True)")
+FORGING_SEPS = ["\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"]
+
+
+@pytest.mark.parametrize("real_first", [True, False], ids=["real-first", "forged-first"])
+@pytest.mark.parametrize("shape", ["tail", "clean"])
+@pytest.mark.parametrize("sep", FORGING_SEPS, ids=[f"U+{ord(s):04X}" for s in FORGING_SEPS])
+def test_parse_nxc_smb_an_os_string_never_forges_another_hosts_record(sep, shape, real_first):
+    # tail: the attacker's own tags land on the forged line; clean: a second separator gives them their own line
+    os_ = "Windows" + sep + FORGED_05 + (sep + "SMB         192.0.2.9     445    EVIL   [*] Windows" if shape == "clean"
+                                         else "")
+    lines = [_smb_line("192.0.2.5"), _smb_line("192.0.2.9", name="EVIL", os_=os_, signing="True", smbv1="False")]
+    got = parse_nxc_smb("\n".join(lines if real_first else lines[::-1]) + "\n")
+    assert got.get("192.0.2.5") in (None, REAL_05)
+    if sep == "\n" and shape == "clean":     # two clean lines for .5 that disagree: no record is trusted
+        assert "192.0.2.5" not in got
+    else:                                    # one line only (a repeated tag, or no split at all): dropped
+        assert got["192.0.2.5"] == REAL_05
+
+
+
+def test_parse_nxc_smb_residual_a_silent_victim_takes_a_clean_forged_line():
+    # csec-f6 residual (review M2): a victim that prints no line of its own leaves the forged clean LF line as its only
+    # record; text alone cannot tell it apart. Pinned so a later fix (attribution by connection) shows here.
+    os_ = "Windows\n" + FORGED_05.replace("Windows Server 2019", "Linux") + "\nSMB         192.0.2.9     445    EVIL   [*] Windows"
+    got = parse_nxc_smb(_smb_line("192.0.2.9", name="EVIL", os_=os_, signing="True", smbv1="False") + "\n")
+    assert got["192.0.2.5"] == {"name": "DC01", "domain": "corp.example", "os": "Linux", "signing": True,
+                                "smbv1": False, "null_auth": False, "dc": True}
+
+@pytest.mark.parametrize("where", ["os", "tail"])
+@pytest.mark.parametrize("dup", ["(signing:False)", "(name:OTHER)", "(domain:other)", "(SMBv1:True)", "(DC:False)",
+                                 "(dc:True)", "(Null Auth:False)"])
+def test_parse_nxc_smb_drops_a_line_that_repeats_a_tag(dup, where, caplog):
+    tail = " (Null Auth:True) (DC:True)"
+    line = (_smb_line("192.0.2.7", os_=f"Windows Server 2016 {dup}", tail=tail) if where == "os"
+            else _smb_line("192.0.2.7", tail=f"{tail} {dup}"))
+    with caplog.at_level(logging.WARNING, logger="scanengine.parsers"):
+        got = parse_nxc_smb(line + "\n" + _smb_line("192.0.2.8") + "\n")
+    assert "192.0.2.7" not in got and got["192.0.2.8"] == REAL_05
+    assert "192.0.2.7" in caplog.text and "Windows" not in caplog.text and "OTHER" not in caplog.text
+
+
+@pytest.mark.parametrize("other", [{"signing": "True"}, {"smbv1": "False"}, {"os_": "Linux"}, {"name": "DC01"},
+                                   {"domain": "other.example"}, {"tail": " (DC:True)"}, {"tail": " (Null Auth:True)"}],
+                         ids=["signing", "smbv1", "os", "name", "domain", "dc", "null-auth"])
+def test_parse_nxc_smb_gives_no_record_to_an_ip_whose_lines_disagree(other, caplog):
+    real, odd = _smb_line("192.0.2.5"), _smb_line("192.0.2.5", **other)
+    with caplog.at_level(logging.WARNING, logger="scanengine.parsers"):
+        got = parse_nxc_smb("\n".join([real, odd, real, _smb_line("192.0.2.8")]) + "\n")
+    assert "192.0.2.5" not in got and got["192.0.2.8"] == REAL_05     # a later agreeing line does not bring it back
+    assert "192.0.2.5" in caplog.text and "Windows" not in caplog.text and "Linux" not in caplog.text
+
+
+@pytest.mark.parametrize("line, field, want", [
+    (_smb_line("192.0.2.6", name="DC\x0701"), "name", "DC 01"),
+    (_smb_line("192.0.2.6", name="N" * 300), "name", "N" * 200),
+    (_smb_line("192.0.2.6", name="\x01\x02"), "name", ""),
+    ("SMB  192.0.2.6  445  PC\x0112  [*] Windows (name:) (domain:d) (signing:True) (SMBv1:False)", "name", "PC 12"),
+    (_smb_line("192.0.2.6", domain="corp\u202eexample"), "domain", "corp example"),
+    (_smb_line("192.0.2.6", domain="d" * 300), "domain", "d" * 200),
+    (_smb_line("192.0.2.6", os_="Windows\x00Server\u200b2019\x9b31m x64"), "os", "Windows Server 2019 31m x64"),
+    (_smb_line("192.0.2.6", os_="W" * 300), "os", "W" * 200),
+], ids=["name-ctrl", "name-long", "name-only-ctrl", "name-column", "domain-bidi", "domain-long", "os-ctrl", "os-long"])
+def test_parse_nxc_smb_scrubs_and_bounds_the_servers_text(line, field, want):
+    assert parse_nxc_smb(line + "\n")["192.0.2.6"][field] == want
 
 
 # --- httpx (M5 Task 5) -----------------------------------------------------------------------

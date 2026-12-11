@@ -9,6 +9,8 @@ import sys
 from html import unescape
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent))
 import test_report_context as t                                       # noqa: E402
 
@@ -139,3 +141,32 @@ def test_only_a_skipped_stage_is_configured_off(tmp_path):
     """The reason alone is not enough: a stage that failed or stopped with that text did not run to the end."""
     page = text(page_for(tmp_path, wazuh=StageState(state="failed", reason="site has no SIEM configured")))
     assert "Not part of this scan" not in page and f"Not run to the end: wazuh — {PLAIN_REASON['failed'][:-1]}." in page
+
+
+# --- T11 lane r1 (safety final MINOR-3): the fragile step on a site whose fragile mode is leave-alone by choice -------------
+LEFT_ALONE_WORDS = ("This site's settings leave devices the scanner judged fragile alone, so their deeper checks were not "
+                    "part of this scan")
+
+
+def test_a_fragile_step_left_alone_by_choice_is_not_part_of_this_scan(tmp_path):
+    """The no-sources skip of a site whose fragile mode is leave-alone (absent or set, settings that read) is listed with
+    the SIEM read under "Not part of this scan", never as a step that did not run, and its raw reason never shows."""
+    from scanengine.area_words import FRAGILE_LEFT_ALONE
+    assert CONFIGURED_OFF[FRAGILE_LEFT_ALONE] == LEFT_ALONE_WORDS + "."
+    html = page_for(tmp_path, fragile=StageState(state="skipped", reason=FRAGILE_LEFT_ALONE))
+    page = text(html)
+    assert f"Not part of this scan: wazuh — {NO_SIEM}; fragile — {LEFT_ALONE_WORDS}. Every other stage ran to the end." \
+        in page
+    assert "Not run to the end" not in page and FRAGILE_LEFT_ALONE not in html
+
+
+@pytest.mark.parametrize("stage", [
+    pytest.param(StageState(state="failed", reason="no tier plan: the fragile settings did not read: site.yml: bad"),
+                 id="a-setting-that-did-not-read"),
+    pytest.param(StageState(state="skipped", reason="no tier plan: the guard was given no tier sources"),
+                 id="no-settings-recorded"),
+    pytest.param(StageState(state="failed", reason="fragile mode leave-alone: this site leaves every device judged "
+                                                   "fragile alone"), id="the-words-on-a-failed-step")])
+def test_a_fragile_step_that_did_not_run_for_any_other_reason_stays_a_gap(tmp_path, stage):
+    page = text(page_for(tmp_path, fragile=stage))
+    assert "Not run to the end: fragile — " in page and LEFT_ALONE_WORDS not in page

@@ -71,18 +71,25 @@ def host_bits_refusal(text: str, where: str) -> str | None:
 def load_cidrs(path: Path) -> list[Net]:
     if not path.exists():
         return []
+    return parse_cidrs(path.read_text(), str(path))
+
+
+def parse_cidrs(text: str, where: str) -> list[Net]:
+    """A scope file's text read exactly as `load_cidrs` reads the file: `where` (the file's path there)
+    names the place a refusal points to. Also how the console checks the text it is about to write
+    (scanengine/scopelists.py) before the file exists."""
     nets = []
-    for lineno, line in enumerate(path.read_text().splitlines(), start=1):
-        text = line.split("#", 1)[0].strip()
-        if not text:
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        entry = line.split("#", 1)[0].strip()
+        if not entry:
             continue
-        refusal = host_bits_refusal(text, f"{path}:{lineno}")
+        refusal = host_bits_refusal(entry, f"{where}:{lineno}")
         if refusal:
             raise ValueError(refusal)     # never widened: 254 addresses nobody wrote (ONE-LIST #12)
         try:
-            nets.append(ipaddress.IPv4Network(text, strict=True))
+            nets.append(ipaddress.IPv4Network(entry, strict=True))
         except ValueError as exc:
-            raise ValueError(f"{path}:{lineno}: {exc}") from exc
+            raise ValueError(f"{where}:{lineno}: {exc}") from exc
     return nets
 
 

@@ -536,8 +536,8 @@ def test_quick_lists_the_35(naabu):
 def test_standard_lists_its_ai_ports_and_the_35(naabu):
     got = extra_ports(PROFILES["standard"], (), RULES, naabu)
     assert got[:5] == [11434, 7860, 8188, 6274, 6333]
-    assert got[5:43] == common_ports.ports()                       # FIX 1: the common service ports
-    assert set(got[43:]) == SIGNATURE_PORTS and len(got) == 78
+    assert got[5:47] == common_ports.ports()                       # FIX 1: the common service ports (42, item 340)
+    assert set(got[47:]) == SIGNATURE_PORTS and len(got) == 82
 
 
 def test_full_without_naabu_lists_the_35():
@@ -649,3 +649,92 @@ def test_or_why_full_without_naabu_broken_keeps_only_the_site_ports(tmp_path):
     got, why = autofragile.extra_ports_or_why(PROFILES["full"], (8888,), corrupt_copy(tmp_path).parent,
                                               None, False)
     assert got == [8888] and why
+
+
+# --- 347: classify_strip_ports: the extra calls' list, plus the NodePort range where that call can run ----------
+
+NODEPORTS = set(range(30000, 32768))
+
+
+@pytest.mark.parametrize("name,naabu,ranged", [("quick", True, True), ("standard", True, True),
+                                               ("quick", False, False), ("standard", False, False),
+                                               ("full", False, False), ("full", True, None)],
+                         ids=["quick-naabu", "standard-naabu", "quick-nmap", "standard-nmap", "full-nmap",
+                              "full-naabu"])
+def test_classify_strip_ports_adds_the_nodeport_range_only_where_the_call_can_run(name, naabu, ranged):
+    """The NodePort call runs on the naabu path only and never for `full` with naabu (no extra list): the strip set is
+    extra_ports there, and the range only joins where the call can happen (MF-3: `full` + naabu strips nothing)."""
+    got = autofragile.classify_strip_ports(PROFILES[name], (8888,), RULES, naabu)
+    base = extra_ports(PROFILES[name], (8888,), RULES, naabu)
+    if ranged is None:
+        assert got == base == []
+    elif ranged:
+        assert got[:len(base)] == base and set(got) - set(base) == NODEPORTS and len(got) == len(set(got))
+    else:
+        assert got == base and not set(got) & NODEPORTS
+
+
+def test_classify_strip_ports_raises_on_a_broken_ruleset(tmp_path):
+    with pytest.raises(AutoFragileError):
+        autofragile.classify_strip_ports(PROFILES["standard"], (), load(corrupt_copy(tmp_path)), True)
+
+
+def test_the_nodeport_constants_are_the_k8s_defaults():
+    assert autofragile.NODEPORT_RANGE == (30000, 32767) and autofragile.K8S_TRIGGER == (6443, 10250)
+
+
+@pytest.mark.parametrize("ports", [[443, 6443, 30080], [443, 30080]], ids=["with-6443", "nodeport-only"])
+def test_an_unknown_maker_card_with_a_nodeport_stays_marked(tmp_path, ports):
+    """347 T5 (S3): an unknown-maker card that answers the NodePort call is still judged without it: the strip set
+    holds the range, so embedded-unknown-maker's ports_only sees {443} and marks it."""
+    write_run(tmp_path, [{"ip": "192.0.2.10", "mac": UNLISTED_MAC, "family": "unix-like"}], {"192.0.2.10": ports})
+    only = autofragile.classify_strip_ports(PROFILES["standard"], (), RULES, True)
+    got = classify(tmp_path, OUI, SCOPE, RULES, extra_only=only).get("192.0.2.10")
+    assert got is not None and got["signature"] == "embedded-unknown-maker"
+    # `full` with naabu: every 30000-32767 port came from the top-N listing, so nothing is stripped (MF-3)
+    full = autofragile.classify_strip_ports(PROFILES["full"], (), RULES, True)
+    assert classify(tmp_path, OUI, SCOPE, RULES, extra_only=full).get("192.0.2.10") is None
+
+
+@pytest.mark.parametrize("nodeports,words", [
+    (range(30000, 32768), "6443 and 2768 NodePorts in 30000-32767"),
+    ([30080], "6443 and 1 NodePort in 30000-32767"),
+    ([], "6443")], ids=["all-open", "one", "none"])
+def test_the_why_names_the_nodeport_range_not_every_port(tmp_path, nodeports, words):
+    """r1 nit 6: a device with every NodePort open would list 2,768 numbers in its why (about 19.5 KB in run.json
+    and the main report); the range is named once with its count, and the report still reads it as the suffix."""
+    from scanengine.report import plain_fragile_reason
+    write_run(tmp_path, [{"ip": "192.0.2.10", "mac": UNLISTED_MAC, "family": "unix-like"}],
+              {"192.0.2.10": [443, 6443, *nodeports]})
+    only = autofragile.classify_strip_ports(PROFILES["standard"], (), RULES, True)
+    got = classify(tmp_path, OUI, SCOPE, RULES, extra_only=only)["192.0.2.10"]
+    suffix = f"(judged without the extra-call ports {words})"
+    assert got["signature"] == "embedded-unknown-maker" and got["why"].endswith(suffix) and len(got["why"]) < 300
+    plain = plain_fragile_reason(got["why"])
+    assert plain.endswith(" " + suffix) and plain.count("judged without") == 1 and plain_fragile_reason(plain) == plain
+
+
+def test_a_ports_only_rule_with_nodeports_names_the_range(tmp_path):
+    """C1 (r2): The bare view path (autofragile.py:150-152) uses stripped_words for the
+    suffix when NodePorts are in extra_only but not all the match ports. The suffix must be
+    "N NodePorts in 30000-32767", not a 2,768-port list (< 300 chars). If line 152 reverts
+    to ', '.join(dropped), a device with all NodePorts open produces a why > 20000 chars."""
+    from scanengine.report import plain_fragile_reason
+    # Use network-bgp (ports_any=[179], ports_none=[6443, 10250, 2379, 2380]):
+    # judged with [179, 6443, NodePorts] fails (6443 in ports_none)
+    # bare with [179] succeeds (179 not in extra_only)
+    # -> line 152 suffix uses stripped_words(dropped)
+    cisco_mac = "c4:64:13:00:00:00"  # Cisco OUI for on_link matching
+    nodeports = list(range(30000, 32768))  # every NodePort (2768 ports)
+    write_run(tmp_path, [{"ip": "192.0.2.10", "mac": cisco_mac, "family": "network-device"}],
+              {"192.0.2.10": [179, 6443, *nodeports]})
+    # Custom extra_only: 6443 + NodePorts but NOT 179 (to exercise bare path)
+    from scanengine.autofragile import NODEPORT_RANGE
+    extra_only = [6443, *nodeports]
+    got = classify(tmp_path, OUI, SCOPE, RULES, extra_only=extra_only)["192.0.2.10"]
+    assert got["signature"] == "network-bgp"
+    # The suffix must be compact, not the full port list (would be ~19.5 KB)
+    assert len(got["why"]) < 300, f"why too long ({len(got)} chars), stripped_words path broken"
+    # Must include the range form, not individual ports
+    assert "2768 NodePorts in 30000-32767" in got["why"], "NodePort range not compacted"
+    assert "30000, 30001," not in got["why"], "Individual NodePorts listed (not compact)"

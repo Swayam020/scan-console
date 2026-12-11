@@ -315,6 +315,27 @@ def test_a_password_inside_an_argument_skips_before_any_call(run, tmp_path, pw, 
     assert pw not in got.reason and "--" not in got.reason    # the fixed reason names no argument
 
 
+def test_a_password_shorter_than_six_characters_skips_with_a_fixed_reason(run, tmp_path):
+    """C1 (MASK-MIN-6-11D): a password of fewer than 6 characters cannot be redacted without
+    mangling audit lines, so the stage skips before any call with one fixed reason, never calling
+    the guard. The hosts list is empty, skipped has one row with ip=None and the fixed reason,
+    and no host counts as a timeout or unknown."""
+    from scanengine.guard import ENV_EXTRA_TOO_SHORT
+    pw = "x8kLm"                                  # 5 characters, won't match any path or arg
+    secret = tmp_path / "cred-short"
+    secret.write_text(pw + "\n", encoding="utf-8")
+    secret.chmod(0o600)
+    plant_ports(run, HOSTS[0])
+    guard = FakeGuard(run, handler=reading(run, {HOSTS[0]: record(HOSTS[0])}))
+    ctx = make_stage(run, guard, creds=creds(secret), eng=engagement(f"{HOSTS[0]}/32"))
+    got = ran(ctx)
+    assert got.state == "skipped" and got.reason == ENV_EXTRA_TOO_SHORT
+    assert got.counts == {} and guard.calls == []
+    written = json.loads((run / "winreg.json").read_text(encoding="utf-8"))
+    assert written == {"hosts": [], "skipped": [{"ip": None, "reason": ENV_EXTRA_TOO_SHORT}]}
+    assert pw not in got.reason                # the fixed reason names no password
+
+
 LAUNCHED = ("resolved-out", "script-path", "interpreter-path")
 
 
@@ -435,6 +456,72 @@ def test_a_cut_loop_still_records_the_hosts_it_reached(run, secret, cut):
         assert counts["remote_registry_not_restored"] == 1
         assert counts["remote_registry_unknown"] == 1
         assert counts["failed_timeout"] == 1 and counts["not_tried"] == 1
+
+
+def test_a_second_cut_during_in_flight_handling_still_writes_winreg_json(run, secret):
+    """X1: if _in_flight itself raises, winreg.json is still written. The write in the finally
+    block is what guarantees this; moving it into the except block would lose the record."""
+    plant_ports(run, HOSTS[0], HOSTS[1], HOSTS[2])
+
+    def handler(tool, args, log_name):
+        ip = args[args.index("--target") + 1]
+        out = run / args[args.index("--out") + 1]
+        out.write_text(json.dumps(record(ip)), encoding="utf-8")
+        if ip == HOSTS[1]:
+            raise Stopped("first cut")
+        return 0
+
+    guard = FakeGuard(run, handler=handler)
+    ctx = make_stage(run, guard, creds=creds(secret),
+                     eng=engagement(*(f"{ip}/32" for ip in HOSTS[:3])))
+
+    # Make _in_flight raise a second cut when called for HOSTS[1]
+    original_in_flight = winreg._in_flight
+    second_cut = WindowEnded("second cut during in_flight")
+
+    def in_flight_that_raises(ctx_arg, ip):
+        if ip == HOSTS[1]:
+            raise second_cut
+        return original_in_flight(ctx_arg, ip)
+
+    winreg._in_flight = in_flight_that_raises
+    try:
+        with pytest.raises(WindowEnded):
+            ran(ctx)
+    finally:
+        winreg._in_flight = original_in_flight
+
+    # The write in finally still happened: HOSTS[0] is recorded, HOSTS[1] was written by reader
+    # before the first cut, and HOSTS[2] is skipped (not tried)
+    written = json.loads((run / "winreg.json").read_text(encoding="utf-8"))
+    assert [h["ip"] for h in written["hosts"]] == [HOSTS[0]]
+    assert written["hosts"][0]["ok"] is True
+    # HOSTS[1] and HOSTS[2] both end up in skipped because the second cut happened during
+    # exception handling (before _in_flight could add HOSTS[1] to hosts list)
+    # The key assertion: winreg.json WAS written (the finally ran)
+    assert (run / "winreg.json").exists()
+    assert [s["ip"] for s in written["skipped"]] == [HOSTS[1], HOSTS[2]]
+
+
+def test_a_password_matching_a_fixed_result_word_skips_without_any_guard_call(run, tmp_path):
+    """X2: a password that is a substring of a fixed result word (ALLOWED, REFUSED, etc.) is
+    refused with ENV_EXTRA_MATCHES_FIXED_RESULT before any guard call. The stage skips entirely,
+    winreg.json has an empty hosts list and one skipped row with ip=None."""
+    from scanengine.guard import ENV_EXTRA_MATCHES_FIXED_RESULT
+    pw = "ALLOWED"  # exact match of a fixed result word
+    secret = tmp_path / "cred-fixed"
+    secret.write_text(pw + "\n", encoding="utf-8")
+    secret.chmod(0o600)
+    plant_ports(run, HOSTS[0])
+    guard = FakeGuard(run, handler=reading(run, {HOSTS[0]: record(HOSTS[0])}))
+    ctx = make_stage(run, guard, creds=creds(secret), eng=engagement(f"{HOSTS[0]}/32"))
+    got = ran(ctx)
+    assert got.state == "skipped"
+    assert got.reason == ENV_EXTRA_MATCHES_FIXED_RESULT
+    assert got.counts == {} and guard.calls == []
+    written = json.loads((run / "winreg.json").read_text(encoding="utf-8"))
+    assert written == {"hosts": [], "skipped": [{"ip": None, "reason": ENV_EXTRA_MATCHES_FIXED_RESULT}]}
+    assert pw not in got.reason  # the fixed reason names no password
 
 
 def test_the_reason_lists_each_failure_by_kind(run, secret):

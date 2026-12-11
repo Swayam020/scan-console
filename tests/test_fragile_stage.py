@@ -251,6 +251,7 @@ def test_the_record_has_tier_why_steps_run_and_skipped(g, wire):
         assert d["tier"] == g.tier_of(d["ips"][0])
         assert all(set(r) == {"step", "target", "reason"} for r in d["steps_skipped"])
     assert counts[fragile.RECORD]["budget_minutes"] == fragile.DEFAULT_BUDGET_MIN
+    assert "error" not in counts[fragile.RECORD]                     # SFH-9D ST2: a record read at the end says no error
     pan = dev(counts, PAN)
     assert pan["steps_run"] == ["light reads", "baseline", "templates", "final check"]      # T10's names, first-run order
     assert [s["step"] for s in pan["step_log"]][-3:] == ["baseline", "templates", "final check"]
@@ -333,10 +334,23 @@ def test_no_tier_sources_is_todays_recorded_skip(tmp_path, wire, monkeypatch):
     assert (result.state, result.reason) == ("skipped", fragile.NO_SOURCES) and calls == []
 
 
-def test_no_plan_built_at_all_is_a_skip(g, wire, monkeypatch):
+def test_sources_but_no_plan_is_a_failed_step_with_the_error_record(g, wire, monkeypatch):
+    """Lane r1 sfh MINOR-1: the guard has tier sources (the site asked for tier checks) but no plan: nothing is asked,
+    and the stage is failed (the run partial) with the guard's own why, in the record run.json `fragile` takes."""
     calls = spy(g, monkeypatch)
     result = fragile.run(ctx_of(g))
-    assert result.state == "skipped" and "no tier plan" in result.reason and calls == []
+    why = g.tier_record()["error"]
+    assert (result.state, result.reason) == ("failed", why) and "no tier plan" in why and calls == []
+    assert result.counts == {fragile.RECORD: {"error": why}}
+
+
+@pytest.mark.parametrize("odd", [None, [], "no plan", {"error": ""}, {"error": 3}, {"devices": None}])
+def test_sources_and_a_plan_record_it_cannot_read_is_failed_too(g, wire, monkeypatch, odd):
+    monkeypatch.setattr(g, "tier_record", lambda: odd)
+    calls = spy(g, monkeypatch)
+    result = fragile.run(ctx_of(g))
+    assert (result.state, result.reason) == ("failed", "no tier plan") and calls == []
+    assert result.counts == {fragile.RECORD: {"error": "no tier plan"}}
 
 
 @pytest.mark.parametrize("value", ["5", 0, -1, 16, 2.5, True, [5], None])
@@ -347,6 +361,62 @@ def test_a_budget_setting_it_cannot_read_caps_everything_and_skips(g, wire, monk
     assert (result.state, result.reason) == ("skipped", fragile.BAD_BUDGET)
     assert [c[0] for c in calls] == ["cap_tiers"] and calls[0][1] == "leave_alone"
     assert all(d["tier"] == "leave_alone" for d in g.tier_record()["devices"])
+    assert "cap_failed" not in result.counts                          # SFH-9D ST1: a cap that worked records no failure
+
+
+class CapBroke(RuntimeError):
+    """A guard failure with a type name no other code path writes (SFH-9D ST1, ST2)."""
+
+
+def test_a_cap_that_raises_on_an_unreadable_budget_is_recorded_not_swallowed(g, wire, monkeypatch):
+    """SFH-9D ST1 (fragile.py cap()): the budget cannot be read AND guard.cap_tiers raises. The stage still skips with
+    BAD_BUDGET and calls no other door (fail closed as today), but the result must say the cap failed: contract,
+    `result.counts["cap_failed"]` is a string naming the exception's type (CapBroke here); the type name only is needed,
+    so no raw exception text has to reach a page. Today the except clause drops it and the result is silent."""
+    build(g)
+    calls = spy(g, monkeypatch, fail=lambda name, a: CapBroke("audit write failed") if name == "cap_tiers" else None)
+    result = fragile.run(ctx_of(g, site=site_with(None)))
+    assert (result.state, result.reason) == ("skipped", fragile.BAD_BUDGET)
+    assert [c[0] for c in calls] == ["cap_tiers"]                       # no door after the failed cap
+    assert "CapBroke" in str(result.counts.get("cap_failed", "")), result.counts
+
+
+def test_a_tier_record_that_cannot_be_read_at_the_end_says_so_in_the_record(g, wire, monkeypatch):
+    """SFH-9D ST2 (fragile.py _counts()): guard.tier_record() works when the stage starts but raises when the record is
+    made at the end. Each device row then falls back to the tier it had before the reads; the run record must say it is
+    stale: contract, `counts[RECORD]["error"]` contains "tier record unreadable" and the exception's type name. The
+    devices list stays (the report still shows every device)."""
+    build(g)
+    real = g.tier_record
+    asked = []
+
+    def record_then_broken():
+        asked.append(1)
+        if len(asked) > 1:
+            raise CapBroke("lock gone")
+        return real()
+    monkeypatch.setattr(g, "tier_record", record_then_broken)
+    result = fragile.run(ctx_of(g))
+    record = result.counts[fragile.RECORD]
+    assert len(asked) >= 2 and isinstance(record.get("devices"), list) and record["devices"]
+    error = str(record.get("error", ""))
+    assert "tier record unreadable" in error and "CapBroke" in error, record.keys()
+
+
+def test_a_cap_that_fails_on_a_budget_it_cannot_read_says_so(g, wire, monkeypatch):
+    """Lane r1 sfh NIT-1: the stage's own second wall: a cap that raises changes nothing (no door follows a skip) but is
+    never silent: the skip's reason names it."""
+    build(g)
+
+    def boom(max_tier):
+        raise RuntimeError("cap bug")
+    monkeypatch.setattr(g, "cap_tiers", boom)
+    calls = spy(g, monkeypatch)
+    result = fragile.run(ctx_of(g, site=site_with("5")))
+    assert result.state == "skipped" and calls == [("cap_tiers", "leave_alone")]
+    # SFH-9D ST1: the cap record is in counts, not the reason
+    assert result.reason == fragile.BAD_BUDGET
+    assert result.counts.get("cap_failed") == "RuntimeError"
 
 
 def test_budget_minutes_default_and_value():
@@ -438,7 +508,9 @@ def test_a_failed_baseline_gives_no_template_step_and_no_final_check(g, wire, mo
     assert names(calls, "baseline")[0] == (PAN, 443)
     assert not [c for c in calls if c[0] in ("tiernuclei", "final_check") and c[1] == PAN]
     assert any("no baseline" in r for r in reasons(dev(counts, PAN)))
-    assert (PAN2, 443) in [c[:2] for c in names(calls, "tiernuclei")]
+    # T11 lane r1 (safety final MINOR-2): PAN's stop covers PAN2 (same maker): no new baseline, so no tier call either
+    assert (PAN2, 443) not in [c[:2] for c in names(calls, "tiernuclei")]
+    assert any(r.startswith("refused: run-wide stop: same maker") for r in reasons(dev(counts, PAN2)))
 
 
 def test_a_refused_baseline_ends_the_devices_deep_steps(g, wire, monkeypatch):
@@ -495,19 +567,89 @@ def test_a_thread_that_cannot_start_halts_and_joins_the_started_workers(g, wire,
     build(g)
     real = threading.Thread
     made = []
+    failed = threading.Event()
+    read = g.lightread
+
+    def held(*a):                                       # the first worker waits for the failed start, so devices are
+        failed.wait(5)                                  # still queued when it fails (no race with a fast worker)
+        return read(*a)
+    monkeypatch.setattr(g, "lightread", held)
 
     class Flaky(real):
         def start(self):
             made.append(self)
             if len(made) == 2:
+                failed.set()
                 raise RuntimeError("no thread")
             return super().start()
 
     monkeypatch.setattr(threading, "Thread", Flaky)
-    with pytest.raises(RuntimeError, match="no thread"):
-        fragile.run(parallel_ctx(g, 2))                     # two workers, so the second start is the failing one
+    result = fragile.run(parallel_ctx(g, 2))                # two workers, so the second start is the failing one
+    assert failed.is_set()
     assert len(made) == 2
     assert [t for t in threading.enumerate() if t.name == "fragile" and t.is_alive()] == []
+    # lane r1 sfh MINOR-4: the stage is failed with the error, and keeps the record of every step so far; a step left
+    # out says the worker's why, never "run stopped" (nobody stopped the run)
+    assert (result.state, result.reason) == ("failed", "RuntimeError: no thread")
+    record = result.counts[fragile.RECORD]["devices"]
+    assert {ip for d in record for ip in d["ips"]} >= set(INFRA)
+    skipped = [r for d in record for r in reasons(d)]
+    assert fragile.STOPPED not in skipped and fragile.WORKER_FAILED in skipped
+    assert result.counts["light_reads"] >= 1
+
+
+def test_no_thread_starts_at_all_every_device_says_why(g, wire, monkeypatch):
+    """MINOR-4: the first start fails: no worker took any device, and each one's record says why (nothing asked)."""
+    build(g)
+    calls = spy(g, monkeypatch)
+
+    class Never(threading.Thread):
+        def start(self):
+            raise RuntimeError("no thread")
+    monkeypatch.setattr(threading, "Thread", Never)
+    result = fragile.run(parallel_ctx(g, 2))
+    assert (result.state, result.reason) == ("failed", "RuntimeError: no thread") and calls == []
+    for d in result.counts[fragile.RECORD]["devices"]:
+        if d["tier"] != "leave_alone":
+            assert fragile.WORKER_FAILED in reasons(d) and d["steps_run"] == [], d
+
+
+def test_a_start_failure_still_runs_the_final_check_a_started_call_owes(g, wire, monkeypatch):
+    """MINOR-4: a worker that cannot start in the deep phase halts the others (no new step), but a device whose tier call
+    was in flight still gets its final check: the halt is no Stop, and the guard would let it run."""
+    build(g)
+    real_thread = threading.Thread
+    made, gate, inside, failed = [], threading.Event(), threading.Event(), threading.Event()
+    real_call = g.tiernuclei
+
+    def held(ip, port, paths):
+        inside.set()
+        gate.wait(5)
+        return real_call(ip, port, paths)
+    monkeypatch.setattr(g, "tiernuclei", held)
+    calls = spy(g, monkeypatch)
+
+    class Flaky(real_thread):
+        def start(self):
+            made.append(self)
+            if len(made) == 4:                       # the deep phase's second worker cannot start
+                inside.wait(5)                       # the first is inside its tier call
+                failed.set()
+                raise RuntimeError("no thread")
+            return super().start()
+
+    releaser = real_thread(target=lambda: (failed.wait(5), gate.set()), daemon=True)
+    releaser.start()
+    monkeypatch.setattr(threading, "Thread", Flaky)
+    result = fragile.run(parallel_ctx(g, 2))
+    releaser.join(5)
+    assert inside.is_set() and failed.is_set() and result.state == "failed"
+    probed = [c[0] for c in names(calls, "tiernuclei")]
+    assert len(probed) == 1 and names(calls, "final_check") == [(probed[0],)]
+    d = dev(result.counts, probed[0])
+    assert d["steps_run"][-1] == "final check"
+    other = PAN2 if probed[0] == PAN else PAN
+    assert fragile.WORKER_FAILED in reasons(dev(result.counts, other))
 
 
 def test_a_start_failure_halts_before_the_started_workers_ask_another_door(g, wire, monkeypatch):
@@ -542,8 +684,7 @@ def test_a_start_failure_halts_before_the_started_workers_ask_another_door(g, wi
     releaser = real_thread(target=lambda: (failed.wait(5), gate.set()), daemon=True)
     releaser.start()
     monkeypatch.setattr(threading, "Thread", Flaky)
-    with pytest.raises(RuntimeError, match="no thread"):
-        fragile.run(parallel_ctx(g, 2))
+    assert fragile.run(parallel_ctx(g, 2)).state == "failed"
     releaser.join(5)
     assert blocked.is_set() and failed.is_set()
     assert after == []                               # halt set: no door began after the failed start

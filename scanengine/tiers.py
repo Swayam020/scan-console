@@ -3,8 +3,9 @@ guard alone calls it (tests/test_next343_tiers.py pins the importers), on the bu
 `fragile_tiers:` and its role rules; a site-layered set is refused whole, so a site role or signature never raises a tier).
 
 Tiers, deepest to most cautious: infrastructure, embedded, truly_fragile, leave_alone (discovery and the port list only:
-today's behaviour for every fragile host). Shadow mode: FRAGILE_TIERS_ON is False until T11 (the whole-branch final review
-and Swayam's go); while it is, no probe reads a tier.
+today's behaviour for every fragile host). FRAGILE_TIERS_ON is True since T11 (the switch-on); a run still reads a tier
+only where its fragile mode (the most cautious of the site, the engagement and `--fragile`) is slow-deep or light-only:
+otherwise the CLI builds no tier sources. False (tests monkeypatch it) is shadow mode: no probe reads a tier.
 
 `decide` is §1.3 rules 1-4, in this order (a test pins it):
 1. leave_alone, forced: a reason the caller gives (the guard's exclude set, a run with no build, a site `scope.fragile`
@@ -46,7 +47,7 @@ from dataclasses import dataclass
 
 from scanengine.rules import TIER_CLASSES, FragileSig, RuleSet, matches
 
-FRAGILE_TIERS_ON = False        # shadow mode: flipping it is T11 alone
+FRAGILE_TIERS_ON = True         # T11: the tiers are on; every door reads it at call time, False = shadow mode
 
 INFRASTRUCTURE = "infrastructure"
 EMBEDDED = "embedded"

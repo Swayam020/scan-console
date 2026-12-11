@@ -11,6 +11,7 @@ import re
 import shutil
 import stat
 import time
+import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from scanengine.run import RUN_ID_RE, RUN_SCHEMA, RunState, StageState
 from scanengine.site import load_site, scope_sha256
 from scanengine.sitelock import LOCK_FILE
 from scanengine.vulnkb.update import ALL_FEEDS
+from test_analyst_prompt import OFF_SITE, FakeTransport, _wire, no_socket  # noqa: F401
 
 NOW = datetime.now().astimezone()
 SITE = "lab"
@@ -85,7 +87,8 @@ NAME_IP = "192.0.2.3"                     # the only answer the injected resolve
 def make_site(root: Path, name: str = SITE, scopes: dict | None = None,
               baseline_file: Path | None = None, timezone: str = "Asia/Kolkata",
               siem: dict | None = None, with_env: bool = True, unconfirmed=(),
-              ports: dict | None = None, no_deny_list: str | None = None) -> Path:
+              ports: dict | None = None, no_deny_list: str | None = None,
+              analyst: dict | None = None) -> Path:
     """Write a minimal site folder (spec §8b) under root and return it.
 
     `scan doctor` reads a whole site folder, so the folder is one a clean host has nothing to name:
@@ -112,6 +115,8 @@ def make_site(root: Path, name: str = SITE, scopes: dict | None = None,
         cfg["ports"] = ports
     if no_deny_list is not None:
         cfg["no_deny_list"] = no_deny_list
+    if analyst is not None:
+        cfg["analyst"] = analyst
     (d / "site.yml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
     for fname, text in (SCOPE_FILES if scopes is None else scopes).items():
         (d / fname).write_text(text, encoding="utf-8")
@@ -224,9 +229,11 @@ def test_run_refuses_an_unknown_stage_before_the_engagement(site, tmp_path, caps
     assert not (tmp_path / "runs").exists()
 
 
-def test_the_unknown_stage_line_offers_only_the_stages_shown_while_tiers_are_off(site, tmp_path, capsys):
+def test_the_unknown_stage_line_offers_only_the_stages_shown_while_tiers_are_off(site, tmp_path, monkeypatch, capsys):
     """NEXT 343 T8 review r1 n2: the `choose from` list is the stages a run may choose now, so it does not name
-    `fragile` while the tiers are off (choosing it would be refused a few lines below)."""
+    `fragile` while the tiers are off (choosing it would be refused a few lines below). T11: patched off."""
+    from scanengine import tiers
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     assert cli.main(run_args("--stages", "discover,ghost")) == 2
     err = capsys.readouterr().err
     shown_now = ", ".join(s for s in cli.STAGE_ORDER if s != "fragile")
@@ -284,7 +291,10 @@ def test_run_records_the_fragile_settings_this_run_resolved(site, monkeypatch):
 def test_the_standard_run_plans_no_fragile_row_while_the_tiers_are_off(site, monkeypatch):
     """m1(a): MF-2's CLI half (review r1 Minor m1). With the tiers off, a standard-profile run's first run.json save holds
     the profile's stages minus `fragile`, plus the post stages. Mutant A2 (the CLI filter removed) keeps the `fragile`
-    row here, which the console's live page can show until the pipeline pops it."""
+    row here, which the console's live page can show until the pipeline pops it. T11: the tiers are on, so the flag is
+    monkeypatched off to keep testing shadow mode."""
+    from scanengine import tiers
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     approve(site, profiles=("quick", "standard"))
     seen = stub_pipeline(monkeypatch)
     assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", RANGE,
@@ -297,7 +307,9 @@ def test_the_standard_run_plans_no_fragile_row_while_the_tiers_are_off(site, mon
 
 def test_a_hand_typed_fragile_stage_is_refused_while_the_tiers_are_off(site, monkeypatch, capsys):
     """m1(b): a hand-written `--stages ...,fragile` is refused, never silently narrowed. Mutant A3 (the refusal removed)
-    keeps the stage and the run goes on, so this fails."""
+    keeps the stage and the run goes on, so this fails. T11: the flag is monkeypatched off (shadow mode)."""
+    from scanengine import tiers
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     approve(site, profiles=("quick", "standard"))
     stub_pipeline(monkeypatch)
     assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", RANGE,
@@ -711,6 +723,37 @@ def test_a_given_run_id_names_the_run_folder_and_engine_pid_is_written(site, tmp
     # SAFE3: a run folder the console named is still the client's data, owner-only like one
     # new_run_dir named (umask 022 alone would leave it 0755, readable by every local account)
     assert stat.S_IMODE(run_dir.stat().st_mode) == 0o700
+
+
+@pytest.mark.skipif(not Path("/proc/sys/kernel/random/boot_id").is_file(), reason="no procfs: no start record")
+def test_the_engine_writes_its_start_record_beside_engine_pid(site, tmp_path, monkeypatch):
+    """csec F8: beside engine.pid (never inside it) the engine writes engine.start, `<pid> <start ticks> <boot id>`,
+    owner-only, from its own /proc/self/stat field 22 (read here on its own, after the last ')')."""
+    approve(site)
+    stub_pipeline(monkeypatch)
+    assert cli.main(run_args("--run-id", "20261112_145000")) == 0
+    run_dir = tmp_path / "runs" / SITE / "20261112_145000"
+    ticks = int(Path(f"/proc/{os.getpid()}/stat").read_bytes().rsplit(b")", 1)[1].split()[19])
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    record = run_dir / "engine.start"
+    assert record.read_text() == f"{os.getpid()} {ticks} {boot}\n"
+    assert stat.S_IMODE(record.lstat().st_mode) == 0o600
+    assert (run_dir / "engine.pid").read_text() == f"{os.getpid()}\n"     # its format is unchanged
+
+
+def test_a_start_record_the_engine_cannot_write_never_stops_the_run(site, tmp_path, monkeypatch, capsys):
+    """csec F8 nit 5: a failed engine.start write (OSError, ValueError) is a stderr line; the run goes on."""
+    approve(site)
+    stub_pipeline(monkeypatch)
+
+    def fails(path, pid):
+        raise OSError(28, "No space left on device (test)")
+
+    monkeypatch.setattr(cli.startrecord, "write_record", fails)
+    assert cli.main(run_args("--run-id", "20261112_145000")) == 0
+    run_dir = tmp_path / "runs" / SITE / "20261112_145000"
+    assert (run_dir / "engine.pid").is_file() and not os.path.lexists(run_dir / "engine.start")
+    assert "no engine.start written" in capsys.readouterr().err
 
 
 def test_a_suffixed_run_id_is_a_run_id(site, tmp_path, monkeypatch):
@@ -1607,6 +1650,120 @@ def test_doctor_asks_the_siem_only_when_probe_allows_it(tmp_path, monkeypatch, c
     assert cli.main(doctor_args("--probe")) == 0
     assert built == [SITE]                                        # once, for this site, and once only
     assert said(capsys.readouterr().out, "siem")                  # and its answer is on stdout
+
+
+ANALYST_URL = "http://198.51.100.20:8888/v1"
+ANALYST_KEY = "s3cret-analyst-key"
+
+
+def analyst_site(tmp_path, monkeypatch, key_text=ANALYST_KEY + "\n"):
+    """A site whose analyst endpoint has a key file, loaded through the real site reader."""
+    key = tmp_path / "analyst-key"
+    key.write_text(key_text, encoding="utf-8")
+    return use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS,
+                    analyst={"url": ANALYST_URL, "model": "lab/model", "api_key_file": str(key)})
+
+
+def stock_wire(monkeypatch) -> FakeTransport:
+    """`urllib.request.urlopen`'s own opener over a fake wire that records: a probe that used it,
+    rather than the analyst client's opener, shows up here."""
+    wire = FakeTransport()
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(wire))
+    return wire
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_the_models_probe_never_follows_a_redirect_with_the_key(tmp_path, monkeypatch, no_socket,
+                                                                 code):
+    """r1 MF3: `GET <url>/models` goes out through the analyst client's no-redirect opener, so a
+    redirect to another host is refused in that client's words and no second request carries the
+    key anywhere."""
+    site = analyst_site(tmp_path, monkeypatch)
+    stock = stock_wire(monkeypatch)
+    wire = _wire(monkeypatch, (code, OFF_SITE))
+    with pytest.raises(Exception, match="the model endpoint redirected; refused"):
+        cli._analyst_models(site)
+    assert wire.seen == [("GET", f"{ANALYST_URL}/models", f"Bearer {ANALYST_KEY}")]
+    assert stock.seen == []
+
+
+def test_the_models_probe_answers_through_the_analyst_opener(tmp_path, monkeypatch, no_socket):
+    site = analyst_site(tmp_path, monkeypatch)
+    stock = stock_wire(monkeypatch)
+    wire = _wire(monkeypatch, (200, None, b'{"data": [{"id": "lab/model"}]}'))
+    assert cli._analyst_models(site) == [{"id": "lab/model"}]
+    assert len(wire.seen) == 1 and stock.seen == []
+
+
+def test_the_models_probe_words_an_http_answer_by_its_code(tmp_path, monkeypatch, no_socket):
+    site = analyst_site(tmp_path, monkeypatch)
+    _wire(monkeypatch, (404, None))
+    with pytest.raises(ValueError, match="^the model endpoint answered HTTP 404$"):
+        cli._analyst_models(site)
+
+
+def test_doctor_probe_behind_an_http_to_https_redirect_is_an_advisory_gap(tmp_path, monkeypatch,
+                                                                          no_socket, capsys):
+    """p1 S8: an http:// URL behind an http->https redirect. Neither the `/models` GET nor the POST
+    follows it, so the doctor's analyst row is a gap, not an ok, and it never blocks."""
+    site = analyst_site(tmp_path, monkeypatch)
+    approve(site)
+    stock = stock_wire(monkeypatch)
+    wire = _wire(monkeypatch, (301, ANALYST_URL.replace("http:", "https:") + "/models"))
+    assert cli.main(doctor_args("--probe")) == 0
+    [row] = said(capsys.readouterr().out, "analyst")
+    assert not row.startswith("[ok ]") and "the model endpoint redirected; refused" in row
+    assert len(wire.seen) == 1 and stock.seen == []
+
+
+def test_doctor_asks_the_analyst_only_when_probe_allows_it(tmp_path, monkeypatch, no_socket,
+                                                          capsys):
+    """Constraint 1 for the analyst endpoint (r1 m3): without `--probe` neither the `/models` GET
+    nor the response_format POST is asked and no analyst row is said; with it, both are, in that
+    order, once each."""
+    approve(analyst_site(tmp_path, monkeypatch))
+    asked = []
+    monkeypatch.setattr(cli, "_analyst_models", lambda site: asked.append("models") or [{"id": "m"}])
+    monkeypatch.setattr(cli, "_analyst_response_format", lambda site: asked.append("format") or True)
+    wire = _wire(monkeypatch)                          # and nothing reaches the client's opener
+    assert cli.main(doctor_args()) == 0
+    assert asked == [] and said(capsys.readouterr().out, "analyst") == []
+    assert cli.main(doctor_args("--probe")) == 0
+    assert asked == ["models", "format"]
+    assert said(capsys.readouterr().out, "analyst")
+    assert wire.seen == []
+
+
+def test_the_models_probe_refuses_a_key_with_a_line_break_without_saying_it(tmp_path, monkeypatch,
+                                                                             no_socket):
+    """r1 MF4: the `/models` probe builds its header with the analyst client's helper, so a key file
+    with a line break inside is refused before any request, and the refusal carries no key."""
+    site = analyst_site(tmp_path, monkeypatch, key_text=f"{ANALYST_KEY}\r\n# a comment\n")
+    stock = stock_wire(monkeypatch)
+    wire = _wire(monkeypatch)
+    with pytest.raises(Exception, match="key file") as caught:
+        cli._analyst_models(site)
+    assert ANALYST_KEY not in str(caught.value) and "s3cret" not in repr(caught.value)
+    assert wire.seen == [] and stock.seen == []
+
+
+def test_doctor_probe_never_prints_a_key_with_a_line_break(tmp_path, monkeypatch, no_socket,
+                                                           capsys):
+    """The same key file under `scan doctor --probe`: an advisory analyst row, no request made, and
+    the key nowhere in what the doctor printed, on either stream or in `--json`."""
+    site = analyst_site(tmp_path, monkeypatch, key_text=f"{ANALYST_KEY}\n# a comment\n")
+    approve(site)
+    stock = stock_wire(monkeypatch)
+    wire = _wire(monkeypatch)
+    assert cli.main(doctor_args("--probe")) == 0
+    out, err = capsys.readouterr()
+    [row] = said(out, "analyst")
+    assert not row.startswith("[ok ]") and "key file" in row
+    assert cli.main(doctor_args("--probe", "--json")) == 0
+    out_json, err_json = capsys.readouterr()
+    for text in (out, err, out_json, err_json):
+        assert ANALYST_KEY not in text and "s3cret" not in text
+    assert wire.seen == [] and stock.seen == []
 
 
 # --- the doctor's gate on `scan run`: what stops it, and what it records ---------------------------

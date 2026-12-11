@@ -201,13 +201,14 @@ from scanengine import (authorisation, authority, baseline, cdn, doctor, engagem
                         environment, estimate, hostscope, inventory, loadavg, onboarding, oui, purge,
                         purge_delete, report, prestart, resolve, scopeprop, siem, tools, vulns)
 from scanengine import exceptions as site_exceptions
+from scanengine import startrecord
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.authority import effective_time_budget
 from scanengine.grammar import Ctx
 from scanengine.guard import (MODES as FRAGILE_MODES, TIERPLAN, Guard, HvSources, ListenSetup, TierSources, tiers_on,
                               scrub_nuclei_jsonl)
 from scanengine.text import plural
-from scanengine import hostnet, samehost, sitecover, sitekey
+from scanengine import analyst_prompt, hostnet, samehost, sitecover, sitekey
 from scanengine.intensity import (DEFAULT_INTENSITY, resolve_intensity, tls_parallel_source)
 from scanengine.intensity import (approval_intensity as approval_intensity,
                                   speed_summary as speed_summary)
@@ -218,7 +219,7 @@ from scanengine.run import (COUNTS_NOT_SHOWN, PROBLEM_STATES, RUN_ID_RE, RunStat
 from scanengine.scope import NameMap, host_bits_refusal, load_cidrs
 from scanengine.scope import link_edges as scope_link_edges
 from scanengine.site import (AnalystConfig, NAME_RE, FragileSettings, Retention, Site, SiteError, load_site,
-                             scope_sha256, sites_dir)
+                             SCOPE_FILES, scope_sha256, sites_dir)
 from scanengine.sitelock import PRINT_ORPHAN_HINT, LockHeld, acquire, acquire_print
 from scanengine.stages import StageContext, discover, ports, versions
 
@@ -306,6 +307,16 @@ def _refused(line: str) -> int:
     return 2
 
 
+def _write_start_record(run_dir: Path) -> None:
+    """csec F8: engine.start (`scanengine.startrecord`), so the console can tell this engine from a process that later
+    holds its pid. Any failure writes no record (the console then reads argv only, as before) and never stops the run."""
+    try:
+        startrecord.write_record(run_dir / "engine.start", os.getpid())
+    except (OSError, ValueError) as exc:
+        print(f"scan: no engine.start written ({exc}); the console tells this engine by its command line only",
+              file=sys.stderr)
+
+
 def _site_lock(site_runs: Path):
     """The site lock every command that writes run data holds (M7b, D6): shared, so two readers of
     one site still overlap each other as they always did and only a purge, which locks the site
@@ -317,6 +328,31 @@ def _site_lock(site_runs: Path):
         return acquire(site_runs, shared=True, block=False), None
     except LockHeld as held:
         return None, str(held)
+
+
+SCOPE_CHANGED = ("this site's scope files changed while this run was starting (a list was edited, perhaps from "
+                 "the console): nothing was scanned; start the run again")
+
+
+def _scope_files_digest(site_dir: Path) -> str | None:
+    """A sha256 over the three files `Scope.load` reads (name, then "missing" or the length and the bytes), or None when
+    one is there but cannot be read. Taken just before `cmd_run` reads its scope and again once it holds the site lock:
+    the console appends to scope.deny / scope.fragile only while it holds that lock exclusive (app/manager.py
+    `while_site_idle`), so an append this run's scope missed landed between the two, and the run refuses (P5 G3 r1
+    minor 2) rather than scan with a list the site no longer has."""
+    h = hashlib.sha256()
+    for fname in SCOPE_FILES:
+        h.update(fname.encode("ascii") + b"\n")
+        try:
+            data = (Path(site_dir) / fname).read_bytes()
+        except FileNotFoundError:
+            h.update(b"missing\n")
+            continue
+        except OSError:
+            return None
+        h.update(b"%d\n" % len(data))
+        h.update(data)
+    return h.hexdigest()
 
 
 def _site_clock(state_time: str, site: Site) -> str:
@@ -487,7 +523,8 @@ def cmd_run(args) -> int:
             return _refused(refusal)
     # the run's one Scope: a free run's acknowledgement is judged against this object, its ranges
     # are taken from it, and the guard is handed it (narrowed below), so nothing between the check
-    # and the run can widen what is scanned [R:S2]
+    # and the run can widen what is scanned [R:S2]. The files are hashed first, and again under the site lock below.
+    scope_digest = _scope_files_digest(site.dir)
     scope = site.scope()
     mine = local_ips()
     links = attached_links()        # NEXT 434: no link's broadcast or network address is ever a target
@@ -628,6 +665,10 @@ def cmd_run(args) -> int:
     if error:
         return _refused(error)
     try:
+        # P5 G3 r1 minor 2: the scope this run holds is still what the site's files say, now that no console append can
+        # land until the run ends (it needs this lock exclusive); refused before the run folder and before the guard
+        if scope_digest is None or _scope_files_digest(site.dir) != scope_digest:
+            return _refused(SCOPE_CHANGED)
         if args.run_id is None:
             run_dir = new_run_dir(site_runs, now)
         else:   # the console picked the id, so it knows the folder to watch before run.json appears
@@ -637,6 +678,7 @@ def cmd_run(args) -> int:
             private_mkdir(run_dir)                      # a racing same-id start raises and exits 2
         args.run_dir = run_dir                      # where `scan quickstart` finds the report
         (run_dir / "engine.pid").write_text(f"{os.getpid()}\n")   # how a caller stops this engine
+        _write_start_record(run_dir)                # csec F8: beside engine.pid, never inside it
         profile_sha = engagement.profile_digest(profile)     # D-23: the profile as run, on every audit line
         # what authorised the run, on every audit line: the engagement and its checksum, or a free
         # run's acknowledgement in their place (D-24a)
@@ -710,7 +752,11 @@ def cmd_run(args) -> int:
         # NEXT 343 T8 review r0 nit 4 (the T9 seam): the run records the settings it resolved, in T9's own JSON words
         state.fragile_settings = fragile.record()
         state.save(run_dir)
-        tier_sources = tier_sources_for(fragile, profile, site)
+        built_errors: list[str] = []
+        tier_sources = tier_sources_for(fragile, profile, site, errors=built_errors)
+        if built_errors:                    # lane r1 sfh MINOR-2: a build that raised is recorded, never silent
+            state.fragile_settings = {**state.fragile_settings, "tier_sources_error": built_errors[0]}
+            state.save(run_dir)
         if fragile.error is not None:
             print(f"scan: warning: {fragile.error}", file=sys.stderr)
         # the guard sees the run's name→address map, the one `scope` already carries: a call naming a
@@ -744,7 +790,8 @@ def cmd_run(args) -> int:
         # anything (the defaults, no tier sources: today's run and today's audit log)
         if fragile.record() != QUIET_FRAGILE.record() or tier_sources is not None:
             guard._audit({"result": "SETTINGS", "tool": TIERPLAN, "args": [], **fragile.record(),
-                          "tier_sources": tier_sources is not None})
+                          "tier_sources": tier_sources is not None,
+                          **({"tier_sources_error": built_errors[0]} if built_errors else {})})
         state.save(run_dir)
         ctx = StageContext(run_dir=run_dir, target_range=target_range or "", scope=scope, guard=guard,
                            profile=profile, local_ips=mine, links=links, read_neigh=discover.read_neigh,
@@ -802,12 +849,18 @@ def cmd_run(args) -> int:
 QUIET_FRAGILE = FragileSettings(said=(("site", FragileSettings().mode), ("engagement", None), ("cli", None)))
 
 
-def tier_sources_for(fragile, profile: dict, site) -> TierSources | None:
+# lane r1 sfh MINOR-2: what a sources build that raised says (stderr, run.json fragile_settings.tier_sources_error)
+SOURCES_UNBUILT = "fragile tier sources could not be built ({kind}): fragile checks are off for this run"
+
+
+def tier_sources_for(fragile, profile: dict, site, *, errors: list | None = None) -> TierSources | None:
     """NEXT 343 T9 (spec v6 §1.1 MF1, §4): the guard's own tier sources for a run's resolved fragile settings
     (engagement.fragile_settings), or None: no tier plan. None unless the settings read (no error) and the mode is
     slow-deep or light-only (allow-only: leave-alone and anything else get none). The product rules.yml alone (never the
     site's), the vendor table the run's classify reads, the run's profile and the site's extra ports (as HvSources),
-    the mode, the networks and ot_light exactly True. Never hv_sources: hv_on stays the site's hypervisor_read alone."""
+    the mode, the networks and ot_light exactly True. Never hv_sources: hv_on stays the site's hypervisor_read alone.
+    Lane r1 sfh MINOR-2: a build that raises is still None (fail closed), said once on stderr and appended to `errors`
+    (the CLI records it in run.json fragile_settings, and the pipeline's gate names it as a gap)."""
     if (type(fragile) is not FragileSettings or fragile.error is not None or type(fragile.mode) is not str
             or fragile.mode not in ("slow-deep", "light-only")):
         return None
@@ -815,7 +868,11 @@ def tier_sources_for(fragile, profile: dict, site) -> TierSources | None:
         return TierSources(rules=CONFIG / "rules.yml", oui=oui.DEFAULT_OUI, profile=profile,
                            ports_extra=tuple(site.ports_extra()), mode=fragile.mode, fragile_deep=tuple(fragile.deep),
                            ot_light=fragile.ot_light is True)
-    except Exception:                       # broad: fail closed: no tier sources, and the run goes on as today's (I4)
+    except Exception as exc:                # broad: fail closed: no tier sources, and the run goes on as today's (I4)
+        why = SOURCES_UNBUILT.format(kind=type(exc).__name__)
+        print(f"scan: warning: {why}", file=sys.stderr)
+        if isinstance(errors, list):
+            errors.append(why)
         return None
 
 
@@ -1892,24 +1949,32 @@ def _kb_rows():
 
 
 def _analyst_models(site: Site) -> list:
-    """What the site's own model endpoint says it has (`GET <url>/models`): the second of the two
+    """What the site's own model endpoint says it has (`GET <url>/models`): the second of the
     questions `--probe` pays for, and UNVERIFIED, since the product's only other call to this
-    endpoint is `POST <url>/chat/completions` (`scanengine/analyst_prompt.py:75`). A key, if this
-    site has one, is read per call and sent as a header to the URL the site named, as the analyst's
-    client does (`scanengine/analyst_prompt.py:62-66`); an HTTP answer is refused in the words that
-    client gives one, which is what lets the doctor tell a route it does not support from an
-    endpoint that is not there."""
+    endpoint is `POST <url>/chat/completions` (`scanengine/analyst_prompt.py`: `ask`). It goes out as
+    the analyst's client sends: the same headers, the key read per call and sent only to the URL the
+    site named (`analyst_prompt._headers`), and the same opener, which refuses a redirect rather
+    than carry the key to a URL the endpoint chose (`analyst_prompt.OPENER`; r1 MF3). An HTTP answer
+    is refused in the words that client gives one, which is what lets the doctor tell a route it
+    does not support from an endpoint that is not there."""
     # doctor._analyst_check calls this probe only for a site with an analyst block (site.analyst not None)
     cfg = cast(AnalystConfig, site.analyst)
-    headers = {}
-    if cfg.api_key_file is not None:
-        headers["Authorization"] = f"Bearer {cfg.api_key_file.read_text(encoding='utf-8').strip()}"
+    request = urllib.request.Request(f"{cfg.url}/models", headers=analyst_prompt._headers(cfg))
     try:
-        request = urllib.request.Request(f"{cfg.url}/models", headers=headers)
-        with urllib.request.urlopen(request, timeout=PROBE_TIMEOUT) as response:
+        with analyst_prompt.OPENER.open(request, timeout=PROBE_TIMEOUT) as response:
             return json.loads(response.read()).get("data") or []
     except urllib.error.HTTPError as exc:
         raise ValueError(f"the model endpoint answered HTTP {exc.code}") from exc
+
+
+def _analyst_response_format(site: Site) -> bool:
+    """Whether the site's own model endpoint accepts `response_format` (ANALYST-400): the third of
+    the questions `--probe` pays for, asked as the analyst client's own one-token POST
+    (`scanengine/analyst_prompt.py`: `probe_response_format`), so the doctor asks nothing the run
+    would not and reads the key the same way. True, or False for the 400 the client falls back
+    from; anything else raises, and the doctor's line says it went unasked."""
+    cfg = cast(AnalystConfig, site.analyst)
+    return analyst_prompt.probe_response_format(cfg)
 
 
 def cmd_doctor(args) -> int:
@@ -1948,6 +2013,7 @@ def cmd_doctor(args) -> int:
     # so for_site returns its Wazuh connector there
     siem_agents = (lambda: cast(siem.Siem, siem.for_site(site)).agents()) if args.probe else None
     analyst_probe = (lambda: _analyst_models(site)) if args.probe else None
+    analyst_format_probe = (lambda: _analyst_response_format(site)) if args.probe else None
     # Everything the doctor is asked to date or to call is handed over, never looked up beside it:
     # the inventory this run would use, the KB store the vulns step would read, this site's
     # descriptor, and this site's `exceptions.yml` problems — the lines the run reader prints, from
@@ -1958,7 +2024,8 @@ def cmd_doctor(args) -> int:
     # `scan update-oui` writes.
     checks = doctor.check_site(site, now=now, selected=selected,
                                tools_infos=tools.inventory(probe=True), kb_meta=_kb_rows(),
-                               siem_agents=siem_agents, analyst_probe=analyst_probe, descriptor=d,
+                               siem_agents=siem_agents, analyst_probe=analyst_probe,
+                               analyst_format_probe=analyst_format_probe, descriptor=d,
                                exceptions=site_exceptions.problem_lines(site.dir),
                                # this host's `ip -4` answers, asked only of a site holding an
                                # acknowledgement: its row is judged as a free run would be (D-24a)
@@ -2171,8 +2238,9 @@ def build_parser() -> argparse.ArgumentParser:
     # start although a run's stop was not confirmed (NEXT 190 b): recorded in pre_run_gaps; --allow-gaps never implies it
     r.add_argument("--despite-unconfirmed-stop", action="store_true")
     r.add_argument("--run-id")                      # the console names the run (20261112_145000)
-    # NEXT 343 T9: lowers the run's fragile mode (never raises it above the site or the engagement); hidden until T11
-    r.add_argument("--fragile", choices=FRAGILE_MODES, default=None, help=argparse.SUPPRESS)
+    # NEXT 343 T9, shown since T11: lowers the run's fragile mode (never raises it above the site or the engagement)
+    r.add_argument("--fragile", choices=FRAGILE_MODES, default=None,
+                   help="lowers the run's fragile-device mode, never raises it above the site or the engagement")
     r.set_defaults(func=cmd_run)
     # a client's first site (M7, spec §8d step 1); the siem type is refused by onboarding rather
     # than by argparse's own 2, as `purge --class` is, so one line says why

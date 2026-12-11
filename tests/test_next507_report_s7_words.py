@@ -7,6 +7,8 @@ address as a new arrival. Every pointer resolves to text that is actually render
 import re
 from html import unescape
 
+import pytest
+
 import test_report_context as t
 from scanengine.report import build_context, count_word, render_annex, render_main
 from scanengine.run import StageState
@@ -214,6 +216,7 @@ def test_every_count_the_engine_writes_has_a_client_label_or_is_deliberately_hid
     for key in ("targets live tcp arp_only via_names arp_scan ping hosts with_open open_ports scanner naabu_mode capped "
                 "unparsed extra_ports extra_retry extra_unparsed extra_ports_fragile extra_fragile_retry "
                 "extra_fragile_unparsed failed_groups signature_ports auto_fragile_count auto_fragile_s "
+                "nodeport_ports nodeport_hosts nodeport_retry nodeport_unparsed nodeport_stray "
                 "auto_fragile_fallback_count probed fragile_skipped unconfirmed_skipped failed failed_hosts cleanup_failed "
                 "derive_failed versions_not_exact fingerprinted urls confirmed httpx_rows_dropped name_targets "
                 "name_services findings checks nuclei_lines_dropped carried scanned carry_note shared full_web pass_a_rule "
@@ -230,8 +233,25 @@ def test_every_count_the_engine_writes_has_a_client_label_or_is_deliberately_hid
                 "hv_cleared hv_confirmed hv_error hv_skipped hv_estimate_s hv_reads_s carried_from carried_findings "
                 "carried_web_findings carried_other_findings templates_version gave_up_hosts actual_s estimate_s "
                 "estimate_first_s estimate_revised "
-                "cache_checked cache_not_answering").split():
+                "cache_checked cache_not_answering "
+                "probe_only probe_only_answered probe_only_failed probe_only_not_asked").split():      # NEXT 345 r1 (hunter #4)
         assert key in keys, key
+
+
+def test_345_the_probe_only_counts_read_in_client_words():
+    """NEXT 345 r1 (hunter #4): the web stage's probe of the other open ports says what it asked and found, and a
+    probe that timed out says so on the main report; a tool's own exit text stays in Appendix J."""
+    from scanengine.report import count_cell
+    from scanengine.stages import timeout_reason
+    from scanengine.stages.web import PROBE_TIMEOUT
+    assert count_cell("probe_only", 3, "web") == "3 other open ports asked for a web page"
+    assert count_cell("probe_only", 1, "web") == "1 other open port asked for a web page"
+    assert count_cell("probe_only_answered", 2, "web") == "2 other open ports answering as a web page"
+    assert count_cell("probe_only_not_asked", 7, "web") == "7 other open ports not asked for a web page"
+    assert count_cell("probe_only_failed", timeout_reason(PROBE_TIMEOUT), "web") == (
+        "web check of the other open ports not finished: timed out after 20 min")
+    assert count_cell("probe_only_failed", "httpx exited 1", "web") == (
+        "web check of the other open ports not finished: recorded (Appendix J)")
 
 
 def test_no_arrivals_note_without_a_readable_previous_inventory(tmp_path):
@@ -261,3 +281,24 @@ def test_unmapped_technology_names_go_through_client_words(tmp_path):
     body = text(gaps_section(render(tmp_path, web=web)))
     assert "Zope: 1" in body
     assert "the web check: 2" in body and "nuclei: 2" not in body
+
+
+@pytest.mark.parametrize("key,value,cell", [
+    ("nodeport_ports", 3, "3 Kubernetes NodePorts found open"),
+    # r1 F7: a word value reads as the check's state, never as "a NodePort was found open"
+    ("nodeport_ports", 0, "0 Kubernetes NodePorts found open"),
+    ("nodeport_ports", "not checked: needs naabu", "Kubernetes NodePort check: not checked"),
+    ("nodeport_ports", "not checked: quiet set unreadable", "Kubernetes NodePort check: not checked"),
+    ("nodeport_ports", "not checked: rules unreadable", "Kubernetes NodePort check: not checked"),
+    ("nodeport_ports", "not checked: every host went quiet", "Kubernetes NodePort check: not checked"),
+    ("nodeport_ports", "failed: NodePorts not listed (quiet race: no_time)", "Kubernetes NodePort check: failed"),
+    ("nodeport_ports", None, "Kubernetes NodePort check: not recorded"),
+    ("nodeport_stray", 1, "1 Kubernetes NodePort check answer not asked for, left out"),
+    ("nodeport_stray", 3, "3 Kubernetes NodePort check answers not asked for, left out"),
+    ("nodeport_hosts", 2, "2 devices given the Kubernetes NodePort check"),
+    ("nodeport_retry", "naabu exited 1", "Kubernetes NodePort check first failure: recorded (Appendix J)"),
+    ("nodeport_unparsed", 1, "1 Kubernetes NodePort line not parsed")])
+def test_the_nodeport_counts_read_in_client_words(key, value, cell):
+    """347 (MF-11, r2 should): the five counts have client labels; a coverage gap prints "not checked"."""
+    from scanengine.report import count_cell
+    assert count_cell(key, value, "ports") == cell

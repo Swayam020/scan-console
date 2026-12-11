@@ -21,6 +21,8 @@ from scanengine.site import load_site                                  # noqa: E
 from scanengine.stages.ports import CAPPED                             # noqa: E402
 from scanengine.pipeline import HV_OFF                                 # noqa: E402
 from scanengine.webcarry import PASS_A_SPLIT_RULE                      # noqa: E402
+from scanengine.stages import timeout_reason                           # noqa: E402
+from scanengine.stages.web import PROBE_TIMEOUT                        # noqa: E402
 
 
 def _writer_words(path: str, pattern: str) -> list[str]:
@@ -75,6 +77,7 @@ TODAY = [("arp_scan", w, w) for w in ("missing", "rejected", "not privileged", "
     + [("pass_a_rule", PASS_A_SPLIT_RULE, PASS_A_SPLIT_RULE), ("mode", "parallel", "parallel"),          # r7e MINOR-1
        ("httpx_give_ups", "not visible", "not visible"), ("hv_skipped", HV_OFF, HV_OFF),
        ("carried_from", "20261110_100000", "20261110_100000"), ("carried_from", "20261110_100000-2", "20261110_100000-2")] \
+    + [("probe_only_failed", timeout_reason(PROBE_TIMEOUT), "timed out after 20 min")] \
     + [("parallel_source", w, w) for w in PARALLEL_SOURCES] \
     + [("hv_skipped", w, w) for w in HV_SKIPPED] \
     + [("carry_note", w, w) for w in CARRY_PLAIN] \

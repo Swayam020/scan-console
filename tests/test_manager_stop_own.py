@@ -341,7 +341,7 @@ def test_a_forced_stop_kills_exactly_this_runs_groups(kind, qs, runs_root, owned
         assert wait_until(lambda: not any(alive(p) for p in ours)), "a group of this run survived"
         assert alive(theirs.pid), "a group of another run folder was killed"
         assert alive(decoy_engine.pid), "another run folder's live engine was killed"
-        assert o.m._is_engine(decoy_engine.pid) is True                  # a live engine-argv process
+        assert o.m._is_engine(decoy_engine.pid, record=None) is True                  # a live engine-argv process
         assert ("killpg", run.proc.pid, signal.SIGKILL) in sent          # the forced path ran
         assert all(pid != theirs.pid for _, pid, _ in sent)
         assert all(pid != decoy_engine.pid for _, pid, _ in sent)

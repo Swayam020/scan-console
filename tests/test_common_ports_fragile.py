@@ -23,7 +23,8 @@ def extra_only():                                 # 23456: a made-up site extra 
 CASES = [("printer-maker", "hpinc", [80, 443]), ("printer-maker", "brother", [80]),
          ("bmc-maker", "supermicro", [22, 80, 443, 5900]), ("bmc-maker", "dell", [22, 443]),
          ("embedded-unknown-maker", "unlisted", [80, 443]), ("embedded-unknown-maker", "unlisted", [8000])]
-ADDED = [9443, 6443, 2375, 11434, 23456]          # common (mgmt, k8s, docker), an AI extra_ports port, the site extra
+ADDED = [9443, 6443, 2375, 11434, 23456,          # common (mgmt, k8s, docker), an AI extra_ports port, the site extra
+         33060, 1716, 7680, 9993]                 # item 340's common ports (7680: every Windows PC in peer mode)
 
 
 def judged(tmp_path, key, ports, extra_only):
@@ -103,7 +104,7 @@ def test_the_pipeline_passes_the_runs_extra_call_only_ports(tmp_path, monkeypatc
     found, why = pipeline._classified(ctx, ta.OUI)
     # round 2 (c): every port the extra calls send, signature ports included (tests/test_fix1_round2.py)
     ruleset = rules.load_layers(ta.CONFIG_RULES.parent / "rules.yml", None)
-    assert why is None and seen["extra_only"] == autofragile.extra_ports(STANDARD, (23456,), ruleset, True)
+    assert why is None and seen["extra_only"] == autofragile.classify_strip_ports(STANDARD, (23456,), ruleset, True)
     assert set(extra_only()) <= set(seen["extra_only"])
     assert found[IP]["signature"] == "printer-maker"
 

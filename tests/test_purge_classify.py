@@ -30,10 +30,11 @@ LOCAL = datetime.now().astimezone().tzinfo      # run_id_time reads an id as loc
 # a raw tool's whole working directory (`.nxc/`) is raw by its prefix.
 RAW = ("discover.xml", "discover.log", "ports.xml", "ports.log", "naabu.json", "naabu.log",
        "naabu-extra.json", "naabu-extra-fragile.json", "ports-extra-fragile.failed.xml",
+       "naabu-extra-nodeports.json", "naabu-extra-nodeports.log", "ports-k8s.xml", "ports-k8s.log",
        "versions.xml", "versions.log", "smb.log", "httpx.json", "httpx.log",
        "web-pass-a.log", "web-pass-b.log", "nuclei-pass-a.jsonl", "nuclei-pass-b.jsonl",
        "nuclei.jsonl", "nuclei-carried.jsonl", "run.json.tmp", "vulns.json.tmp",
-       "arp.txt", "tool-pgids", "engine.pid", ".nxc/hosts.db", ".tool-config/nuclei/config.yaml", ".tool-config/uncover/provider-config.yaml",
+       "arp.txt", "tool-pgids", "engine.pid", "engine.start", ".nxc/hosts.db", ".tool-config/nuclei/config.yaml", ".tool-config/uncover/provider-config.yaml",
        "tls/targets.txt", "tls/testssl-mass.log", "tls/192.0.2.1_443.log",
        "tls/192.0.2.1_443.json", "ssh/192.0.2.1_22.log", "wazuh_agents.txt",
        "wazuh_agents.json", "winreg/192.0.2.20.log", "winreg/192.0.2.20.json")

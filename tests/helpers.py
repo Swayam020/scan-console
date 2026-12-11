@@ -233,13 +233,23 @@ class FakeGuard:
         # The real guard's caller-side env_extra gates, mirrored so a stage test cannot pass a call
         # the real guard refuses on every host (NEXT 623a minor 3, minor 4). The later check on the
         # vetted argv (NEXT 637) has no fake counterpart: a fake has no tool or resolved paths.
-        from scanengine.guard import (ENV_EXTRA_REFUSAL, SECRET_IN_ARGV, env_extra_bad_names,
-                                      secret_leaks)
-        from scanengine.grammar import Refused
+        # NEXT 637-carry: the real gate functions themselves (nit2), in the real order: an extra only
+        # for a tool whose production grammar is exactly a CredGrammar, and no value too short to redact.
+        from scanengine.guard import (ENV_EXTRA_CRED_ONLY, ENV_EXTRA_MATCHES_FIXED_RESULT,
+                                      ENV_EXTRA_REFUSAL, ENV_EXTRA_TOO_SHORT, SECRET_IN_ARGV,
+                                      env_extra_bad_names, env_extra_matches_fixed, env_extra_too_short,
+                                      secret_leaks, takes_env_extra)
+        from scanengine.grammar import GRAMMARS, Refused
         if env_extra_bad_names(env_extra):
             raise Refused(ENV_EXTRA_REFUSAL)
         if any(secret_leaks(args, env_extra, log_name)):
             raise Refused(SECRET_IN_ARGV)
+        if env_extra and not takes_env_extra(GRAMMARS.get(tool)):
+            raise Refused(ENV_EXTRA_CRED_ONLY)
+        if env_extra_too_short(env_extra):
+            raise Refused(ENV_EXTRA_TOO_SHORT)
+        if env_extra_matches_fixed(env_extra):
+            raise Refused(ENV_EXTRA_MATCHES_FIXED_RESULT)
         self.calls.append((tool, list(args)))
         self.exclusive.append(exclusive)
         if self.vet:

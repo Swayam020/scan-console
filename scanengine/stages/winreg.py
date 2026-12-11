@@ -22,7 +22,8 @@ import subprocess
 from scanengine.creds import CredError, read_one_line
 from scanengine.engagement import cred_hosts
 from scanengine.grammar import WINREG_INV_SCRIPT
-from scanengine.guard import QuietRefused, secret_leaks
+from scanengine.guard import (AUDIT_SECRET_MIN, ENV_EXTRA_MATCHES_FIXED_RESULT, ENV_EXTRA_TOO_SHORT,
+                              QuietRefused, env_extra_matches_fixed, secret_leaks)
 from scanengine.stages import (QUIET, StageContext, StageResult, confirmed_only, note_not_checked,
                               quiet_snapshot, unusable_reason, usable, without_quiet)
 
@@ -181,6 +182,27 @@ def _password_in_args(ctx: StageContext, todo, clause, password: str) -> bool:
                                 f"{OUT_DIR}/{ip}.log")) for ip in todo)
 
 
+def _password_skip_reason(ctx: StageContext, todo, clause, password: str) -> str | None:
+    """Return the reason to skip if password fails pre-checks, else None (password is usable).
+
+    The order: names, argv, cred-only, length, fixed-result (review I3). A password too short to
+    redact, one that matches a fixed audit result, or one that would appear in command arguments
+    must skip before any call is made.
+    """
+    # minor 4: a password that sits inside an argument would make the guard refuse every host
+    if _password_in_args(ctx, todo, clause, password):
+        return SECRET_IN_ARGS
+    # C1 (MASK-MIN-6-11D): a password shorter than the redaction threshold cannot be redacted
+    # without mangling every line, so skip before any call, with one fixed reason.
+    if len(password) < AUDIT_SECRET_MIN:
+        return ENV_EXTRA_TOO_SHORT
+    # R2: a password that matches part of a fixed result (ALLOWED, REFUSED, etc) would leave a
+    # line without a verdict, so skip with one fixed reason.
+    if env_extra_matches_fixed({PASSWORD_ENV: password}):
+        return ENV_EXTRA_MATCHES_FIXED_RESULT
+    return None
+
+
 def _failure_kind(record) -> str | None:
     """The error kind to count for a host whose reader object says it was not read, or None: the
     one place an unknown kind is narrowed to "other"."""
@@ -230,14 +252,12 @@ def run(ctx: StageContext) -> StageResult:
     # lands between two hosts is filtered in the loop, never left to the (624c1) gate.
     todo, quiet_rows = without_quiet(ctx.guard, todo)
     (ctx.run_dir / OUT_DIR).mkdir(exist_ok=True)      # the guard opens the log, it makes no folder
-    # minor 4: a service password that sits inside an argument (user, domain, address, out path)
-    # would make the guard refuse every host and paint the matching argument <redacted>, hinting
-    # where the secret is. Check it ourselves, before any call, and skip with one fixed reason.
-    if _password_in_args(ctx, todo, clause, password):
+    skip_reason = _password_skip_reason(ctx, todo, clause, password)
+    if skip_reason is not None:
         del password
         _write(ctx.run_dir / "winreg.json",
-               {"hosts": [], "skipped": [{"ip": None, "reason": SECRET_IN_ARGS}]})
-        return StageResult("skipped", reason=SECRET_IN_ARGS)
+               {"hosts": [], "skipped": [{"ip": None, "reason": skip_reason}]})
+        return StageResult("skipped", reason=skip_reason)
     hosts: list[dict] = []
     failed: dict[str, int] = {}
     quiet_dropped = 0                     # hosts the per-host re-read found quiet: never called

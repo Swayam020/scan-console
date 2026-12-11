@@ -12,7 +12,7 @@ import { WHY_UNCONF, WHY_STOPPING, CHECKING_WHY } from '../../pages/unconfirmed.
 import { inetWord } from '../../pages/inetcard.js';
 // NEXT 351: a step the site's settings leave out (scanengine/area_words.py CONFIGURED_OFF's keys, the stage's whole reason; the
 // owner's view only: the LAN view sends no stages) reads "not part of this scan", never "skipped" (tests/test_next351_nosiem_words.py)
-const CONFIGURED_OFF = ['site has no SIEM configured'];
+const CONFIGURED_OFF = ['site has no SIEM configured', 'fragile mode leave-alone: this site leaves every device judged fragile alone'];
 import { POV_HTML, wirePov } from './pov.js';
 const STEP_SHORT = { discover: 'Find devices', ports: 'Open ports', versions: 'Services', smb: 'File sharing', web: 'Web pages', tls: 'Encryption',
   ssh: 'Remote sign-in', wazuh: 'Monitoring', vulns: 'Known CVEs', analyse: 'Findings', analyst: 'Notes', report: 'Report' };   // no score is shown: 'Findings' (rehearsal Q6)

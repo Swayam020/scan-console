@@ -14,7 +14,7 @@ The API these tests expect:
   drops or narrows; anything it cannot read is leave-alone with an error.
 - `cli.tier_sources_for(settings, profile, site)`: None for leave-alone or an error, else the guard's TierSources (the
   product rules.yml alone, oui.DEFAULT_OUI, the profile, the site's extra ports, the mode, the networks, ot_light).
-- `scan run --fragile MODE`: hidden (no help line) until T11; lowers only. One audit line (tool tierplan, result
+- `scan run --fragile MODE`: hidden (no help line) until T11, shown since; lowers only. One audit line (tool tierplan, result
   SETTINGS) records what the run resolved.
 Synthetic addresses only (192.0.2.x, example.com); several vendors are T7a's fixtures, not this file's (no device here)."""
 import argparse
@@ -440,11 +440,27 @@ def test_no_tier_sources_for_a_mode_off_the_list(mode):
     assert cli.tier_sources_for(dataclasses.replace(_fs(), mode=mode), PROFILE, _SiteStub()) is None
 
 
-def test_no_tier_sources_when_building_them_raises():
+def test_no_tier_sources_when_building_them_raises(capsys):
+    """Lane r1 sfh MINOR-2: a build that raises still gives no sources (fail closed), but never silently: one warning
+    on stderr and the error in the caller's list (the CLI puts it in run.json fragile_settings)."""
     class Broken:
         def ports_extra(self):
             raise RuntimeError("unexpected")
-    assert cli.tier_sources_for(_fs(), PROFILE, Broken()) is None
+    errors: list = []
+    assert cli.tier_sources_for(_fs(), PROFILE, Broken(), errors=errors) is None
+    assert errors == [cli.SOURCES_UNBUILT.format(kind="RuntimeError")]
+    err = capsys.readouterr().err
+    assert err == f"scan: warning: {errors[0]}\n" and "fragile checks are off for this run" in err
+    assert cli.tier_sources_for(_fs(), PROFILE, Broken()) is None          # no list given: still warned, still None
+    assert capsys.readouterr().err == err
+
+
+@pytest.mark.parametrize("make", [lambda: _fs(mode=ALONE), lambda: sitemod.FragileSettings(error="site.yml: bad"),
+                                  lambda: _fs(mode=SLOW)], ids=["leave-alone", "error", "built"])
+def test_no_build_error_recorded_unless_the_build_raised(make, capsys):
+    errors: list = []
+    cli.tier_sources_for(make(), PROFILE, _SiteStub(), errors=errors)
+    assert errors == [] and capsys.readouterr().err == ""
 
 
 def test_no_tier_sources_when_an_error_rides_with_a_deep_mode():
@@ -574,16 +590,17 @@ def test_fragile_deep_never_widens_the_scope_deny_wins(tmp_path, monkeypatch):
     assert g.ctx.scope.allows("192.0.2.2") is True
 
 
-def test_the_flag_is_hidden_from_help(capsys):
+def test_the_flag_is_shown_in_help_since_t11(capsys):
     with pytest.raises(SystemExit):
         cli.main(["run", "--help"])
-    assert "--fragile" not in capsys.readouterr().out
+    out = " ".join(capsys.readouterr().out.split())                 # argparse wraps the help line
+    assert "--fragile" in out and "never raises it above the site or the engagement" in out
 
 
 def test_the_flag_takes_only_the_three_modes():
     run = next(a for a in cli.build_parser()._subparsers._group_actions[0].choices["run"]._actions
                if "--fragile" in a.option_strings)
-    assert tuple(run.choices) == guardmod.MODES and run.default is None and run.help == argparse.SUPPRESS
+    assert tuple(run.choices) == guardmod.MODES and run.default is None and run.help != argparse.SUPPRESS
 
 
 def test_the_cli_builds_the_guard_with_tier_sources_from_one_call():
@@ -849,7 +866,7 @@ def test_tier_sources_are_built_only_at_the_one_cli_build_and_assigned_only_in_g
 # can change the default without changing what an unreadable key falls back to
 def test_the_failure_mode_is_a_separate_constant_from_the_default():
     assert sitemod.FRAGILE_MODE_FAILED == ALONE
-    assert sitemod.FRAGILE_MODE_DEFAULT == ALONE          # unchanged until T11 (needs Swayam, T9-Q1-4D)
+    assert sitemod.FRAGILE_MODE_DEFAULT == ALONE          # unchanged by T11; a change needs Swayam (T9-Q1-4D)
 
 
 # NEXT 632 finding 3: one row per FRAGILE_MODE_FAILED path — engagement.py:497 (outer broad except), :504 (not a

@@ -549,9 +549,16 @@ BEFORE_COUNTS = {
 def test_a_fake_run_with_fragile_hosts_is_unchanged_and_never_refused(tmp_path, monkeypatch):
     """The stages still filter first: a whole `standard` run under `scale` on fake tools, two of its
     eight live hosts fragile (one with a name on it), ends as it did before the check, and the guard
-    refuses nothing in it."""
+    refuses nothing in it. T11: with the tiers on the standard run plans the `fragile` stage too; this site names no
+    fragile mode, so the guard has no tier sources and the stage does nothing: skipped with NO_SOURCES, no tier door
+    line (lightread, health, tiernuclei, tierplan) in the audit log."""
+    from scanengine.stages import fragile as fragile_stage
     net, state, lines = run_small(tmp_path, monkeypatch)
-    assert {n: s.state for n, s in state.stages.items()} == BEFORE_STATES
+    assert {n: s.state for n, s in state.stages.items() if n != "fragile"} == BEFORE_STATES
+    assert (state.stages["fragile"].state, state.stages["fragile"].reason) == ("skipped", fragile_stage.NO_SOURCES)
+    assert state.fragile_tiers is None or "devices" not in state.fragile_tiers
+    assert not [x for x in lines if x.get("tool") in ("lightread", "health", "baseline", "final_check", "tiernuclei",
+                                                      "tierlist", "tierplan")]
     for stage, want in BEFORE_COUNTS.items():
         got = state.stages[stage].counts
         assert {k: got.get(k) for k in want} == want, stage

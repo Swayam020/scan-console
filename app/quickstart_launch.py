@@ -90,15 +90,16 @@ class CallPaths:
     answer: Path        # the child's stdout: the one JSON object
     log: Path           # the child's stderr
     pid: Path           # the child's pid, the busy marker
+    start: Path         # csec F8: the child's start record beside the marker (scanengine.startrecord)
 
 
 def call_paths(runs_root: Path, run_id: str) -> CallPaths:
-    """A call's three files, in `runs_root/.quickstart/`, named by its run id."""
+    """A call's files, in `runs_root/.quickstart/`, named by its run id."""
     if not isinstance(run_id, str) or not run_id_ok(run_id):
         raise ValueError(f"not a run id: {run_id!r}")
     base = Path(runs_root) / QUICKSTART_DIR
     return CallPaths(answer=base / f"{run_id}.json", log=base / f"{run_id}.engine.log",
-                     pid=base / f"{run_id}.pid")
+                     pid=base / f"{run_id}.pid", start=base / f"{run_id}.start")
 
 
 class QuickstartLauncher(Protocol):

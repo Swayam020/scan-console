@@ -32,35 +32,43 @@ CHECK_OFF = "the default-login check is off for this site (site.yml default_logi
 TABLE_UNREADABLE = "the default-login check is on but its table could not be read: {}"
 TABLE_UNPINNED = ("the default-login check is on but no table row is verified yet: nothing was "
                   "checked (a reviewer must pin each row to its vendor document first)")
+# SFH-9D ST3: the web stage's answers exist but could not be read: the check never ran, so it is no "nothing works"
+WEB_UNREADABLE = ("no web results to read: the web stage's answers could not be read, so no default "
+                  "login was checked")
 
 
-def _hints(ctx: StageContext) -> dict[str, list[str]]:
-    """ip -> vendor-name hints, from the run's own facts: the IEEE table on the MAC hosts.json
-    recorded. Hints, not verdicts: only a table maker matching one of them lets a read run."""
+def _hints(ctx: StageContext) -> tuple[dict[str, list[str]], bool]:
+    """(ip -> vendor-name hints, whether hosts.json read): from the run's own facts, the IEEE table on
+    the MAC hosts.json recorded. Hints, not verdicts: only a table maker matching one of them lets a
+    read run. A hosts.json missing, unreadable or not a JSON list gives no hints (fail closed: no
+    hint, no read) and False, which the stage records (SFH-9D ST4): discover always writes it."""
     table = oui.load_oui()
     hints: dict[str, list[str]] = {}
     try:
         hosts = json.loads((ctx.run_dir / "hosts.json").read_text())
-    except (OSError, ValueError):
-        hosts = []
+    except (OSError, ValueError, RecursionError):
+        hosts = None
+    readable = isinstance(hosts, list)
     for h in hosts if isinstance(hosts, list) else []:
         if isinstance(h, dict) and isinstance(h.get("ip"), str) and h.get("mac"):
             v = oui.vendor(h["mac"], table)
             if v and v != "Unknown vendor":
                 hints.setdefault(h["ip"], []).append(v)
-    return hints
+    return hints, readable
 
 
 def _candidates(ctx: StageContext, rows: list[dict]):
     """(ip, web_row, row, skip_why) per web-answered device with a maker hint, in address order:
     the lowest httpx row on a port the maker's table row names. skip_why is set when a rule
     skipped the device before any read (fragile by list or by this run, https-only answer, the
-    run's cap); a device with no row-ported web answer at all is no entry, not a note."""
-    hints = _hints(ctx)
+    run's cap); a device with no row-ported web answer at all is no entry, not a note. Returned with
+    whether hosts.json read (_hints); None when httpx.json exists but cannot be read (SFH-9D ST3: the
+    caller skips, never "0 candidates"). A missing httpx.json is no rows (httpx wrote nothing)."""
+    hints, hints_read = _hints(ctx)
     try:
         pairs, _dropped = httpx_pairs(ctx.run_dir / "httpx.json")
     except OSError:
-        return []
+        return None
     by_ip: dict[str, list[dict]] = {}
     for row, _raw in pairs:
         by_ip.setdefault(row["ip"], []).append(row)
@@ -90,7 +98,7 @@ def _candidates(ctx: StageContext, rows: list[dict]):
         else:
             why, tried = None, tried + 1
         out.append((ip, next((r for r in ported if r["scheme"] == "http"), ported[0]), trow, why))
-    return out
+    return out, hints_read
 
 
 def run(ctx: StageContext) -> StageResult:
@@ -106,7 +114,10 @@ def run(ctx: StageContext) -> StageResult:
         return StageResult("skipped", reason=TABLE_UNPINNED)
     entries = []
     works = answered = refused = 0
-    candidates = _candidates(ctx, table["rows"])
+    found = _candidates(ctx, table["rows"])
+    if found is None:
+        return StageResult("skipped", reason=WEB_UNREADABLE)
+    candidates, hints_read = found
     for ip, web_row, trow, skip_why in candidates:
         base = {"id": ip, "maker": trow["maker"], "url": web_row["url"], "port": web_row["port"],
                 "table_sha": table["table_sha256"][:12], "row_sha": trow["sha"]}
@@ -125,6 +136,8 @@ def run(ctx: StageContext) -> StageResult:
     counts = {"candidates": len(entries), "tried": answered, "works": works,
               "skipped": len(entries) - answered, "refused": refused,
               "table_errors": len(table.get("errors", []))}
+    if not hints_read:
+        counts["hints_unreadable"] = True          # SFH-9D ST4: the MAC maker hints were missing, not "no maker"
     note_not_checked(counts, [{"item": ip, "why": QUIET} for ip, _w, _t, why in candidates
                               if why == QUIET])
     (ctx.run_dir / "login.json").write_text(json.dumps(
