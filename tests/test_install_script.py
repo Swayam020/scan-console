@@ -492,6 +492,18 @@ class TestMutants:
                 # Local side should be 127.0.0.1 or just :port (implicit loopback)
                 assert "127.0.0.1:" in line or ":8765:" in line, f"SSH line doesn't bind to loopback: {line}"
 
+    def test_ssh_line_is_exactly_the_loopback_tunnel(self, fake_root: Path) -> None:
+        """p1-r4: the printed tunnel line is matched whole, so -g, -o GatewayPorts=yes, a '*' or 0.0.0.0 bind,
+        or any added option all fail (each exposes the console beyond the engineer's own machine)."""
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--dry-run", "--root", str(fake_root)],
+            capture_output=True, text=True, cwd=INSTALL_SCRIPT.parents[2],
+            env={**os.environ, "SCAN_CONSOLE_PORT": "8765"},
+        )
+        assert result.returncode == 0
+        ssh_lines = [line.strip() for line in result.stdout.splitlines() if line.strip().startswith("ssh ")]
+        assert ssh_lines == ["ssh -N -o ExitOnForwardFailure=yes -L 8765:127.0.0.1:8765 <user>@<pilot-vm-ip>"]
+
     def test_ssh_line_exact_loopback_format(self, fake_root: Path) -> None:
         """Catches M6c: ssh -L *:8765 (binds to all interfaces).
 
