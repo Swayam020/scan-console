@@ -22,7 +22,8 @@ import subprocess
 from scanengine.creds import CredError, read_one_line
 from scanengine.engagement import cred_hosts
 from scanengine.grammar import WINREG_INV_SCRIPT
-from scanengine.guard import AUDIT_SECRET_MIN, ENV_EXTRA_TOO_SHORT, QuietRefused, secret_leaks
+from scanengine.guard import (AUDIT_SECRET_MIN, ENV_EXTRA_MATCHES_FIXED_RESULT, ENV_EXTRA_TOO_SHORT,
+                              QuietRefused, env_extra_matches_fixed, secret_leaks)
 from scanengine.stages import (QUIET, StageContext, StageResult, confirmed_only, note_not_checked,
                               quiet_snapshot, unusable_reason, usable, without_quiet)
 
@@ -181,46 +182,12 @@ def _password_in_args(ctx: StageContext, todo, clause, password: str) -> bool:
                                 f"{OUT_DIR}/{ip}.log")) for ip in todo)
 
 
-def _loop(ctx: StageContext, todo: list[str], clause, password: str,
-          quiet_rows: list[dict]) -> tuple[list[dict], dict[str, int], int, BaseException | None, list[str]]:
-    """Run the per-host loop, returning (hosts, failed, quiet_dropped, err, remaining).
-
-    The loop body and exception handler extracted from `run` to reduce complexity.
-    """
-    hosts: list[dict] = []
-    failed: dict[str, int] = {}
-    quiet_dropped = 0
-    left = list(todo)
-    err: BaseException | None = None
-    try:
-        while left:
-            ip = left[0]
-            record = _try_one(ctx, ip, clause, password, quiet_rows)
-            left = left[1:]
-            if record is None:
-                quiet_dropped += 1
-                continue
-            hosts.append(record)
-            kind = _failure_kind(record)
-            if kind is not None:
-                failed[kind] = failed.get(kind, 0) + 1
-    except BaseException as exc:  # broad: a Stop, a closed window, a refusal or a file error
-        err = exc
-        if left:
-            record = _in_flight(ctx, left[0])
-            hosts.append(record)
-            kind = _failure_kind(record)
-            if kind is not None:
-                failed[kind] = failed.get(kind, 0) + 1
-            left = left[1:]
-    return hosts, failed, quiet_dropped, err, left
-
-
 def _password_skip_reason(ctx: StageContext, todo, clause, password: str) -> str | None:
     """Return the reason to skip if password fails pre-checks, else None (password is usable).
 
-    The order: names, argv, cred-only, length (review I3). A password too short to redact or
-    one that would appear in command arguments must skip before any call is made.
+    The order: names, argv, cred-only, length, fixed-result (review I3). A password too short to
+    redact, one that matches a fixed audit result, or one that would appear in command arguments
+    must skip before any call is made.
     """
     # minor 4: a password that sits inside an argument would make the guard refuse every host
     if _password_in_args(ctx, todo, clause, password):
@@ -229,6 +196,10 @@ def _password_skip_reason(ctx: StageContext, todo, clause, password: str) -> str
     # without mangling every line, so skip before any call, with one fixed reason.
     if len(password) < AUDIT_SECRET_MIN:
         return ENV_EXTRA_TOO_SHORT
+    # R2: a password that matches part of a fixed result (ALLOWED, REFUSED, etc) would leave a
+    # line without a verdict, so skip with one fixed reason.
+    if env_extra_matches_fixed({PASSWORD_ENV: password}):
+        return ENV_EXTRA_MATCHES_FIXED_RESULT
     return None
 
 
@@ -287,8 +258,34 @@ def run(ctx: StageContext) -> StageResult:
         _write(ctx.run_dir / "winreg.json",
                {"hosts": [], "skipped": [{"ip": None, "reason": skip_reason}]})
         return StageResult("skipped", reason=skip_reason)
-    hosts, failed, quiet_dropped, err, left = _loop(ctx, todo, clause, password, quiet_rows)
+    hosts: list[dict] = []
+    failed: dict[str, int] = {}
+    quiet_dropped = 0                     # hosts the per-host re-read found quiet: never called
+    left = list(todo)                                 # the host at [0] is the one in flight
+    err: BaseException | None = None
     try:
+        while left:
+            ip = left[0]
+            record = _try_one(ctx, ip, clause, password, quiet_rows)   # NEXT 624b (§4.5)
+            left = left[1:]
+            if record is None:               # a mark that landed after the stage's read: not checked
+                quiet_dropped += 1           # not attempted, not "not read": a not_checked row
+                continue
+            hosts.append(record)
+            kind = _failure_kind(record)
+            if kind is not None:
+                failed[kind] = failed.get(kind, 0) + 1
+    except BaseException as exc:      # broad: a Stop, a closed window, a refusal or a file error
+        err = exc
+        if left:                      # the in-flight host's reader may have been mid-restore
+            record = _in_flight(ctx, left[0])
+            hosts.append(record)
+            kind = _failure_kind(record)
+            if kind is not None:
+                failed[kind] = failed.get(kind, 0) + 1
+            left = left[1:]
+    finally:
+        del password
         # must-fix 2: the record and the counts are owed even when the loop is cut short, so a
         # host whose RemoteRegistry may have been left changed is always reported (spec §3.1)
         _write(ctx.run_dir / "winreg.json",
@@ -299,8 +296,6 @@ def run(ctx: StageContext) -> StageResult:
                          len(left) + len(not_tried),     # cut short and over max are both "not tried"
                          quiet_dropped)
         note_not_checked(counts, quiet_rows)             # §4.5: left out, never failed, never a timeout
-    finally:
-        del password
     if err is not None:
         err.counts = counts           # pipeline._attempt keeps a Stopped's counts (NEXT 255)
         raise err

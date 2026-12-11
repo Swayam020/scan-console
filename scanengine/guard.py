@@ -253,13 +253,21 @@ SECRET_IN_REASON = "the refusal's reason is withheld: it held a value passed by 
 # checked against a secret, so an extra is refused before any of it is built (allow-only).
 ENV_EXTRA_CRED_ONLY = "only a credential reader's call may pass values by environment"
 # NEXT 637-carry NIT-4 (Swayam, ruling (b)): every env value a call passes is redacted from every field
-# of every audit line this guard writes after it (`redact_audit`). ALLOWED and REFUSED are fixed text,
-# never a guard-built path or host, so a 6+-character value cannot match them: those results stay intact.
-# A value shorter than this cannot be redacted without mangling lines that merely share a few characters
-# with it, so `call` refuses it before anything. MASK-MIN-6-11D: 6 characters minimum.
+# of every audit line this guard writes after it (`redact_audit`). R2: audit results are fixed text
+# (ALLOWED, REFUSED, etc), never a guard-built path or host, but `redact_audit` works by substring, so
+# a value that matches any part of one would leave that audit line without a verdict. The guard refuses
+# such values before any call. A value shorter than AUDIT_SECRET_MIN also cannot be redacted without
+# mangling lines that merely share a few characters, so those are refused too. MASK-MIN-6-11D: 6
+# characters minimum.
 AUDIT_SECRET_MIN = 6
-AUDIT_SECRET_MIN = 6
+# Every value that appears as a "result" field in an audit line (none hold paths or hosts):
+FIXED_AUDIT_RESULTS = frozenset({
+    "ALLOWED", "REFUSED", "WIDENED", "RESULT", "BASELINE", "TIERLIST", "WITHDRAWN",
+    "SCRUB-FAILED", "LISTEN-HINTS", "LISTEN-DECODE-FAILED", "LISTEN-LEFT",
+    "CAPPED", "FINAL", "HELD", "MOVED", "PLANNED", "SELF-FIX", "STOPPED",
+})
 ENV_EXTRA_TOO_SHORT = f"a value passed by environment must be at least {AUDIT_SECRET_MIN} characters"
+ENV_EXTRA_MATCHES_FIXED_RESULT = "a value passed by environment must not match any guard audit result"
 REDACTED = "<redacted>"          # what an argument holding such a value is audited as
 # `env_extra` may add, or unset, only names in the product's own namespace: anything else could
 # override the guard's scrubbing, its caps or its pinned config (NEXT 623a minor 3). The one
@@ -294,6 +302,20 @@ def env_extra_too_short(env_extra) -> bool:
     """True when any non-empty value is shorter than AUDIT_SECRET_MIN (shared with the test fake). An
     empty value is no secret and an unset (None) carries none, so neither counts."""
     return any(v and len(v) < AUDIT_SECRET_MIN for v in (env_extra or {}).values())
+
+
+def env_extra_matches_fixed(env_extra) -> bool:
+    """R2: True when any value is a substring of a fixed audit result word (ALLOWED, REFUSED, etc).
+
+    `redact_audit` works by substring, so a value that appears inside one of those results would
+    leave an audit line without a verdict (<redacted> instead of ALLOWED). Refuse before any call.
+    """
+    for v in (env_extra or {}).values():
+        if v:
+            for result in FIXED_AUDIT_RESULTS:
+                if v in result:
+                    return True
+    return False
 
 
 def redact_audit(value, secrets):
@@ -3204,6 +3226,10 @@ class Guard:
             self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
                          "reason": ENV_EXTRA_TOO_SHORT})
             raise Refused(ENV_EXTRA_TOO_SHORT)
+        if env_extra_matches_fixed(env_extra):
+            self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
+                         "reason": ENV_EXTRA_MATCHES_FIXED_RESULT})
+            raise Refused(ENV_EXTRA_MATCHES_FIXED_RESULT)
         return self._call(tool, args, log_name, timeout, exclusive=exclusive, quiet_gate=True,
                           env_extra=env_extra)
 

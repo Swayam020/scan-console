@@ -552,6 +552,23 @@ def test_a_value_of_the_minimum_length_runs(tmp_path, monkeypatch):
     assert len(started) == 3
 
 
+@pytest.mark.parametrize("value", ["ALLOWED", "LLOWED"])
+def test_a_value_matching_a_fixed_result_is_refused_before_anything(tmp_path, monkeypatch, value):
+    """R2: a value that is a substring of a fixed audit result (ALLOWED, REFUSED, etc) would leave
+    that line without a verdict (<redacted> instead of ALLOWED), so refuse before any call."""
+    ctx = cred_ctx(tmp_path)
+    started = spy_popen(monkeypatch)
+    g = cred_guard(ctx, tmp_path)
+    assert len(value) >= secret_min()  # these are long enough for the length check
+    with pytest.raises(Refused) as caught:
+        g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: value})
+    assert "must not match any guard audit result" in str(caught.value)
+    assert started == []
+    raw, lines = audit(tmp_path)
+    assert len(lines) == 1 and lines[0]["result"] == "REFUSED"
+    assert value not in raw
+
+
 @pytest.mark.parametrize("tool", sorted(GRAMMARS))
 def test_fake_guard_and_the_real_guard_agree_on_the_env_gates_for_every_tool(tmp_path, monkeypatch,
                                                                              tool):

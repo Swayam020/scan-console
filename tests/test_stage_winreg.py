@@ -315,9 +315,6 @@ def test_a_password_inside_an_argument_skips_before_any_call(run, tmp_path, pw, 
     assert pw not in got.reason and "--" not in got.reason    # the fixed reason names no argument
 
 
-PASSWORD_TOO_SHORT = ("secret file unusable: the password is shorter than 6 characters")
-
-
 def test_a_password_shorter_than_six_characters_skips_with_a_fixed_reason(run, tmp_path):
     """C1 (MASK-MIN-6-11D): a password of fewer than 6 characters cannot be redacted without
     mangling audit lines, so the stage skips before any call with one fixed reason, never calling
