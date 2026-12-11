@@ -1225,7 +1225,7 @@ class ScanManager:
             pid = _pgid(raw.decode("ascii", "replace").strip())
             if pid is None:
                 return run_id                               # a marker naming no pid: a start this check cannot read
-            if self._engine_identity(pid) is not False and self._site_by_pid(run_id, pid) in (site, None):
+            if self._engine_identity(pid, record=qdir / f"{run_id}.start") is not False and self._site_by_pid(run_id, pid) in (site, None):
                 return run_id
         base = self.runs_root / site
         try:

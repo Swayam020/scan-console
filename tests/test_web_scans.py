@@ -1326,7 +1326,7 @@ def fake_engine(app, monkeypatch, site: str, run_id: str, state: str | None):
     check answering True for it: no process with an engine's command line exists (builder-pitfalls)."""
     from app.manager import ScanManager
     from scanengine.run import RunState, StageState
-    monkeypatch.setattr(ScanManager, "_engine_identity", staticmethod(lambda pid: pid == FAKE_ENGINE))
+    monkeypatch.setattr(ScanManager, "_engine_identity", staticmethod(lambda pid, *, record: pid == FAKE_ENGINE))
     run_dir = app.state.manager.runs_root / site / run_id
     run_dir.mkdir(parents=True)
     (run_dir / "engine.pid").write_text(f"{FAKE_ENGINE}\n")
@@ -1488,7 +1488,7 @@ def _marker(app, run_id: str, body: bytes | None):
 
 def _identity(monkeypatch, answer):
     from app.manager import ScanManager
-    monkeypatch.setattr(ScanManager, "_engine_identity", staticmethod(lambda pid: answer if pid == FAKE_ENGINE else False))
+    monkeypatch.setattr(ScanManager, "_engine_identity", staticmethod(lambda pid, *, record: answer if pid == FAKE_ENGINE else False))
 
 
 def _marker_live_engine_no_site_yet(app, monkeypatch):
@@ -1633,3 +1633,25 @@ def test_a_hand_edit_between_the_read_and_the_write_refuses_and_is_kept(tmp_path
     assert "the list changed while this edit was being prepared" in unescape(resp.text)
     assert (d / "scope.deny").read_bytes() == before + b"203.0.113.9/32\n"
     assert not [r for r in audit_records(tmp_path) if r.get("event") == "scope_list_added"]
+
+
+def test_a_quickstart_marker_reaches_the_real_identity_check(tmp_path, monkeypatch):
+    """G3 r3 (merge with main 2e68c515): `_engine_identity` takes a required `record` since csec F8. The scope-list
+    busy check must pass the marker's start record; no fake identity here, so a wrong call is a TypeError (a 500)."""
+    from app.manager import ScanManager
+    from app.quickstart_launch import QUICKSTART_DIR
+    app, launcher, client, d = build_free(tmp_path, monkeypatch)
+    seen = []
+    real = ScanManager._engine_identity
+    monkeypatch.setattr(ScanManager, "_engine_identity",
+                        staticmethod(lambda pid, *, record: seen.append(record) or real(pid, record=record)))
+    qdir = app.state.manager.runs_root / QUICKSTART_DIR
+    qdir.mkdir(parents=True, exist_ok=True)
+    (qdir / "20261211_210000.pid").write_text("4194303\n")      # a pid no process holds: not alive
+    try:
+        resp = post_list(client, app)
+    finally:
+        for proc in launcher.procs:
+            proc.finish()
+    assert resp.status_code != 500, resp.text
+    assert seen == [qdir / "20261211_210000.start"]
