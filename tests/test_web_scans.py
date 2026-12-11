@@ -1016,8 +1016,8 @@ def test_form_estimate_is_the_engines_own_figure_under_the_runs_resolved_intensi
 
 
 def test_form_estimate_later_stage_is_the_models_figure_with_every_address_answering():
-    """The exact keys (hosts, services, targets = the address count) win over the office shares, so the figure is the
-    bound on any network; the share form (with_open only) is smaller and would be a false 'every address' figure."""
+    """The exact keys (hosts, services, targets = the address count) win over the office shares, so the figure
+    assumes one web and one TLS service per address; a host with 6 TLS ports takes 6x the TLS time."""
     resolved, _ = resolve_intensity(SCALE_SITE)
     every = {"hosts": 253, "services": 253, "targets": 253, "nuclei": True, "web_split": False}
     share = {"with_open": 253, "nuclei": True, "web_split": False}
@@ -1037,11 +1037,23 @@ def test_form_estimate_with_no_count_or_no_address_never_raises_and_claims_nothi
     assert dict(got["rates"])["Web requests per second"] > 0          # the rates are known without a range
 
 
-def test_form_estimate_an_unticked_stage_has_no_figure_and_the_budget_sentence_follows_the_site():
+def test_form_estimate_an_unticked_stage_has_no_figure_and_the_budget_sentence_names_the_runs_budget():
+    """The run uses effective_time_budget (the min of site and engagement), so the page names the run's budget,
+    not "this site's". Probe H1: site 2 h, engagement 15 min -> page shows 15 min (the run's budget)."""
     got = run_estimate(6, ["web"], budget_s=60)
     assert got["discover"] is None and got["ports"] is None and [s for s, _ in got["later"]] == ["web"]
     assert "time budget of 1 min" in got["budget"]
+    assert "this site's" not in got["budget"]                        # MUST-1: names the run's, not site's
     assert run_estimate(6, ["web"])["budget"] == ""
+
+
+def test_form_estimate_with_engagement_budget_below_site_shows_the_lower():
+    """Probe H2: site has no budget, engagement 15 min -> page shows 15 min. Also the 'below' case:
+    site 120 min, engagement 15 min -> page shows 15 min (the effective budget)."""
+    eng_15min = Intensity(preset="scale", web_rps=10)               # engagement intensity with 15 min budget
+    got = run_estimate(6, ["web"], budget_s=900, eng=eng_15min)    # budget_s is the effective budget (min of both)
+    assert "time budget of 15 min" in got["budget"]                 # shows the engagement's lower budget
+    assert "this site's" not in got["budget"]
 
 
 def test_the_later_stage_list_is_the_pipelines():
@@ -1058,7 +1070,7 @@ def test_get_shows_the_estimate_and_the_rates_the_engine_computes(tmp_path, monk
     assert f"Finding devices ({targets} addresses): about " \
            f"{estimate.duration_text(estimate.estimate('discover', {'targets': targets}, resolved))}" in html
     assert "for each device found" in html and "if all" in html
-    assert "if every address answered and had open ports" in html
+    assert "if every address answered and had one open service per stage" in html
     assert "No estimate for: smb, login, ssh, wazuh." in html
     assert f"Web requests per second: {resolved.web_rps}" in html and f"Port-scan packets per second: {resolved.port_rate}" in html
     assert "read-only" in html and "not limits" in html

@@ -159,7 +159,7 @@
       <ul class="help">
         {% if estimate.discover %}<li>Finding devices ({{ estimate.targets }} address{{ "" if estimate.targets == 1 else "es" }}): about {{ estimate.discover }}.</li>{% endif %}
         {% if estimate.ports %}<li>Ports: {{ estimate.ports }}.</li>{% endif %}
-        {% for stage, text in estimate.later %}<li>{{ stage }}: about {{ text }} if every address answered and had open ports.</li>{% endfor %}
+        {% for stage, text in estimate.later %}<li>{{ stage }}: about {{ text }} if every address answered and had one open service per stage.</li>{% endfor %}
       </ul>
       {% if estimate.no_estimate %}<p class="help">No estimate for: {{ estimate.no_estimate | join(", ") }}.</p>{% endif %}
       {% if estimate.budget %}<p class="help">{{ estimate.budget }}</p>{% endif %}

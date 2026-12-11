@@ -80,10 +80,10 @@ def test_4_over_within_and_unknown_say_so_and_never_say_the_scan_fits():
     within = prestart.budget_words(_bound(600), 120, 3600)
     unknown = prestart.budget_words(_bound(None), 120, 3600)
     assert over["time_budget_s"] == within["time_budget_s"] == unknown["time_budget_s"] == 3600
-    assert "more than this site's time budget" in over["time_budget_words"]
-    assert "left out to keep to this site's time budget" in over["time_budget_words"]      # the feed's own words (NIT 6)
+    assert "more than the time budget" in over["time_budget_words"]
+    assert "left out to keep to the time budget" in over["time_budget_words"]      # the feed's own words (NIT 6)
     assert "not checked: time budget" not in over["time_budget_words"]
-    assert "Within this site's time budget" in within["time_budget_words"]
+    assert "Within the time budget" in within["time_budget_words"]
     assert "not known" in unknown["time_budget_words"]
     for w in (over, within, unknown):
         assert "fits" not in w["time_budget_words"]

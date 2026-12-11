@@ -28,6 +28,7 @@ from fastapi.responses import RedirectResponse
 from app.console import Console, console
 from app.manager import RunInProgress, ScanRequest, ToolLeftRunning
 from app.security import check_token
+from scanengine.authority import effective_time_budget
 from scanengine import authorisation, doctor, tools, vulns
 from scanengine import exceptions as site_exceptions
 from scanengine.engagement import EID_RE, Engagement, EngagementError
@@ -309,9 +310,13 @@ def _estimate_panel(site: Site | None, values: dict, targets: int | None) -> dic
         panel = prestart.form_estimate(
             targets, values["stages"], site_intensity=site.intensity, engagement_intensity=eng.intensity,
             profile_name=values["profile"], ports_extra=site.ports_extra(), site_rules=site.rules_file(),
-            naabu=tools.find("naabu") is not None, config_dir=PROFILES_FILE.parent, budget_s=site.time_budget_s)
+            naabu=tools.find("naabu") is not None, config_dir=PROFILES_FILE.parent,
+            budget_s=effective_time_budget(site.time_budget_s, eng.time_budget_s))
     except (ValueError, OSError, KeyError) as exc:
         LOG.warning("estimate for site %r could not be made: %s", site.name, exc)
+        return None
+    except Exception as exc:  # broad: fail closed, never a crash: display panel cannot 500
+        LOG.warning("estimate for site %r could not be made: %s: %s", site.name, type(exc).__name__, exc)
         return None
     panel["unknown"] = None if panel["known"] else (NO_ESTIMATE_RANGE if not values["range"] else NO_ESTIMATE_READ)
     panel["names_added"] = bool(values.get("hosts"))

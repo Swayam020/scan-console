@@ -82,23 +82,24 @@ def words(bound: dict) -> str:
 
 
 def budget_words(bound: dict, discover_s, budget_s) -> dict:
-    """NEXT 277: the site's time budget beside 272's figure, before Start. {} with no budget. Otherwise `time_budget_s` and one
-    sentence: over (discover + the ports bound if every address answers is more than the budget), within, or not known. It never
-    says the scan fits (nothing before discovery knows the device count) and never names the AI notes, which the budget leaves
-    out (BUDGET-NO-AI-CUT-30N). The budget never blocks Start."""
+    """NEXT 277: the run's time budget beside 272's figure, before Start. The budget passed in is the run's
+    effective_time_budget (the smaller of site and engagement, never the larger). {} with no budget. Otherwise
+    `time_budget_s` and one sentence: over (discover + the ports bound if every address answers is more than the budget),
+    within, or not known. It never says the scan fits (nothing before discovery knows the device count) and never names
+    the AI notes, which the budget leaves out (BUDGET-NO-AI-CUT-30N). The budget never blocks Start."""
     if budget_s is None:
         return {}
     budget = estimate.duration_text(budget_s)
     ports_s = bound.get("ports_estimate_max_s") if isinstance(bound, dict) else None
     if ports_s is None or discover_s is None:
-        text = f"This site has a time budget of {budget}; the time before Start is not known."
+        text = f"The time budget is {budget}; the time before Start is not known."
     elif discover_s + ports_s > budget_s:
         text = (f"If every address answers, finding devices and listing their ports alone could take up to "
-                f"{estimate.duration_text(round(discover_s + ports_s))}, more than this site's time budget of {budget}. The scan "
+                f"{estimate.duration_text(round(discover_s + ports_s))}, more than the time budget of {budget}. The scan "
                 f"keeps to the budget by leaving out later checks that do not fit; each one will be marked as left out to keep to "
-                f"this site's time budget.")
+                f"the time budget.")
     else:
-        text = (f"Within this site's time budget of {budget} for finding devices and listing ports; the later checks depend on "
+        text = (f"Within the time budget of {budget} for finding devices and listing ports; the later checks depend on "
                 f"how many devices answer.")
     return {"time_budget_s": budget_s, "time_budget_words": text}
 
@@ -147,8 +148,9 @@ def form_estimate(targets: int | None, stages, *, site_intensity: Intensity, eng
         prof = engagement.load_profiles(Path(config_dir) / "profiles.yml")[profile_name]
     except (engagement.ProfileError, KeyError, OSError):
         prof = {}
-    # every address answered with a service: the exact keys win over the model's office shares (estimate._share), so this is
-    # the bound on any network; web_split False is the slower of web's two request counts
+    # every address answered with a service: the exact keys (hosts, services, targets = the address count) win over the
+    # model's office shares (estimate._share); this assumes one web service and one TLS target per address (a host with 6
+    # TLS ports takes 6x the TLS time). web_split False is the slower of web's two request counts.
     counts = {"hosts": targets, "services": targets, "targets": targets, "with_open": targets,
               "nuclei": bool(prof.get("nuclei", False)), "web_split": False}
     for stage in (s for s in LATER_STAGES if s in ticked):
