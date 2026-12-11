@@ -37,7 +37,7 @@ def get_dir_size(path: Path) -> int:
     return total
 
 
-def run_benchmark(size: int, mix_path: Path, output_base: Path) -> dict:
+def run_benchmark(size: int, mix_path: Path, output_base: Path, worktree: Path) -> dict:
     """Run one benchmark at given size."""
     run_dir = output_base / f"{size}"
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -48,7 +48,7 @@ def run_benchmark(size: int, mix_path: Path, output_base: Path) -> dict:
         "--addresses", str(size),
         "--mix", str(mix_path),
         "--output", str(run_dir / "raw")
-    ], capture_output=True, cwd=output_base.parent)
+    ], capture_output=True, cwd=str(worktree))
 
     if synth_result.returncode != 0:
         return {"size": size, "error": synth_result.stderr.decode()}
@@ -121,6 +121,7 @@ def main():
     parser.add_argument("--sizes", default="1000,2500,5000,10000", help="Comma-separated sizes")
     parser.add_argument("--mix", type=Path, default=Path("config/scale_mix.yml"), help="Mix file")
     parser.add_argument("--output", type=Path, default=Path("/data/tmp/p11"), help="Output base")
+    parser.add_argument("--worktree", type=Path, default=Path("/data/agentic/worktrees/p11-scale-test"), help="Worktree path")
     args = parser.parse_args()
 
     sizes = [int(s) for s in args.sizes.split(",")]
@@ -128,7 +129,7 @@ def main():
 
     for size in sizes:
         print(f"Benchmarking {size} addresses...")
-        result = run_benchmark(size, args.mix, args.output)
+        result = run_benchmark(size, args.mix, args.output, args.worktree)
         results.append(result)
         print(f"  {size}: {result.get('wall_time', 'ERROR')}s")
 
