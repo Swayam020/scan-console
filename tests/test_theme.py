@@ -18,6 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import create_app
+from app.web_brand import LOGO_CSP
 from scanengine import report
 from scanengine.report import build_context, generate, render_annex, render_main
 from scanengine.site import REPORT_TEXT_DEFAULTS, THEMES, SiteError, Theme, load_site
@@ -170,6 +171,10 @@ def test_one_themed_site_themes_the_whole_console_with_its_logo(tmp_path, monkey
     assert logo.headers["x-content-type-options"] == "nosniff"
     again = client.get("/brand/logo", headers={"if-none-match": logo.headers["etag"]})
     assert again.status_code == 304
+    # csec-f1: the logo keeps its own sandboxing policy whole and gains the frame refusal beside it, on the 200 and the 304
+    for resp in (logo, again):
+        assert resp.headers.get_list("content-security-policy") == [LOGO_CSP, "frame-ancestors 'none'"]
+        assert resp.headers.get_list("x-frame-options") == ["DENY"]
 
 
 def test_two_sites_naming_different_themes_fall_back_to_neutral(tmp_path, monkeypatch, ):

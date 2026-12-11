@@ -60,12 +60,15 @@ def test_discover_tool_failure_is_failed(tmp_path):
 
 def test_ports_uses_profile_top_ports(tmp_path):
     (tmp_path / "hosts.json").write_text(json.dumps([{"ip": "192.0.2.2", "mac": "", "seen_by": "tcp"}]))
-    guard = FakeGuard(tmp_path, {"ports.xml": nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh")))})
+    # SFH-9D ST7: the signature-port call (Z3) writes its ports-extra.xml even when it finds nothing, as a real nmap does
+    # (a missing file after a 0 exit is a failed call now, tests/test_ports_signature.py)
+    guard = FakeGuard(tmp_path, {"ports.xml": nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh"))),
+                                 "ports-extra.xml": nmap_xml()})
     result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000}))
     args = guard.calls[0][1]
     assert args[args.index("--top-ports") + 1] == "1000"
     assert read(tmp_path, "ports.json")["192.0.2.2"][0]["port"] == 22
-    # the signature-port call (Z3) wrote no ports-extra.xml here: it found nothing
+    # the signature-port call found nothing
     assert result.counts == {"hosts": 1, "with_open": 1, "open_ports": 1, "scanner": "nmap",
                              "extra_ports": 0}
 
@@ -613,9 +616,9 @@ def test_web_runs_two_nuclei_passes_and_records_per_pass_counts(tmp_path):
     assert result.state == "done"
     assert result.counts["urls"] == 1
     assert result.counts["findings"] == 2
-    assert result.counts["pass_a_rule"] == "A-recommended/v11"   # NEXT 346/416: v9 -> v11
+    assert result.counts["pass_a_rule"] == "A-recommended/v13"   # NEXT 346/416: v9 -> v11; 564b: -> v13
     assert result.counts["pass_a_templates_selected"] == 9
-    assert result.counts["pass_a_missing"] == 55        # 63 allowlisted, 8 held by this tree
+    assert result.counts["pass_a_missing"] == 56        # 64 allowlisted (564b: + kubernetes-version), 8 held by this tree
     assert result.counts["pass_a_total_requests"] == 230
     assert result.counts["pass_a_requests_per_service"] == 230
     assert result.counts["pass_b_total_requests"] == "not available"

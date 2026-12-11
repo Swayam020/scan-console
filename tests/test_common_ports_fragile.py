@@ -23,7 +23,8 @@ def extra_only():                                 # 23456: a made-up site extra 
 CASES = [("printer-maker", "hpinc", [80, 443]), ("printer-maker", "brother", [80]),
          ("bmc-maker", "supermicro", [22, 80, 443, 5900]), ("bmc-maker", "dell", [22, 443]),
          ("embedded-unknown-maker", "unlisted", [80, 443]), ("embedded-unknown-maker", "unlisted", [8000])]
-ADDED = [9443, 6443, 2375, 11434, 23456]          # common (mgmt, k8s, docker), an AI extra_ports port, the site extra
+ADDED = [9443, 6443, 2375, 11434, 23456,          # common (mgmt, k8s, docker), an AI extra_ports port, the site extra
+         33060, 1716, 7680, 9993]                 # item 340's common ports (7680: every Windows PC in peer mode)
 
 
 def judged(tmp_path, key, ports, extra_only):
