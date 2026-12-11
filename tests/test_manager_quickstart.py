@@ -39,7 +39,7 @@ from app.manager import RunInProgress, ScanManager, SlotBusy, StaleAnswer, ToolL
 from app.quickstart_launch import build_argv, call_paths, launch
 from helpers import carries_env, env_carriers
 from scanengine import purge
-from scanengine.run import private_mkdir
+from scanengine.run import RunState, private_mkdir
 from test_manager import (CLOCK, OTHER_SITE, RANGE, REPO_ROOT, RUN_ID, SITE, alive,  # noqa: F401
                           assert_marker_readable, assert_no_tool_left, dead_pid, harness, plant_run,
                           request, runs_root, tool_recorded, wait_until)
@@ -419,7 +419,7 @@ def call_ids(runs_root: Path) -> set[str]:
     """The run ids that have any file in .quickstart/."""
     ids = set()
     for f in (runs_root / QDIR).iterdir() if (runs_root / QDIR).is_dir() else ():
-        for suffix in (".engine.log", ".json", ".pid"):
+        for suffix in manager_module.CALL_SUFFIXES:          # csec F8 M2: the real list (`.start` too)
             if f.name.endswith(suffix):
                 ids.add(f.name[:-len(suffix)])
                 break
@@ -605,6 +605,261 @@ def test_the_identity_check_is_is_engine_argv(qs, plants, runs_root, monkeypatch
     literals = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)]
     assert literals.count("scanengine.cli") == 1
     assert not hasattr(manager_module, "is_engine_argv")
+
+
+# --- csec F8: a reused pid is no engine by its start record (`<pid> <ticks> <boot_id>`) ------------------------
+# The live holders here are `sleep`s (plants.sleeper) whose argv only the faked is_engine_argv calls the engine's, so no
+# engine-looking command line lives on the box (builder-pitfalls: suite.sh's "a real scan runs"). Ticks and boot id are
+# read here on their own, not through the helper under test, so a parse slip on either side shows (M4).
+
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+needs_proc = pytest.mark.skipif(not BOOT_ID.is_file(), reason="no procfs: no start record is written (argv only)")
+REUSED = ("ticks", "boot")                 # the two certain answers; every other shape is "cannot tell"
+
+
+def start_ticks(pid: int) -> int:
+    """Field 22 of /proc/<pid>/stat, after the last ')'."""
+    return int(Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()[19])
+
+
+def this_boot() -> str:
+    return BOOT_ID.read_text(encoding="ascii").strip()
+
+
+def record_text(pid: int, *, ticks_off: int = 0, boot: str | None = None, rec_pid: int | None = None) -> str:
+    return f"{pid if rec_pid is None else rec_pid} {start_ticks(pid) + ticks_off} {boot or this_boot()}\n"
+
+
+def plant_record(path: Path, pid: int, kind: str) -> None:
+    """A start record of shape `kind` at `path`. Every cannot-tell shape carries a "reused" verdict (other ticks)
+    inside, so a reader that took it would answer wrongly."""
+    reused = record_text(pid, ticks_off=1)
+    other = this_boot()
+    other = ("1" if other[0] != "1" else "2") + other[1:]
+    bodies = {"same": record_text(pid), "ticks": reused, "boot": record_text(pid, boot=other),
+              "pid": record_text(pid, ticks_off=1, rec_pid=pid + 1), "junk": "a reused pid, honest\n",
+              "torn": reused[:-1], "oversize": reused + " " * 200, "crlf": reused[:-1] + "\r\n"}
+    if kind == "none":
+        return
+    if kind == "symlink":
+        target = path.parent / "elsewhere.start"
+        target.write_text(reused)
+        path.symlink_to(target)
+    elif kind == "fifo":
+        os.mkfifo(path, 0o600)
+    else:
+        path.write_text(bodies[kind])
+
+
+@needs_proc
+@pytest.mark.parametrize("kind", ["ticks", "boot", "same", "none", "pid", "junk", "torn", "oversize", "crlf",
+                                  "symlink", "fifo"])
+def test_a_reused_engine_pid_is_no_engine_by_its_start_record(qs, plants, runs_root, monkeypatch, kind):
+    """csec F8 (a)-(d): engine.pid names a live process whose argv reads as the engine's. engine.start from another
+    boot, or with other start ticks, makes it a reused pid: no start refused, recover marks the run interrupted, and
+    SAFETY NEXT 187's `_engine_gone` says gone. A matching record, or none, junk, torn, oversize, a link, a FIFO or
+    another pid's record (cannot tell), keeps today's argv-only answer: the engine, the run left running."""
+    m = qs.build().manager
+    sleeper = plants.sleeper()
+    run_dir = plant_run(runs_root, OLD_ID, state="running", pid=sleeper.pid)
+    plant_record(run_dir / "engine.start", sleeper.pid, kind)
+    monkeypatch.setattr(quickstart_launch, "is_engine_argv", lambda argv: True)
+    reused = kind in REUSED
+    assert ScanManager._engine_pid_state(run_dir) == (not reused, False, False)
+    assert manager_module._engine_gone(run_dir) is reused
+    running = m.running_run()
+    assert (running is None) if reused else running == {"site": SITE, "run_id": OLD_ID, "here": False}
+    assert m.recover() == ([OLD_ID] if reused else [])
+    assert RunState.load(run_dir).state == ("interrupted" if reused else "running")
+    assert sleeper.poll() is None                          # the holder is never signalled
+
+
+@needs_proc
+@pytest.mark.parametrize("kind", ["ticks", "boot", "same", "pid", "symlink"])
+def test_a_quickstart_marker_on_a_reused_pid_is_pruned_with_its_start_record(qs, plants, runs_root, monkeypatch,
+                                                                             kind):
+    """csec F8 (e): a `.quickstart/<id>.pid` marker (either start kind writes one) on a reused pid refuses no start, and
+    the prune takes the call's files, its `.start` too; a marker its record proves (or cannot tell) is kept, as today."""
+    m = qs.build().manager
+    sleeper = plants.sleeper()
+    paths = call_paths(runs_root, OLD_ID)
+    private_mkdir(paths.answer.parent, exist_ok=True)
+    paths.answer.write_text("")
+    paths.pid.write_text(f"{sleeper.pid}\n")
+    start = paths.pid.parent / f"{OLD_ID}.start"
+    plant_record(start, sleeper.pid, kind)
+    monkeypatch.setattr(quickstart_launch, "is_engine_argv", lambda argv: True)
+    reused = kind in REUSED
+    running = m.running_run()
+    assert (running is None) if reused else running["run_id"] == OLD_ID
+    m.recover()                                            # prunes .quickstart/
+    assert [paths.pid.exists(), paths.answer.exists(), os.path.lexists(start)] == [not reused] * 3
+    assert sleeper.poll() is None
+
+
+@needs_proc
+@pytest.mark.parametrize("kind", ["classic", "quickstart"])
+def test_each_start_writes_a_start_record_and_its_settle_takes_it(plants, runs_root, tmp_path, kind):
+    """csec F8 M1/M2: both start kinds write `.quickstart/<id>.start` (the child's pid, start ticks and this boot,
+    owner-only) right after the busy marker; once the child is gone and the call settled, no `.start` is left."""
+    (tmp_path / "sites").mkdir()
+    m = ScanManager(runs_root, launcher=lambda *a: plants.module_form(), clock=CLOCK, sites_root=tmp_path / "sites",
+                    quickstart_launcher=lambda *a: plants.module_form())
+    run_id = m.start(request())[1] if kind == "classic" else m.start_quickstart("start")
+    child = plants.procs[-1]
+    marker = call_paths(runs_root, run_id).pid
+    start = marker.parent / f"{run_id}.start"
+    assert marker.read_text() == f"{child.pid}\n"
+    assert start.is_file(), f"no start record beside the {kind} marker"
+    assert start.read_text() == record_text(child.pid)
+    assert stat.S_IMODE(start.lstat().st_mode) == 0o600
+    os.kill(child.pid, signal.SIGKILL)                     # the watcher reaps it and settles the call
+    assert wait_until(lambda: m._active is None, 30)
+    assert not marker.exists() and not os.path.lexists(start)
+
+
+@pytest.mark.parametrize("suffix", [".json", ".engine.log", ".pid", ".start"])
+def test_any_one_call_file_alone_keeps_its_id_taken(rec_manager, runs_root, suffix):
+    """csec F8 r1 minor 2: `_call_files_exist` / `_run_id_taken` by themselves (no prune before them) count each of a
+    call's files, `.start` included: an id with only a stale record is never issued beside it."""
+    qdir = runs_root / QDIR
+    private_mkdir(qdir, exist_ok=True)
+    assert rec_manager._call_files_exist(RUN_ID) is False
+    (qdir / f"{RUN_ID}{suffix}").write_text("1 2 3\n")
+    assert rec_manager._call_files_exist(RUN_ID) is True
+    assert rec_manager._run_id_taken(RUN_ID) is True
+
+
+@pytest.mark.parametrize("marked", ["own", "other"])
+def test_an_own_marker_takes_its_start_record_and_another_calls_stays(rec_manager, runs_root, marked):
+    """csec F8 r1 minor 1 (spec v2 M2): `_unlink_own_marker_locked` takes the `.start` only in the branch where the marker
+    is still this child's; a marker another console rewrote under the same id keeps its record, and both stay."""
+    paths = call_paths(runs_root, RUN_ID)
+    private_mkdir(paths.pid.parent, exist_ok=True)
+    own, other = 4242, 4343
+    paths.pid.write_text(f"{own if marked == 'own' else other}\n")
+    paths.start.write_text("theirs\n")
+    with rec_manager._lock:
+        took = rec_manager._unlink_own_marker_locked(RUN_ID, own)
+    assert took is (marked == "own")
+    assert [paths.pid.exists(), os.path.lexists(paths.start)] == [marked == "other"] * 2
+
+
+def test_a_lone_start_record_keeps_its_id_taken_and_is_pruned(rec_manager, runs_root):
+    """csec F8 M2: a `.start` is one of the call's files: its id is never issued again while it lies there, and the
+    prune settles it like the others (a stale record beside a new marker would read a live call as reused)."""
+    qdir = runs_root / QDIR
+    private_mkdir(qdir, exist_ok=True)
+    (qdir / f"{RUN_ID}.start").write_text("1 2 3\n")
+    assert rec_manager.start_quickstart("start") != RUN_ID
+    assert not os.path.lexists(qdir / f"{RUN_ID}.start")
+
+
+@needs_proc
+@pytest.mark.parametrize("unreadable", ["boot_id", "start_ticks"])
+@pytest.mark.parametrize("kind", ["ticks", "boot"])
+def test_a_record_that_cannot_be_checked_is_cannot_tell(plants, tmp_path, monkeypatch, unreadable, kind):
+    """csec F8 fail-closed table: this boot's id, or the holder's stat, unreadable: never "reused", whatever the record
+    says (the caller then keeps the argv-only answer)."""
+    sleeper = plants.sleeper()
+    record = tmp_path / "engine.start"
+    plant_record(record, sleeper.pid, kind)
+    assert manager_module._pid_reused(sleeper.pid, record) is True
+    monkeypatch.setattr(manager_module.startrecord, unreadable, lambda *a: None)
+    assert manager_module._pid_reused(sleeper.pid, record) is (unreadable == "start_ticks" and kind == "boot")
+
+
+@needs_proc
+@pytest.mark.parametrize("exc", [OSError(28, "No space left on device (test)"), ValueError("no procfs (test)")])
+@pytest.mark.parametrize("kind", ["classic", "quickstart"])
+def test_a_start_record_that_cannot_be_written_refuses_nothing(plants, runs_root, tmp_path, monkeypatch, caplog,
+                                                               kind, exc):
+    """csec F8 failure path: no record is no refusal; the start goes on, its marker read by argv only (as before), and
+    the log says so."""
+    def fails(path, pid):
+        raise exc
+
+    monkeypatch.setattr(manager_module.startrecord, "write_record", fails)
+    (tmp_path / "sites").mkdir()
+    m = ScanManager(runs_root, launcher=lambda *a: plants.module_form(), clock=CLOCK, sites_root=tmp_path / "sites",
+                    quickstart_launcher=lambda *a: plants.module_form())
+    with caplog.at_level("WARNING"):
+        run_id = m.start(request())[1] if kind == "classic" else m.start_quickstart("start")
+    child = plants.procs[-1]
+    marker = call_paths(runs_root, run_id).pid
+    assert marker.read_text() == f"{child.pid}\n" and not os.path.lexists(marker.parent / f"{run_id}.start")
+    assert "start record" in caplog.text
+    assert m.running_run()["run_id"] == run_id
+    os.kill(child.pid, signal.SIGKILL)
+    assert wait_until(lambda: m._active is None, 30)
+
+
+@needs_proc
+@pytest.mark.parametrize("planted", ["file", "symlink"])
+def test_a_start_record_never_writes_over_what_is_there(tmp_path, planted):
+    """csec F8 M3: O_CREAT|O_EXCL|O_NOFOLLOW: an existing record, or a link, is never written through."""
+    from scanengine import startrecord
+    target, path = tmp_path / "target", tmp_path / "x.start"
+    target.write_text("theirs\n")
+    if planted == "file":
+        path.write_text("theirs\n")
+    else:
+        path.symlink_to(target)
+    with pytest.raises(FileExistsError):
+        startrecord.write_record(path, os.getpid())
+    assert target.read_text() == "theirs\n" and path.read_text() == "theirs\n"
+    fresh = tmp_path / "y.start"
+    startrecord.write_record(fresh, os.getpid())
+    assert fresh.read_text() == record_text(os.getpid()) and stat.S_IMODE(fresh.lstat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("raw,want", [
+    (b"12 34 " + b"a" * 36 + b"\n", (12, 34, "a" * 36)),
+    (b"12 34 " + b"a" * 36, None), (b"12 34 " + b"a" * 36 + b"\n\n", None), (b"012 34 " + b"a" * 36 + b"\n", None),
+    (b"0 34 " + b"a" * 36 + b"\n", None), (b"12 -34 " + b"a" * 36 + b"\n", None), (b"12  34 " + b"a" * 36 + b"\n", None),
+    (b"12 34 " + b"A" * 36 + b"\n", None), (b"12 34 " + b"a" * 35 + b"\n", None), (b"\xd9\xa1 34 " + b"a" * 36 + b"\n", None),
+    (b"12 " + b"3" * 21 + b" " + b"a" * 36 + b"\n", None), (b"", None), (b"12 34 " + b"a" * 36 + b"\n" + b" " * 200, None)])
+def test_the_start_record_parse_is_strict(raw, want):
+    """csec F8 nit 4: one full-match line, under the cap; anything else is no record (cannot tell)."""
+    from scanengine import startrecord
+    assert startrecord.parse_record(raw) == want
+
+
+CHILD_RECORD = ("import json, os, sys\nfrom pathlib import Path\nfrom scanengine import startrecord\n"
+                "run_dir = Path(sys.argv[1])\n"
+                "(run_dir / 'engine.pid').write_text(f'{os.getpid()}\\n')\n"
+                "startrecord.write_record(run_dir / 'engine.start', os.getpid())\n"
+                "os.execv(sys.executable, [sys.executable, *json.loads(os.environ['PLANT_ARGV'])])\n")
+
+
+@needs_proc
+def test_a_live_engines_own_start_record_reads_as_the_engine_on_real_proc(runs_root, tmp_path):
+    """csec F8 M4, no monkeypatch anywhere: a real child writes engine.pid and its own record through the one
+    scanengine helper, as cli.py does, then execs into the module-form fake (an engine's argv, as plants.module_form;
+    exec keeps field 22). The console's reader must call it the engine: a writer/reader slip would make every live
+    engine read reused, and recover would then kill a live scan's tools. The child lives only inside this test."""
+    run_dir = plant_run(runs_root, OLD_ID, state="running")
+    scratch, log = tmp_path / "plant", tmp_path / "child.log"
+    (scratch / "runs").mkdir(parents=True)
+    (scratch / "sites").mkdir()
+    ready = scratch / "ready"
+    fake = [FAKE, *build_argv(sys.executable, OLD_ID)[1:]]
+    with open(log, "wb") as out:
+        child = subprocess.Popen([sys.executable, "-c", CHILD_RECORD, str(run_dir)], cwd=REPO_ROOT,
+                                 stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True,
+                                 env={"PATH": os.environ.get("PATH", ""), "SCAN_RUNS_DIR": str(scratch / "runs"),
+                                      "SCAN_SITES_DIR": str(scratch / "sites"), "FAKE_QS_HOLD": str(scratch / "never"),
+                                      "FAKE_WATCH_READY": str(ready), "PLANT_ARGV": json.dumps(fake)})
+    try:
+        assert wait_until(lambda: ready.is_file() or child.poll() is not None, 30)
+        assert ready.is_file(), log.read_text(errors="replace")
+        assert (run_dir / "engine.start").read_text() == record_text(child.pid)
+        assert ScanManager._engine_pid_state(run_dir) == (True, False, False)
+        assert ScanManager._is_engine(child.pid, record=run_dir / "engine.start") is True
+        assert ScanManager(runs_root, clock=CLOCK).running_run() == {"site": SITE, "run_id": OLD_ID, "here": False}
+    finally:
+        child.kill()
+        child.wait()
 
 
 # --- NEXT 246b: a marker naming a pid caught inside execve -------------------------------------

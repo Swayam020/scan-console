@@ -49,6 +49,7 @@ from typing import Literal, Protocol, cast
 
 from app import quickstart_launch
 from app.quickstart_launch import QUICKSTART_DIR, QuickstartLauncher, build_argv, call_paths, launch
+from scanengine import startrecord
 from scanengine.auditlog import append as audit_append
 from scanengine.run import RUN_ID_RE, RunState, now_iso, private_mkdir, run_id_ok
 from scanengine.site import NAME_RE
@@ -384,7 +385,7 @@ ANSWER_MAX = 4 * 1024 * 1024        # an answer file larger than this is no answ
 # the statuses the quickstart contract answers with under --site-per-network: `widened` is not one,
 # a widening is shown on the one `ask` screen (QSPN-WIDEN-2)
 ANSWER_STATUSES = ("ask", "choose", "refused", "ran")
-CALL_SUFFIXES = (".engine.log", ".json", ".pid")    # a call's three files in .quickstart/ (call_paths)
+CALL_SUFFIXES = (".engine.log", ".json", ".pid", ".start")   # a call's files in .quickstart/ (call_paths; .start: csec F8)
 SLOT_LOCK = ".slot.lock"            # in .quickstart/: one start at a time across consoles (NIT-7)
 TAIL_LINES = 20                     # what a call with no answer shows of its log, as `_watch` does
 TAIL_BYTES = 64 * 1024
@@ -443,6 +444,27 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+def _pid_reused(pid: int, record: Path) -> bool:
+    """csec F8: True only when it is certain that the live process on `pid` is not the one whose start `record` (beside
+    the pid file, scanengine.startrecord) describes: the record reads the S1 way, parses strictly and names this pid, and
+    it is from another boot, or from this boot with other start ticks than the holder's now. Every other case is False,
+    "cannot tell" (no record, a link, FIFO, junk, another pid's record, this boot's id or the holder's stat unreadable),
+    and the caller keeps the argv-only answer, which errs to "engine". Read only once the pid is alive; no wall clock."""
+    try:
+        parsed = startrecord.parse_record(_read_small(record, startrecord.RECORD_MAX))
+    except OSError:
+        return False
+    if parsed is None or parsed[0] != pid:
+        return False
+    boot = startrecord.boot_id()
+    if boot is None:
+        return False
+    if parsed[2] != boot:
+        return True                                        # no process outlives a reboot
+    ticks = startrecord.start_ticks(pid)
+    return ticks is not None and ticks != parsed[1]
+
+
 def _engine_gone(run_dir: Path) -> bool | None:
     """SAFETY NEXT 187: whether this run's engine is confirmed gone. True: engine.pid names a pid that no process holds
     (kill(pid, 0) says ESRCH: `_pid_alive`), or a live pid whose argv reads and is no engine's (the pid reused after the
@@ -454,6 +476,8 @@ def _engine_gone(run_dir: Path) -> bool | None:
     if pid is None or pid <= 1 or pid in (os.getpid(), os.getppid()):
         return None                                        # SAFETY NEXT 187 b S3: init or this console is never its engine: junk
     if not _pid_alive(pid):
+        return True
+    if _pid_reused(pid, run_dir / "engine.start"):      # csec F8: another process holds the pid now
         return True
     argv = _proc_argv(pid)
     if argv is None:
@@ -1136,6 +1160,7 @@ class ScanManager:
                     threading.Thread(target=self._watch, daemon=True,
                                      args=(req.site, run_id, proc, log_path)).start()
                 raise
+            self._write_start_record(call_paths(self.runs_root, run_id).start, proc.pid)   # csec F8 M1
             self._active = {"site": req.site, "run_id": run_id, "proc": proc}
             threading.Thread(target=self._watch, daemon=True,
                              args=(req.site, run_id, proc, log_path)).start()
@@ -1235,6 +1260,7 @@ class ScanManager:
                 else:
                     threading.Thread(target=self._watch_quickstart, daemon=True, args=(slot,)).start()
                 raise
+            self._write_start_record(paths.start, proc.pid)   # csec F8: marker, record, then the watcher
             # one "last thing that happened" at a time, cleared only once the start has succeeded: a
             # launch that raises and a marker that cannot be written both keep it (6b6e26d re-read NIT)
             self.last_answer = None
@@ -1319,7 +1345,7 @@ class ScanManager:
 
     def _call_files_exist(self, run_id: str) -> bool:
         paths = call_paths(self.runs_root, run_id)
-        return any(os.path.lexists(p) for p in (paths.answer, paths.log, paths.pid))
+        return any(os.path.lexists(p) for p in (paths.answer, paths.log, paths.pid, paths.start))
 
     def _run_id_taken(self, run_id: str) -> bool:
         if self._call_files_exist(run_id):
@@ -1338,18 +1364,30 @@ class ScanManager:
         with os.fdopen(fd, "w") as handle:
             handle.write(f"{pid}\n")
 
+    @staticmethod
+    def _write_start_record(path: Path, pid: int) -> None:
+        """csec F8: the child's start record beside its busy marker, written after the marker and before the watcher
+        thread starts (so /proc/<pid>/stat can only be our unreaped child's). A record that cannot be written is no
+        refusal: logged, and the marker is then told by argv only, as before."""
+        try:
+            startrecord.write_record(path, pid)
+        except (OSError, ValueError) as exc:
+            LOG.warning("start record %s not written (the busy marker is read by argv only): %s", path.name, exc)
+
     def _unlink_own_marker_locked(self, run_id: str, pid: int) -> bool:
         """Take `.quickstart/<run_id>.pid` only while it still names `pid`, the check and the unlink
         under the slot flock (MAJOR-1): another console may have pruned this dead call's marker and
         written its own under the same id. True when the marker was this child's. Without the slot
         flock (SlotBusy, OSError) the marker is left: a dead pid blocks nothing and keeps the id
         taken."""
-        marker = call_paths(self.runs_root, run_id).pid
+        paths = call_paths(self.runs_root, run_id)
+        marker = paths.pid
         try:
             with self._slot_flock():
                 if _read_pid(marker) != pid:
                     return False
                 _unlink(marker)
+                _unlink(paths.start)                       # csec F8 M2: its record goes with it, only when it was its
                 return True
         except (SlotBusy, OSError) as exc:
             LOG.warning("run %s: busy marker left in place: %s", run_id, exc)
@@ -2359,12 +2397,13 @@ class ScanManager:
         a run reading `running` whose engine.pid is a live engine (a CLI run, or one a restart left)."""
         for run_id in _call_ids(self.runs_root / QUICKSTART_DIR):
             self._issued_ids.add(run_id)                   # seen: never this console's id (P3-RUNID-1)
-            pid = _read_pid(call_paths(self.runs_root, run_id).pid)
-            if pid is not None and self._is_engine(pid):
+            paths = call_paths(self.runs_root, run_id)
+            pid = _read_pid(paths.pid)
+            if pid is not None and self._is_engine(pid, record=paths.start):
                 return {"site": self._site_by_pid(run_id, pid), "run_id": run_id, "here": False}
         for run_dir in self._run_dirs():
             pid = _read_pid(run_dir / "engine.pid")
-            if pid is None or not self._is_engine(pid):
+            if pid is None or not self._is_engine(pid, record=run_dir / "engine.start"):
                 continue
             state = self._load(run_dir)
             if state is not None and state.state == "running":
@@ -2372,7 +2411,7 @@ class ScanManager:
         return None
 
     @staticmethod
-    def _engine_identity(pid: int) -> bool | None:
+    def _engine_identity(pid: int, *, record: Path | None) -> bool | None:
         """Whether a live pid is the engine, by the one identity check there is (M5), three ways: True (its argv is the
         engine's), False (a pid recycled after a reboot, or gone), or None (NEXT 468 r1 Minor A: the pid is alive but its
         argv cannot be read — a file that is not ours — so the engine cannot be told from one). None is "cannot tell", and
@@ -2381,8 +2420,11 @@ class ScanManager:
         (`Popen` returns before the kernel lays out argv): it is looked at again a bounded number of times
         (`ENGINE_ARGV_LOOKS`), and then taken as an engine — a start in doubt is refused, never allowed (NEXT 246b). The
         /proc cmdline reader says None on macOS (no procfs), where the end-of-file block binds `_proc_argv` to the kernel's
-        read: an unreadable cmdline falls back to that argv, so the rule sees the engine there too (MF1)."""
+        read: an unreadable cmdline falls back to that argv, so the rule sees the engine there too (MF1). csec F8: `record`,
+        the start record beside the pid file read (None: there is none), proves a reused pid no engine (`_pid_reused`)."""
         if not _pid_alive(pid):
+            return False
+        if record is not None and _pid_reused(pid, record):
             return False
         for look in range(ENGINE_ARGV_LOOKS):
             cmdline = _proc_cmdline(pid)              # one read per look: never args and a second read
@@ -2399,10 +2441,10 @@ class ScanManager:
         return True                        # still mid-exec after the bound: cannot tell, so refuse
 
     @staticmethod
-    def _is_engine(pid: int) -> bool:
+    def _is_engine(pid: int, *, record: Path | None) -> bool:
         """`_engine_identity` as the one-layer callers read it: True only when it is certainly the engine; an
         unreadable argv (None there) is no engine here, as it always was (NEXT 468 r1 Minor A)."""
-        return ScanManager._engine_identity(pid) is True
+        return ScanManager._engine_identity(pid, record=record) is True
 
     def _site_by_pid(self, run_id: str, pid: int | None) -> str | None:
         """The site whose `<run_id>/engine.pid` is that pid (C1: the engine writes its own pid there,
@@ -2468,6 +2510,7 @@ class ScanManager:
         if child_dead:
             _unlink(paths.answer)
             _unlink(paths.pid)
+            _unlink(paths.start)                           # csec F8 M2: never outlives its call
             if site is None and not self._held_or_current(run_id):
                 _unlink(paths.log)
         return site
@@ -2482,15 +2525,19 @@ class ScanManager:
             self._issued_ids.add(run_id)                   # seen or pruned: never issued (P3-RUNID-1)
             if self._held_or_current(run_id):
                 continue
-            pid = _read_pid(call_paths(self.runs_root, run_id).pid)
-            self._settle_call(run_id, child_dead=self._call_is_gone(pid), pid=pid)
+            paths = call_paths(self.runs_root, run_id)
+            pid = _read_pid(paths.pid)
+            self._settle_call(run_id, child_dead=self._call_is_gone(pid, record=paths.start), pid=pid)
 
     @staticmethod
-    def _call_is_gone(pid: int | None) -> bool:
+    def _call_is_gone(pid: int | None, *, record: Path | None) -> bool:
         """Whether a call's child is gone, so its files may be deleted: no marker, a pid that is not
         alive, or a command line that is read and is not an engine. A command line that cannot be
-        read proves nothing, and never leads to a delete (MINOR-2); it still refuses no start (M5)."""
+        read proves nothing, and never leads to a delete (MINOR-2); it still refuses no start (M5). csec F8: a pid its
+        start record proves reused (`_pid_reused`) is gone too."""
         if pid is None or not _pid_alive(pid):
+            return True
+        if record is not None and _pid_reused(pid, record):
             return True
         argv = _proc_argv(pid)
         return argv is not None and not quickstart_launch.is_engine_argv(argv)
@@ -2569,7 +2616,7 @@ class ScanManager:
             return False, unreadable, False
         if pid <= 1 or pid in (os.getpid(), os.getppid()):   # S3: init or this console is never its engine: cannot tell
             return False, False, True
-        identity = ScanManager._engine_identity(pid)
+        identity = ScanManager._engine_identity(pid, record=run_dir / "engine.start")
         return identity is True, False, identity is None
 
     def _mark_stopped(self, run_dir: Path, reason: str) -> bool:

@@ -536,8 +536,8 @@ def test_quick_lists_the_35(naabu):
 def test_standard_lists_its_ai_ports_and_the_35(naabu):
     got = extra_ports(PROFILES["standard"], (), RULES, naabu)
     assert got[:5] == [11434, 7860, 8188, 6274, 6333]
-    assert got[5:43] == common_ports.ports()                       # FIX 1: the common service ports
-    assert set(got[43:]) == SIGNATURE_PORTS and len(got) == 78
+    assert got[5:47] == common_ports.ports()                       # FIX 1: the common service ports (42, item 340)
+    assert set(got[47:]) == SIGNATURE_PORTS and len(got) == 82
 
 
 def test_full_without_naabu_lists_the_35():

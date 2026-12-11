@@ -110,7 +110,8 @@ def test_call_paths(tmp_path):
     paths = call_paths(tmp_path, RUN_ID)
     assert paths == CallPaths(answer=tmp_path / ".quickstart" / f"{RUN_ID}.json",
                               log=tmp_path / ".quickstart" / f"{RUN_ID}.engine.log",
-                              pid=tmp_path / ".quickstart" / f"{RUN_ID}.pid")
+                              pid=tmp_path / ".quickstart" / f"{RUN_ID}.pid",
+                              start=tmp_path / ".quickstart" / f"{RUN_ID}.start")   # csec F8
     assert QUICKSTART_DIR == ".quickstart"
     with pytest.raises(AttributeError):
         paths.answer = tmp_path                                   # frozen
