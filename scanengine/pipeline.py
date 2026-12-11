@@ -583,6 +583,16 @@ def _tiers_on(guard) -> bool:
         return False
 
 
+_UNREAD = object()       # _fragile_gate: a guard without `tier_sources` (not None: the budget checks follow)
+
+
+def _no_plan(record) -> bool:
+    """Whether a guard's tier record says it has no plan: exactly a dict with no `devices` key (Guard.tier_record's
+    {"error": ...}). Anything else (a plan, a `devices` key of any value, a record that is not a dict) is not known to
+    be no plan, so the gate's budget checks follow."""
+    return type(record) is dict and "devices" not in record
+
+
 def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> str | None:
     """NEXT 343 T8 (spec v6 §5.3, §5.4; I5, I17): why the `fragile` stage does not start, or None. In this order, after the
     Stop check, the auto-fragile block and DEPENDS: tiers off (`guard.tiers_on` not exactly True, or it raises) is SHADOW
@@ -590,7 +600,14 @@ def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> 
     budget (or the authorised window) with less left than the phase bound (`_over_budget(minutes*60 + TIER_PHASE_OVERHEAD_S)`, R3-MF-2): the
     guard's plan is capped to leave_alone (narrow-only, audited by the guard) and run.json `fragile` records every device
     left out with why. The reasons `run.budget_skipped` reads carry the budget prefix (review r0 nit 2: a setting that did
-    not read leaves the run partial too, never "done"). Never raises."""
+    not read leaves the run partial too, never "done"). T11 spec review SHOULD-4: a guard given no tier sources (exactly
+    None: a site with no fragile mode, leave-alone, or settings that did not read) has no tier plan and the stage would
+    touch nothing, so it is the stage's own NO_SOURCES skip before any budget is asked: no cap, no record, no budget
+    prefix, the run not made partial. A `tier_sources` that is missing is not None (the budget checks follow as before),
+    and one whose read raises is a budget that cannot be judged (capped, partial; fail closed). Safety review r1 nit 2:
+    the skip also needs the guard to have no plan (`_no_plan` of its tier record); sources gone after a plan was built,
+    or a record that raises or is not a dict without `devices`, go through the budget checks (the cap path). Never
+    raises."""
     from scanengine.stages import fragile
     if not _tiers_on(ctx.guard):
         return fragile.SHADOW
@@ -598,6 +615,11 @@ def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> 
     why: str | None = None
     left_out: str = ""
     try:
+        # SHOULD-4: exactly None only; a missing attribute is not None, and a read that raises is the except below.
+        # Safety review r1 nit 2: and only with no plan (the guard's record a dict without `devices`); a plan built
+        # before the sources went, or a record it cannot read, is narrowed by the budget checks below (fail closed)
+        if getattr(ctx.guard, "tier_sources", _UNREAD) is None and _no_plan(cast(Guard, ctx.guard).tier_record()):
+            return fragile.NO_SOURCES
         minutes = fragile.budget_minutes(ctx)
         if minutes is None:
             # review r0 nit 2: a setting that did not read is a stage left out like a time-budget skip, so the run is
