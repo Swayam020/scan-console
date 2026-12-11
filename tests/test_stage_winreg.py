@@ -315,6 +315,30 @@ def test_a_password_inside_an_argument_skips_before_any_call(run, tmp_path, pw, 
     assert pw not in got.reason and "--" not in got.reason    # the fixed reason names no argument
 
 
+PASSWORD_TOO_SHORT = ("secret file unusable: the password is shorter than 6 characters")
+
+
+def test_a_password_shorter_than_six_characters_skips_with_a_fixed_reason(run, tmp_path):
+    """C1 (MASK-MIN-6-11D): a password of fewer than 6 characters cannot be redacted without
+    mangling audit lines, so the stage skips before any call with one fixed reason, never calling
+    the guard. The hosts list is empty, skipped has one row with ip=None and the fixed reason,
+    and no host counts as a timeout or unknown."""
+    from scanengine.guard import ENV_EXTRA_TOO_SHORT
+    pw = "x8kLm"                                  # 5 characters, won't match any path or arg
+    secret = tmp_path / "cred-short"
+    secret.write_text(pw + "\n", encoding="utf-8")
+    secret.chmod(0o600)
+    plant_ports(run, HOSTS[0])
+    guard = FakeGuard(run, handler=reading(run, {HOSTS[0]: record(HOSTS[0])}))
+    ctx = make_stage(run, guard, creds=creds(secret), eng=engagement(f"{HOSTS[0]}/32"))
+    got = ran(ctx)
+    assert got.state == "skipped" and got.reason == ENV_EXTRA_TOO_SHORT
+    assert got.counts == {} and guard.calls == []
+    written = json.loads((run / "winreg.json").read_text(encoding="utf-8"))
+    assert written == {"hosts": [], "skipped": [{"ip": None, "reason": ENV_EXTRA_TOO_SHORT}]}
+    assert pw not in got.reason                # the fixed reason names no password
+
+
 LAUNCHED = ("resolved-out", "script-path", "interpreter-path")
 
 

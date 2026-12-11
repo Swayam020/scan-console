@@ -524,11 +524,11 @@ def test_a_line_without_the_value_is_written_byte_for_byte_as_before(tmp_path, m
     assert rec == {"run": "run", **record}
 
 
-@pytest.mark.parametrize("value", ["Q", "Qz", "seven7!"])   # in no argument: the argv check stays quiet
+@pytest.mark.parametrize("value", ["Q", "Qz", "five5"])   # in no argument: the argv check stays quiet
 def test_a_value_too_short_to_redact_is_refused_before_anything(tmp_path, monkeypatch, value):
-    """The minimum-length rule: a non-empty value shorter than AUDIT_SECRET_MIN cannot be redacted
-    without mangling every line, so the call carrying it is refused (fixed reason, args as given,
-    nothing started) and the value is never registered for redaction."""
+    """The minimum-length rule (MASK-MIN-6-11D): a non-empty value shorter than 6 characters cannot
+    be redacted without mangling every line, so the call carrying it is refused (fixed reason, args
+    as given, nothing started) and the value is never registered for redaction."""
     ctx = cred_ctx(tmp_path)
     started = spy_popen(monkeypatch)
     g = cred_guard(ctx, tmp_path)

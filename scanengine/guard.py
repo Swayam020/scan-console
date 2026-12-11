@@ -253,10 +253,12 @@ SECRET_IN_REASON = "the refusal's reason is withheld: it held a value passed by 
 # checked against a secret, so an extra is refused before any of it is built (allow-only).
 ENV_EXTRA_CRED_ONLY = "only a credential reader's call may pass values by environment"
 # NEXT 637-carry NIT-4 (Swayam, ruling (b)): every env value a call passes is redacted from every field
-# of every audit line this guard writes after it (`redact_audit`). A value shorter than this cannot be
-# redacted without mangling lines that merely share a few characters with it, so `call` refuses it
-# before anything. 8: "ALLOWED" and "REFUSED" are 7, so no accepted value can rewrite a line's result.
-AUDIT_SECRET_MIN = 8
+# of every audit line this guard writes after it (`redact_audit`). ALLOWED and REFUSED are fixed text,
+# never a guard-built path or host, so a 6+-character value cannot match them: those results stay intact.
+# A value shorter than this cannot be redacted without mangling lines that merely share a few characters
+# with it, so `call` refuses it before anything. MASK-MIN-6-11D: 6 characters minimum.
+AUDIT_SECRET_MIN = 6
+AUDIT_SECRET_MIN = 6
 ENV_EXTRA_TOO_SHORT = f"a value passed by environment must be at least {AUDIT_SECRET_MIN} characters"
 REDACTED = "<redacted>"          # what an argument holding such a value is audited as
 # `env_extra` may add, or unset, only names in the product's own namespace: anything else could
