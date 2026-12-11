@@ -86,7 +86,6 @@ UNEXPLAINED = "no tier plan: the guard was given no tier sources and the run's f
 LIGHT = "light reads"                   # the light step's name in the record (T10's report reads it)
 TEXT_CAP = 255                          # a banner or Server header kept in the record, at most (T10 scrubs it again)
 EC_BITS = {"P-256": 256, "P-384": 384, "P-521": 521}
-CAP_FAILED = "the cap to leave_alone failed ({kind}): the tiers shown are the plan's uncapped ones; no device was touched"
 RECORD = "fragile_record"               # the counts key the pipeline moves to run.json `fragile` (it is no count)
 _clock = time.monotonic                 # the phase budget's clock (tests replace it)
 
@@ -136,13 +135,13 @@ def _nuclei_slots(ctx) -> int:
 
 
 def cap(guard) -> str | None:
-    """Narrow-only: every device leave_alone from now on (Guard.cap_tiers, audited by the guard); a guard with no such
-    door, or one that raises, changes nothing (no door is called after a skip anyway). Lane r1 sfh NIT-1: returns None,
-    or CAP_FAILED with the error's type for the caller to record (never silent)."""
+    """Narrow-only: every device leave_alone from now on (Guard.cap_tiers, audited by the guard). None when it was asked;
+    a guard with no such door, or one that raises, changes nothing (no door is called after a skip anyway) and gives the
+    exception's type name, which the caller records as `cap_failed` (SFH-9D ST1: the type only, never its text)."""
     try:
         guard.cap_tiers(LEAVE_ALONE)
     except Exception as exc:  # broad: fail closed: a cap that raises changes nothing; no door is called after a skip
-        return CAP_FAILED.format(kind=type(exc).__name__)
+        return type(exc).__name__
     return None
 
 
@@ -522,8 +521,8 @@ def run(ctx) -> StageResult:
         return StageResult("skipped", reason=SHADOW)
     minutes = budget_minutes(ctx)
     if minutes is None:
-        capped = cap(guard)
-        return StageResult("skipped", reason=BAD_BUDGET if capped is None else f"{BAD_BUDGET} ({capped})")
+        failed = cap(guard)
+        return StageResult("skipped", {"cap_failed": failed} if failed else {}, BAD_BUDGET)
     if getattr(guard, "tier_sources", None) is None:
         return StageResult("skipped", reason=NO_SOURCES)
     record = guard.tier_record()
@@ -599,11 +598,12 @@ def _phases(ph: _Phase, todo: list, n: int) -> str | None:
 
 
 def _counts(guard, devices: list, ph: _Phase, minutes: int) -> dict:
+    unreadable = None
     try:
         final = guard.tier_record()
         now = {tuple(d["ips"]): d for d in final.get("devices", [])} if isinstance(final, dict) else {}
-    except Exception:  # broad: fail closed: a plan record it cannot read leaves each device's own tier and why
-        now = {}
+    except Exception as exc:  # broad: fail closed: a plan record it cannot read leaves each device's own tier and why
+        now, unreadable = {}, f"tier record unreadable ({type(exc).__name__})"     # SFH-9D ST2: the record says so
     out = []
     for d in devices:
         e = now.get(d.ips) or {}
@@ -624,6 +624,8 @@ def _counts(guard, devices: list, ph: _Phase, minutes: int) -> dict:
     if ph.entries_asked:
         counts["tier_templates"] = len(ph.entries) if ph.entries is not None else ph.entries_error
     counts[RECORD] = {"budget_minutes": minutes, "devices": out}
+    if unreadable:
+        counts[RECORD]["error"] = unreadable
     return counts
 
 

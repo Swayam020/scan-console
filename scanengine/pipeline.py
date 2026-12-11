@@ -641,10 +641,10 @@ def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> 
         why = f"{BUDGET_REASON}: {left_out}"     # review r0 nit 2: partial, not "done", for the same reason
     if why is None:
         return None
-    capped = fragile.cap(ctx.guard)
+    cap_failed = fragile.cap(ctx.guard)
     state.fragile = fragile.left_out(ctx.guard, left_out, minutes)
-    if capped is not None:                  # lane r1 sfh NIT-1: a cap that failed is recorded beside the devices
-        state.fragile["cap_error"] = capped
+    if cap_failed:                              # SFH-9D ST1: a cap that raised is recorded (its type only), not swallowed
+        state.fragile["cap_failed"] = cap_failed
     _plan_copy_now(state, ctx)
     return "skipped", why
 

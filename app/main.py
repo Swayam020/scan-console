@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.console import APP_DIR, Console, console, make_templates
-from app.security import BasicPassword, LocalOnly, ReadOnlyLan
+from app.security import BasicPassword, FrameRefusal, LocalOnly, ReadOnlyLan
 from app.web_analyst import router as analyst_router
 from app.web_brand import router as brand_router
 from app.web_runs import router as runs_router
@@ -51,6 +51,15 @@ def make_manager(runs_root: Path, launcher, clock: Callable[[], datetime], *,
     return ScanManager(runs_root, **kwargs)
 
 
+class FrameRefusedApp(FastAPI):
+    """FastAPI whose whole middleware stack sits inside `FrameRefusal` (csec-f1): outside every add_middleware layer, so
+    LocalOnly's, BasicPassword's and ReadOnlyLan's own refusals carry it, and outside Starlette's ServerErrorMiddleware,
+    so even a bare 500 does."""
+
+    def build_middleware_stack(self):
+        return FrameRefusal(super().build_middleware_stack())
+
+
 class RevalidatedStatic(StaticFiles):
     """StaticFiles that always make the browser revalidate (Cache-Control: no-cache): the etag keeps the
     reply a cheap 304, and an upgraded console never runs the old UI code from a heuristic cache."""
@@ -75,7 +84,7 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
     readonly = lan_addr is not None
     # no FastAPI docs or schema endpoints: the console is a UI, not a published API
     # (NEXT 466b). docs_url/redoc_url were already off; openapi_url is the route itself.
-    app = FastAPI(title="Scan console", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FrameRefusedApp(title="Scan console", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.console = Console(runs_root, sites_root, manager, make_templates(),
                                 readonly=readonly)
     app.state.manager = manager

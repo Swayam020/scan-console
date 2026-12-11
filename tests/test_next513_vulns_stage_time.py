@@ -322,9 +322,10 @@ def test_prestart_and_cli_estimates_never_ask_for_vulns(monkeypatch):
     assert set(bound) == {"ports_estimate_targets", "ports_estimate_profile", "ports_estimate_basis",
                           "ports_estimate_max_s", "ports_estimate_max", "ports_s_per_device",
                           "ports_estimate_floor"}
-    assert bound["ports_estimate_max_s"] == 336 and bound["ports_estimate_targets"] == 253
+    # 340: 82 extra ports (78 + 33060/1716/7680/9993): ceil(253 * (1000 + 82) / 1000 + 253 * 0.25) = ceil(336.996)
+    assert bound["ports_estimate_max_s"] == 337 and bound["ports_estimate_targets"] == 253
     assert keys["discover_estimate_s"] == 39 and keys["discover_estimate"] == "39 s"
-    assert keys["ports_estimate_max_s"] == 336 and keys["ports_s_per_device"] == 1
+    assert keys["ports_estimate_max_s"] == 337 and keys["ports_s_per_device"] == 1
 
 
 def test_authorisation_screen_never_asks_for_vulns(tmp_path, monkeypatch):

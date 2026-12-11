@@ -5,6 +5,8 @@
 # As of 2026-12-04 every date here was checked against its source page by the laptop's research note R20
 # (research/notes/R20-eol-dates.md, approved 4 Dec 2026): the four products below read `verified: true`
 # (Kubernetes, VMware ESXi, nginx, Apache HTTP Server).
+# MariaDB (NEXT 564) is `verified: false`: its dates are written from the MariaDB maintenance policy
+# (https://mariadb.org/about/#maintenance-policy) and the laptop must verify them (R20 style) before load() reads the row.
 # This file is pinned in git, dated here, and never fetched: no scan, rebuild or update reads anything from the network
 # for it. A new or changed date is a reviewed commit.
 #
@@ -76,3 +78,27 @@ products:
     cycles:
       "2.0": 2013-07-10
       "2.2": 2017-07-11
+  mariadb:
+    name: MariaDB
+    match: {nmap_product: [MariaDB]}      # nmap's "MySQL 5.5.5-10.3.39-MariaDB-..." read is mapped in eol.py (MARIADB_VERSION)
+    ends: end-of-life
+    source: https://mariadb.org/about/#maintenance-policy
+    verified: false
+    cycles:
+      "5.5": 2020-04-11
+      "10.0": 2019-03-31
+      "10.1": 2020-10-17
+      "10.2": 2022-05-23
+      "10.3": 2023-05-25
+      "10.4": 2024-06-18
+      "10.5": 2025-06-24
+      "10.6": 2026-07-06
+      "10.7": 2023-02-09
+      "10.8": 2023-05-20
+      "10.9": 2023-08-22
+      "10.10": 2023-11-17
+      "11.0": 2024-06-07
+      "11.1": 2024-08-21
+      "11.2": 2024-11-21
+      "11.3": 2025-02-23
+      # 11.5-11.7 (short-term, past their end) left for the laptop R-note to add with checked dates (564a r1 nit 2)

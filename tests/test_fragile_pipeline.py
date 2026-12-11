@@ -428,6 +428,7 @@ def test_a_budget_setting_it_cannot_read_skips_and_caps(tmp_path, monkeypatch):
     # review r0 nit 2: a setting that did not read leaves the run partial, named on the report cover, like a skip
     assert "fragile" in budget_skipped(state) and "fragile (time budget)" in left_out_labels(state.stages)
     assert state.state == "partial"
+    assert "cap_failed" not in state.fragile                     # SFH-9D ST1: a cap that worked records no failure
 
 
 def test_a_tiers_on_that_raises_is_off(tmp_path, monkeypatch):
@@ -465,21 +466,17 @@ def test_a_failed_cap_changes_nothing_else(tmp_path, monkeypatch):
     monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
     g = make_guard(tmp_path)
 
+    class CapBug(RuntimeError):
+        pass
+
     def boom(max_tier):
-        raise RuntimeError("cap bug")
+        raise CapBug("cap bug at /secret/path")
     monkeypatch.setattr(g, "cap_tiers", boom)
     state, _ = run(tmp_path, g, budget_s=399)
     assert state.stages["fragile"].state == "skipped" and state.stages["wazuh"].state == "done"
-    # lane r1 sfh NIT-1: the failed cap is recorded beside the devices left out (their tiers are the uncapped plan's)
-    assert state.fragile["cap_error"] == fragile.CAP_FAILED.format(kind="RuntimeError")
-    assert state.fragile["devices"] and state.state == "partial"
-
-
-def test_a_cap_that_works_records_no_cap_error(tmp_path, monkeypatch):
-    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
-    g = make_guard(tmp_path)
-    state, _ = run(tmp_path, g, budget_s=399)
-    assert state.stages["fragile"].state == "skipped" and "cap_error" not in state.fragile
+    # SFH-9D ST1: the left-out record says the cap failed, by the exception's type only (never its text)
+    assert state.fragile["cap_failed"] == "CapBug" and isinstance(state.fragile.get("devices"), list)
+    assert "secret" not in json.dumps(state.fragile)
 
 
 # --- the stage live (fake wire), its record ---------------------------------------------------------------------------------
