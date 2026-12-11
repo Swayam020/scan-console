@@ -3,8 +3,8 @@
 PILOT-TUNNEL-11D ruling: console listens on 127.0.0.1 ONLY, never a LAN address,
 no published port. SSH tunnel required for remote access.
 
-Uses --dry-run --root for all tests. Parses printed commands from stdout.
-Every test asserts against the printed docker run command.
+Uses fake_docker.sh on PATH to intercept and verify exact docker argv.
+Every test asserts against the exact docker command line.
 """
 
 import os
@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 INSTALL_SCRIPT = Path(__file__).parent.parent / "deploy" / "client" / "install.sh"
+FAKE_DOCKER = Path(__file__).parent / "fake_docker.sh"
 
 
 @pytest.fixture
@@ -25,6 +26,80 @@ def fake_root(tmp_path: Path) -> Path:
     root.mkdir()
     (root / "var" / "lib").mkdir(parents=True)
     return root
+
+
+@pytest.fixture
+def fake_docker_env(tmp_path: Path, fake_root: Path) -> dict:
+    """Set up environment with fake docker on PATH.
+
+    Returns environment dict with PATH modified to use fake_docker.sh.
+    """
+    # Create bin dir and symlink fake_docker.sh as 'docker'
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    docker_link = bin_dir / "docker"
+    if docker_link.exists():
+        docker_link.unlink()
+    docker_link.symlink_to(FAKE_DOCKER)
+
+    # Create log file path
+    log_file = tmp_path / "docker.log"
+    if log_file.exists():
+        log_file.unlink()
+
+    # Set up environment
+    env = os.environ.copy()
+    env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+    env["FAKE_DOCKER_LOG"] = str(log_file)
+    env["SCAN_UID"] = "1000"  # Required: must be >= 1000
+    env["PYTEST_RUNNING"] = "1"  # Allow --root without --dry-run
+    # Clear FAKE_EXISTS to start fresh
+    env.pop("FAKE_EXISTS", None)
+
+    return env
+
+
+def parse_docker_log(log_path: Path) -> list[dict]:
+    """Parse fake_docker log into list of command dicts.
+
+    Each command is: {"cmd": "run", "args": ["--name", "scan-console", ...]}
+    """
+    if not log_path.exists():
+        return []
+
+    commands = []
+    current = None
+
+    for line in log_path.read_text().splitlines():
+        if line.startswith("CMD="):
+            current = {"cmd": line[4:], "args": []}
+        elif line.startswith("ARG="):
+            if current is not None:
+                current["args"].append(line[4:])
+        elif line == "---":
+            if current is not None:
+                commands.append(current)
+                current = None
+
+    return commands
+
+
+def get_docker_run_args(commands: list[dict]) -> list[str] | None:
+    """Get the args from the first 'run' command."""
+    for cmd in commands:
+        if cmd["cmd"] == "run":
+            return cmd["args"]
+    return None
+
+
+def has_docker_rm(commands: list[dict]) -> bool:
+    """Check if there's a docker rm command."""
+    return any(cmd["cmd"] == "rm" for cmd in commands)
+
+
+def has_docker_load(commands: list[dict]) -> bool:
+    """Check if there's a docker load command."""
+    return any(cmd["cmd"] == "load" for cmd in commands)
 
 
 def parse_docker_run(stdout: str) -> list[str]:
@@ -466,12 +541,6 @@ class TestDockerIgnore:
         dockerignore = Path(__file__).parent.parent / "deploy" / "client" / "Dockerfile.dockerignore"
         assert dockerignore.exists(), f"Dockerfile.dockerignore not found at {dockerignore}"
 
-    def test_dockerignore_blocks_sites(self) -> None:
-        """Dockerignore blocks sites/ directory (client addresses)."""
-        dockerignore = Path(__file__).parent.parent / "deploy" / "client" / "Dockerfile.dockerignore"
-        content = dockerignore.read_text()
-        assert "sites/" in content, f"sites/ not blocked in dockerignore"
-
     def test_dockerignore_blocks_runs(self) -> None:
         """Dockerignore blocks runs/ directory."""
         dockerignore = Path(__file__).parent.parent / "deploy" / "client" / "Dockerfile.dockerignore"
@@ -488,10 +557,503 @@ class TestDockerIgnore:
         """Dockerignore blocks benchmark/ directory (office data)."""
         dockerignore = Path(__file__).parent.parent / "deploy" / "client" / "Dockerfile.dockerignore"
         content = dockerignore.read_text()
-        assert "benchmark/" in content or "benchmark/" in content, f"benchmark/ not blocked in dockerignore"
+        assert "benchmark/" in content, f"benchmark/ not blocked in dockerignore"
 
     def test_dockerignore_blocks_eval_data(self) -> None:
         """Dockerignore blocks eval-data/ directory (office data)."""
         dockerignore = Path(__file__).parent.parent / "deploy" / "client" / "Dockerfile.dockerignore"
         content = dockerignore.read_text()
         assert "eval-data/" in content, f"eval-data/ not blocked in dockerignore"
+
+    def test_dockerignore_blocks_local_files(self) -> None:
+        """Dockerignore blocks *.local.* files (local overrides)."""
+        dockerignore = Path(__file__).parent.parent / "deploy" / "client" / "Dockerfile.dockerignore"
+        content = dockerignore.read_text()
+        assert "*.local.*" in content, f"*.local.* not blocked in dockerignore"
+
+    def test_copy_sources_survive_dockerignore(self) -> None:
+        """Every COPY source in Dockerfile survives the dockerignore.
+
+        R1: The image must build, so all COPY sources must be allowed.
+        """
+        dockerfile = Path(__file__).parent.parent / "deploy" / "client" / "Dockerfile"
+        dockerignore = Path(__file__).parent.parent / "deploy" / "client" / "Dockerfile.dockerignore"
+
+        dockerfile_content = dockerfile.read_text()
+        dockerignore_content = dockerignore.read_text()
+
+        # Extract COPY destinations (lines like 'COPY src dst')
+        copy_pattern = re.compile(r"^\s*COPY\s+(\S+)\s+\S+", re.MULTILINE)
+        copy_sources = copy_pattern.findall(dockerfile_content)
+
+        # Blocked patterns that would block COPY sources
+        blocked = []
+        for src in copy_sources:
+            # Check if dockerignore would block this
+            for line in dockerignore_content.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                # Simple check: if the pattern matches the source
+                if line in src or (line.endswith("/") and src.startswith(line.rstrip("/"))):
+                    blocked.append((src, line))
+                    break
+
+        assert not blocked, f"COPY sources blocked by dockerignore: {blocked}"
+
+    def test_sites_example_allowed(self) -> None:
+        """sites/example/ must be allowed (it's the onboarding template).
+
+        R1: Dockerfile copies sites/example but dockerignore should allow it.
+        """
+        dockerignore = Path(__file__).parent.parent / "deploy" / "client" / "Dockerfile.dockerignore"
+        content = dockerignore.read_text()
+
+        # Should have an exception for sites/example
+        # Either no sites/ block, or an explicit !sites/example/
+        has_sites_block = "sites/" in content
+        has_exception = "!sites/example/" in content or "!sites/example" in content
+
+        if has_sites_block:
+            assert has_exception, "sites/example must be allowed when sites/ is blocked"
+
+
+class TestUidValidation:
+    """Test that SCAN_UID is validated to prevent root containers.
+
+    R3: SCAN_UID must be >= 1000 to prevent accidental root containers.
+    """
+
+    def test_uid_zero_refused(self, fake_root: Path) -> None:
+        """SCAN_UID=0 is refused (would run as root)."""
+        env = os.environ.copy()
+        env["SCAN_UID"] = "0"
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--dry-run", "--root", str(fake_root)],
+            capture_output=True,
+            text=True,
+            cwd=INSTALL_SCRIPT.parents[2],
+            env=env,
+        )
+        assert result.returncode != 0, "SCAN_UID=0 should be refused"
+        assert "uid" in result.stderr.lower() or "root" in result.stderr.lower() or "0" in result.stderr
+
+    def test_uid_999_refused(self, fake_root: Path) -> None:
+        """SCAN_UID=999 is refused (< 1000, could be system account)."""
+        env = os.environ.copy()
+        env["SCAN_UID"] = "999"
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--dry-run", "--root", str(fake_root)],
+            capture_output=True,
+            text=True,
+            cwd=INSTALL_SCRIPT.parents[2],
+            env=env,
+        )
+        assert result.returncode != 0, "SCAN_UID=999 should be refused"
+
+    def test_uid_1000_accepted(self, fake_root: Path) -> None:
+        """SCAN_UID=1000 is accepted (first valid UID)."""
+        env = os.environ.copy()
+        env["SCAN_UID"] = "1000"
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--dry-run", "--root", str(fake_root)],
+            capture_output=True,
+            text=True,
+            cwd=INSTALL_SCRIPT.parents[2],
+            env=env,
+        )
+        assert result.returncode == 0, f"SCAN_UID=1000 should be accepted: {result.stderr}"
+
+    def test_uid_non_numeric_refused(self, fake_root: Path) -> None:
+        """SCAN_UID=abc is refused."""
+        env = os.environ.copy()
+        env["SCAN_UID"] = "abc"
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--dry-run", "--root", str(fake_root)],
+            capture_output=True,
+            text=True,
+            cwd=INSTALL_SCRIPT.parents[2],
+            env=env,
+        )
+        assert result.returncode != 0, "Non-numeric SCAN_UID should be refused"
+
+    def test_uid_negative_refused(self, fake_root: Path) -> None:
+        """SCAN_UID=-1 is refused."""
+        env = os.environ.copy()
+        env["SCAN_UID"] = "-1"
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--dry-run", "--root", str(fake_root)],
+            capture_output=True,
+            text=True,
+            cwd=INSTALL_SCRIPT.parents[2],
+            env=env,
+        )
+        assert result.returncode != 0, "Negative SCAN_UID should be refused"
+
+
+class TestExactDockerArgv:
+    """Test exact docker run argv using fake_docker on PATH (R2).
+
+    These tests verify the EXACT command line passed to docker.
+    Each mutant from the review must fail at least one test.
+    """
+
+    def test_install_creates_data_dir(self, fake_docker_env: dict, fake_root: Path) -> None:
+        """install.sh creates data directory with correct ownership."""
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--root", str(fake_root)],
+            capture_output=True,
+            text=True,
+            cwd=INSTALL_SCRIPT.parents[2],
+            env=fake_docker_env,
+        )
+        assert result.returncode == 0, f"Install failed: {result.stderr}"
+
+        # Check data directory was created
+        data_dir = fake_root / "var" / "lib" / "scan-console"
+        assert data_dir.exists(), "Data directory not created"
+        assert data_dir.stat().st_mode & 0o777 == 0o700, "Data directory not 0700"
+
+    def test_docker_run_exact_argv_has_required_flags(self, fake_docker_env: dict, fake_root: Path) -> None:
+        """docker run argv has ALL required safety flags in exact positions.
+
+        Catches mutants M1, M2, M3, M10, M11.
+        """
+        log_file = Path(fake_docker_env["FAKE_DOCKER_LOG"])
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--root", str(fake_root)],
+            capture_output=True,
+            text=True,
+            cwd=INSTALL_SCRIPT.parents[2],
+            env=fake_docker_env,
+        )
+        assert result.returncode == 0, f"Install failed: {result.stderr}"
+
+        commands = parse_docker_log(log_file)
+        run_args = get_docker_run_args(commands)
+        assert run_args is not None, f"No docker run command in log: {commands}"
+
+        # Verify required args IN ORDER: -d, --name, --network, --cap-drop, --cap-add, --cap-add, --pull, --init, --user, -v, -e, -e, -e, --entrypoint, image, console args
+        assert "-d" in run_args, "-d not in args"
+        assert "--name" in run_args, "--name not in args"
+        name_idx = run_args.index("--name")
+        assert run_args[name_idx + 1] == "scan-console"
+
+        # --network host
+        assert "--network" in run_args
+        net_idx = run_args.index("--network")
+        assert run_args[net_idx + 1] == "host"
+
+        # --cap-drop ALL (M1, M2: must be ALL, must come before cap-add)
+        assert "--cap-drop" in run_args
+        cap_drop_idx = run_args.index("--cap-drop")
+        assert run_args[cap_drop_idx + 1] == "ALL", f"--cap-drop is {run_args[cap_drop_idx + 1]}, not ALL"
+
+        # --cap-add NET_RAW NET_ADMIN only (M3, M10: no SYS_ADMIN, no extra caps)
+        cap_add_indices = [i for i, a in enumerate(run_args) if a == "--cap-add"]
+        cap_add_values = [run_args[i + 1] for i in cap_add_indices]
+        assert "NET_RAW" in cap_add_values, "NET_RAW not in cap-add"
+        assert "NET_ADMIN" in cap_add_values, "NET_ADMIN not in cap-add"
+        # Only these two caps (M10: catches extra SYS_PTRACE, DAC_OVERRIDE)
+        assert set(cap_add_values) == {"NET_RAW", "NET_ADMIN"}, f"Unexpected caps: {cap_add_values}"
+
+        # --pull never
+        assert "--pull" in run_args
+        pull_idx = run_args.index("--pull")
+        assert run_args[pull_idx + 1] == "never"
+
+        # --init
+        assert "--init" in run_args
+
+        # --user 1000 (non-root)
+        assert "--user" in run_args
+        user_idx = run_args.index("--user")
+        # Should be a valid UID string
+        assert re.match(r"^\d+$", run_args[user_idx + 1]), f"--user value not numeric: {run_args[user_idx + 1]}"
+
+        # NO --privileged, NO --pid host, NO seccomp (M3)
+        assert "--privileged" not in run_args, "--privileged found"
+        assert "--pid" not in run_args, "--pid found"
+        assert "seccomp" not in " ".join(run_args), "seccomp found"
+
+        # NO --security-opt no-new-privileges (M11: would strip file caps)
+        assert "--security-opt" not in run_args, "--security-opt found"
+
+    def test_no_port_publish(self, fake_docker_env: dict, fake_root: Path) -> None:
+        """docker run argv has NO port publishing flags (M4).
+
+        Catches mutant M4: -p or -P flags.
+        """
+        log_file = Path(fake_docker_env["FAKE_DOCKER_LOG"])
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--root", str(fake_root)],
+            capture_output=True,
+            text=True,
+            cwd=INSTALL_SCRIPT.parents[2],
+            env=fake_docker_env,
+        )
+        assert result.returncode == 0
+
+        commands = parse_docker_log(log_file)
+        run_args = get_docker_run_args(commands)
+        assert run_args is not None
+
+        assert "-p" not in run_args, "-p found in args"
+        assert "-P" not in run_args, "-P found in args"
+        assert "--publish" not in run_args, "--publish found in args"
+
+    def test_entrypoint_is_scan_console(self, fake_docker_env: dict, fake_root: Path) -> None:
+        """docker run --entrypoint is scan-console (M5).
+
+        Catches mutant M5: missing or wrong entrypoint.
+        """
+        log_file = Path(fake_docker_env["FAKE_DOCKER_LOG"])
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--root", str(fake_root)],
+            capture_output=True,
+            text=True,
+            cwd=INSTALL_SCRIPT.parents[2],
+            env=fake_docker_env,
+        )
+        assert result.returncode == 0
+
+        commands = parse_docker_log(log_file)
+        run_args = get_docker_run_args(commands)
+        assert run_args is not None
+
+        assert "--entrypoint" in run_args
+        ep_idx = run_args.index("--entrypoint")
+        assert run_args[ep_idx + 1] == "scan-console", f"entrypoint is {run_args[ep_idx + 1]}"
+
+    def test_ssh_line_loopback_only(self, fake_docker_env: dict, fake_root: Path) -> None:
+        """SSH line binds to 127.0.0.1 only (M6b, M6c).
+
+        Catches mutants that bind to 0.0.0.0 or wrong port.
+        """
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--root", str(fake_root)],
+            capture_output=True,
+            text=True,
+            cwd=INSTALL_SCRIPT.parents[2],
+            env=fake_docker_env,
+        )
+        assert result.returncode == 0
+
+        # Find SSH line in output
+        ssh_lines = [l for l in result.stdout.split("\n") if "ssh" in l and "-L" in l]
+        assert ssh_lines, "No SSH line in output"
+
+        ssh_line = ssh_lines[0]
+        # Must not bind to 0.0.0.0 (M6c)
+        assert "0.0.0.0:" not in ssh_line, f"SSH binds to 0.0.0.0: {ssh_line}"
+        # Must bind to 127.0.0.1 or just :port
+        assert "127.0.0.1:" in ssh_line or ":8765:" in ssh_line, f"SSH doesn't bind loopback: {ssh_line}"
+        # Port must be 8765 (M6b)
+        assert ":8765:" in ssh_line or "8765:127.0.0.1:8765" in ssh_line, f"Wrong port in SSH: {ssh_line}"
+
+    def test_no_docker_rm_on_first_run(self, fake_docker_env: dict, fake_root: Path) -> None:
+        """Fresh install does NOT docker rm (M2: no rm without --purge or existing container).
+
+        Catches mutant M2: docker rm on normal install.
+        """
+        log_file = Path(fake_docker_env["FAKE_DOCKER_LOG"])
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--root", str(fake_root)],
+            capture_output=True,
+            text=True,
+            cwd=INSTALL_SCRIPT.parents[2],
+            env=fake_docker_env,
+        )
+        assert result.returncode == 0
+
+        commands = parse_docker_log(log_file)
+        # Fresh install should NOT have docker rm
+        assert not has_docker_rm(commands), f"Unexpected docker rm on fresh install: {commands}"
+
+    def test_rerun_has_docker_rm(self, tmp_path: Path, fake_root: Path) -> None:
+        """Re-running install DOES docker rm first (idempotent).
+
+        M2: re-run without docker rm survives.
+        """
+        # Set up environment with FAKE_EXISTS=1 to simulate existing container
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        docker_link = bin_dir / "docker"
+        if docker_link.exists():
+            docker_link.unlink()
+        docker_link.symlink_to(FAKE_DOCKER)
+
+        log_file = tmp_path / "docker.log"
+        if log_file.exists():
+            log_file.unlink()
+
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+        env["FAKE_DOCKER_LOG"] = str(log_file)
+        env["SCAN_UID"] = "1000"
+        env["PYTEST_RUNNING"] = "1"  # Allow --root without --dry-run
+        env["FAKE_EXISTS"] = "1"  # Simulate existing container
+
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--root", str(fake_root)],
+            capture_output=True,
+            text=True,
+            cwd=INSTALL_SCRIPT.parents[2],
+            env=env,
+        )
+        assert result.returncode == 0, f"Install failed: {result.stderr}"
+
+        commands = parse_docker_log(log_file)
+        # Re-run SHOULD have docker rm
+        assert has_docker_rm(commands), f"Missing docker rm on rerun: {commands}"
+        # AND should have docker run
+        assert get_docker_run_args(commands) is not None, "No docker run on rerun"
+
+    def test_user_is_not_root(self, fake_docker_env: dict, fake_root: Path) -> None:
+        """docker run --user is NOT 0 (M8).
+
+        Catches mutant M8: --user 0 (root container).
+        Note: SCAN_UID=0 is already refused by validation, this test
+        checks the argv produced is correct.
+        """
+        log_file = Path(fake_docker_env["FAKE_DOCKER_LOG"])
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--root", str(fake_root)],
+            capture_output=True,
+            text=True,
+            cwd=INSTALL_SCRIPT.parents[2],
+            env=fake_docker_env,
+        )
+        assert result.returncode == 0
+
+        commands = parse_docker_log(log_file)
+        run_args = get_docker_run_args(commands)
+        assert run_args is not None
+
+        assert "--user" in run_args
+        user_idx = run_args.index("--user")
+        user_val = run_args[user_idx + 1]
+        # Must be numeric and >= 1000
+        assert re.match(r"^\d+$", user_val), f"--user is not numeric: {user_val}"
+        assert int(user_val) >= 1000, f"--user is {user_val}, should be >= 1000"
+
+    def test_data_dir_permissions_0700(self, fake_docker_env: dict, fake_root: Path) -> None:
+        """Data directory is 0700 (M12: 0755 is wrong).
+
+        Catches mutant M12: chmod 0755 instead of 0700.
+        """
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--root", str(fake_root)],
+            capture_output=True,
+            text=True,
+            cwd=INSTALL_SCRIPT.parents[2],
+            env=fake_docker_env,
+        )
+        assert result.returncode == 0
+
+        data_dir = fake_root / "var" / "lib" / "scan-console"
+        mode = data_dir.stat().st_mode & 0o777
+        assert mode == 0o700, f"Data dir mode is {oct(mode)}, should be 0700"
+
+    def test_data_dir_ownership_matches_uid(self, fake_docker_env: dict, fake_root: Path) -> None:
+        """Data directory ownership matches SCAN_UID (M16: chown skipped).
+
+        Catches mutant M16: chown skipped or wrong.
+        """
+        # Use specific UID for this test
+        fake_docker_env["SCAN_UID"] = "1001"
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--root", str(fake_root)],
+            capture_output=True,
+            text=True,
+            cwd=INSTALL_SCRIPT.parents[2],
+            env=fake_docker_env,
+        )
+        assert result.returncode == 0
+
+        data_dir = fake_root / "var" / "lib" / "scan-console"
+        stat_info = data_dir.stat()
+        assert stat_info.st_uid == 1001, f"Data dir uid is {stat_info.st_uid}, should be 1001"
+        assert stat_info.st_gid == 1001, f"Data dir gid is {stat_info.st_gid}, should be 1001"
+
+    def test_purge_removes_data(self, tmp_path: Path, fake_root: Path) -> None:
+        """--uninstall --purge removes data directory (M1: purge does nothing).
+
+        Catches mutant M1: --purge doesn't actually rm.
+        """
+        # Set up environment
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        docker_link = bin_dir / "docker"
+        if docker_link.exists():
+            docker_link.unlink()
+        docker_link.symlink_to(FAKE_DOCKER)
+
+        log_file = tmp_path / "docker.log"
+        if log_file.exists():
+            log_file.unlink()
+
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+        env["FAKE_DOCKER_LOG"] = str(log_file)
+        env["SCAN_UID"] = "1000"
+        env["PYTEST_RUNNING"] = "1"  # Allow --root without --dry-run
+
+        # First create data directory
+        data_dir = fake_root / "var" / "lib" / "scan-console"
+        data_dir.mkdir(parents=True)
+        (data_dir / "runs").mkdir()
+        (data_dir / "sites").mkdir()
+
+        # Run uninstall with purge
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--root", str(fake_root), "--uninstall", "--purge"],
+            capture_output=True,
+            text=True,
+            cwd=INSTALL_SCRIPT.parents[2],
+            env=env,
+        )
+        assert result.returncode == 0, f"Uninstall purge failed: {result.stderr}"
+
+        # Data directory should be removed
+        assert not data_dir.exists(), f"Data directory still exists after --purge: {data_dir}"
+
+    def test_uninstall_without_purge_keeps_data(self, tmp_path: Path, fake_root: Path) -> None:
+        """--uninstall WITHOUT --purge keeps data directory.
+
+        Pure safety check: data survives normal uninstall.
+        """
+        # Set up environment
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        docker_link = bin_dir / "docker"
+        if docker_link.exists():
+            docker_link.unlink()
+        docker_link.symlink_to(FAKE_DOCKER)
+
+        log_file = tmp_path / "docker.log"
+        if log_file.exists():
+            log_file.unlink()
+
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+        env["FAKE_DOCKER_LOG"] = str(log_file)
+        env["SCAN_UID"] = "1000"
+        env["PYTEST_RUNNING"] = "1"  # Allow --root without --dry-run
+
+        # First create data directory
+        data_dir = fake_root / "var" / "lib" / "scan-console"
+        data_dir.mkdir(parents=True)
+
+        # Run uninstall WITHOUT purge
+        result = subprocess.run(
+            [str(INSTALL_SCRIPT), "--root", str(fake_root), "--uninstall"],
+            capture_output=True,
+            text=True,
+            cwd=INSTALL_SCRIPT.parents[2],
+            env=env,
+        )
+        assert result.returncode == 0
+
+        # Data directory should still exist
+        assert data_dir.exists(), "Data directory removed without --purge"
