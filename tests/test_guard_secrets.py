@@ -594,3 +594,43 @@ def test_fake_guard_and_the_real_guard_agree_on_the_env_gates_for_every_tool(tmp
             assert outcomes[0] in (outcomes[1], "other")   # the real one may refuse later, in its vet
         else:                                        # the CredGrammar gate comes before the length rule
             assert outcomes == [cred_only(), cred_only()]
+
+
+def test_a_refused_fixed_result_word_is_not_redacted_from_later_audit_lines(tmp_path, monkeypatch):
+    """X3: after refusing a password that matches a fixed result word, later audit lines still
+    show the actual ALLOWED or REFUSED text plainly (the refused value is not registered for
+    redaction). _keep_out_of_audit runs AFTER the gate checks, not before."""
+    ctx = cred_ctx(tmp_path)
+    started = spy_popen(monkeypatch)
+    g = cred_guard(ctx, tmp_path)
+    # First call: refuse ALLOWED (env_extra_matches_fixed runs before _keep_out_of_audit)
+    with pytest.raises(Refused):
+        g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: "ALLOWED"})
+    assert started == []
+    raw, lines = audit(tmp_path)
+    assert lines[0]["result"] == "REFUSED"
+    # The value "ALLOWED" is not in the REFUSED line (that's expected)
+
+    # Second call: a normal ALLOWED result (password is different, call succeeds)
+    started.clear()
+    g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: NEUTRAL})
+    raw, lines = audit(tmp_path)
+    # X3: the ALLOWED result word is visible, NOT <redacted>
+    # If the bug existed (registering refused values), ALLOWED would be redacted
+    assert lines[-1]["result"] == "ALLOWED"
+    assert "ALLOWED" in raw  # still visible, not redacted from the earlier refused value
+
+
+def test_an_efUSED_refusal_line_keeps_REFUSED_visible(tmp_path, monkeypatch):
+    """X3 part 2: a password that is a substring of REFUSED (e.g., "EFUSED") is refused, and the
+    refusal line's result word stays visible in the audit (the value is not registered for
+    redaction before the REFUSED line is written)."""
+    ctx = cred_ctx(tmp_path)
+    started = spy_popen(monkeypatch)
+    g = cred_guard(ctx, tmp_path)
+    with pytest.raises(Refused):
+        g.call("winreg-inv", cred_args(), "winreg.log", env_extra={PW_ENV: "EFUSED"})
+    assert started == []
+    raw, lines = audit(tmp_path)
+    assert lines[0]["result"] == "REFUSED"
+    assert "REFUSED" in raw  # the result word is visible, not <redacted>

@@ -264,7 +264,7 @@ AUDIT_SECRET_MIN = 6
 FIXED_AUDIT_RESULTS = frozenset({
     "ALLOWED", "REFUSED", "WIDENED", "RESULT", "BASELINE", "TIERLIST", "WITHDRAWN",
     "SCRUB-FAILED", "LISTEN-HINTS", "LISTEN-DECODE-FAILED", "LISTEN-LEFT",
-    "CAPPED", "FINAL", "HELD", "MOVED", "PLANNED", "SELF-FIX", "STOPPED",
+    "CAPPED", "FINAL", "HELD", "MOVED", "PLANNED", "SELF-FIX", "SETTINGS", "STOPPED",
 })
 ENV_EXTRA_TOO_SHORT = f"a value passed by environment must be at least {AUDIT_SECRET_MIN} characters"
 ENV_EXTRA_MATCHES_FIXED_RESULT = "a value passed by environment must not match any guard audit result"
@@ -3206,7 +3206,6 @@ class Guard:
         AUDIT_SECRET_MIN with ENV_EXTRA_TOO_SHORT, both before the vet (NEXT 637-carry). Every value
         long enough is kept before any of these lines is written, and redacted from every field of
         every audit line from then on (NIT-4)."""
-        self._keep_out_of_audit(env_extra)
         leaks = secret_leaks(args, env_extra, log_name)
         redacted = [REDACTED if leak else a for a, leak in zip(args, leaks[:len(args)], strict=True)]
         bad = env_extra_bad_names(env_extra)
@@ -3230,6 +3229,7 @@ class Guard:
             self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
                          "reason": ENV_EXTRA_MATCHES_FIXED_RESULT})
             raise Refused(ENV_EXTRA_MATCHES_FIXED_RESULT)
+        self._keep_out_of_audit(env_extra)
         return self._call(tool, args, log_name, timeout, exclusive=exclusive, quiet_gate=True,
                           env_extra=env_extra)
 

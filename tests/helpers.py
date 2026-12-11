@@ -235,8 +235,9 @@ class FakeGuard:
         # vetted argv (NEXT 637) has no fake counterpart: a fake has no tool or resolved paths.
         # NEXT 637-carry: the real gate functions themselves (nit2), in the real order: an extra only
         # for a tool whose production grammar is exactly a CredGrammar, and no value too short to redact.
-        from scanengine.guard import (ENV_EXTRA_CRED_ONLY, ENV_EXTRA_REFUSAL, ENV_EXTRA_TOO_SHORT,
-                                      SECRET_IN_ARGV, env_extra_bad_names, env_extra_too_short,
+        from scanengine.guard import (ENV_EXTRA_CRED_ONLY, ENV_EXTRA_MATCHES_FIXED_RESULT,
+                                      ENV_EXTRA_REFUSAL, ENV_EXTRA_TOO_SHORT, SECRET_IN_ARGV,
+                                      env_extra_bad_names, env_extra_matches_fixed, env_extra_too_short,
                                       secret_leaks, takes_env_extra)
         from scanengine.grammar import GRAMMARS, Refused
         if env_extra_bad_names(env_extra):
@@ -247,6 +248,8 @@ class FakeGuard:
             raise Refused(ENV_EXTRA_CRED_ONLY)
         if env_extra_too_short(env_extra):
             raise Refused(ENV_EXTRA_TOO_SHORT)
+        if env_extra_matches_fixed(env_extra):
+            raise Refused(ENV_EXTRA_MATCHES_FIXED_RESULT)
         self.calls.append((tool, list(args)))
         self.exclusive.append(exclusive)
         if self.vet:
