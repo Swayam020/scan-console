@@ -620,19 +620,30 @@ def test_a3_the_stops_hold_at_the_default_parallel_whatever_the_order(tmp_path, 
             silent_after_its_call(on)(g)
         baseline = g.baseline
 
-        # Signal when PAN's stop is set (under the guard's lock, so race-free)
-        real_gate = g._health_gate
-        def gate_with_signal(ip, port, *a, **k):
-            try:
-                return real_gate(ip, port, *a, **k)
-            finally:
-                if ip == PAN and (PAN in g._health_stopped or g._run_halt is not None):
+        # C2: Set the Event where the stop is actually set, not in a gate that may not be called again
+        if how == "health-stop":
+            # _health_stop_record is called after a failed health check
+            real_stop = g._health_stop_record
+            def stop_with_signal(device, ip, port, reason, base, seconds, now):
+                rec = real_stop(device, ip, port, reason, base, seconds, now)
+                if ip == PAN:
                     stopped.set()
-        g._health_gate = gate_with_signal
+                return rec
+            g._health_stop_record = stop_with_signal
+        else:
+            # For silent-entirely, _run_halt is set in _final_keep when verdict is ENTIRELY
+            real_final = g._final_keep
+            def final_with_signal(device, todo, results, ping, cut=False):
+                record, over = real_final(device, todo, results, ping, cut=cut)
+                if device.ips == (PAN,) and g._run_halt == guard_mod.RUN_HALT_SILENT:
+                    stopped.set()
+                return record, over
+            g._final_keep = final_with_signal
 
         def after_the_stop(ip, port):
             if ip == PAN2:
-                stopped.wait(timeout=5.0)  # N4: event-based, not time-poll
+                ok = stopped.wait(timeout=30.0)  # C2: assert the wait succeeded
+                assert ok, "PAN2 baseline started before PAN's stop was set"
             return baseline(ip, port)
         g.baseline = after_the_stop
     checks = [0.02, 0.02, None] if how == "health-stop" else []

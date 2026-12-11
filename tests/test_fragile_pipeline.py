@@ -129,6 +129,11 @@ BUILD_ERR = "fragile tier sources could not be built (RuntimeError): fragile che
     pytest.param(QUIET, "skipped", "chosen", False, id="leave-alone-by-choice"),
     pytest.param({**QUIET, "said": {"site": "leave-alone", "engagement": "slow-deep", "cli": "slow-deep"}},
                  "skipped", "chosen", False, id="leave-alone-site-others-asked-deeper"),
+    # C3: engagement or --fragile lowered the mode (not the site's choice)
+    pytest.param({**QUIET, "said": {"site": "light-only", "engagement": "leave-alone", "cli": None}},
+                 "skipped", "engagement-lowered", False, id="engagement-lowered-to-leave-alone"),
+    pytest.param({**QUIET, "said": {"site": "slow-deep", "engagement": None, "cli": "leave-alone"}},
+                 "skipped", "cli-lowered", False, id="cli-lowered-to-leave-alone"),
     pytest.param({**QUIET, "error": SITE_ERR}, "failed", f"unread: {SITE_ERR}", True, id="a-setting-that-did-not-read"),
     pytest.param({**QUIET, "mode": "slow-deep", "tier_sources_error": BUILD_ERR}, "failed", f"unbuilt: {BUILD_ERR}",
                  True, id="the-sources-build-raised"),
@@ -161,10 +166,15 @@ def test_no_tier_sources_says_why_from_the_runs_settings(tmp_path, monkeypatch, 
     monkeypatch.setattr(pipeline, "_fragile_gate", gate)
     state, seen = run(tmp_path, g)
     st = state.stages["fragile"]
-    want = {"chosen": area_words.FRAGILE_LEFT_ALONE, "none": fragile.NO_SOURCES, "unexplained": fragile.UNEXPLAINED,
-            "unread": fragile.SETTINGS_UNREAD, "unbuilt": fragile.NO_PLAN_BUILD}[want_reason.split(":")[0]]
-    if ":" in want_reason:
-        want = f"{want}:{want_reason.split(':', 1)[1]}"
+    # C3: engagement/cli lowered the mode - want_reason is "engagement-lowered" or "cli-lowered"
+    if want_reason.endswith("-lowered"):
+        who = want_reason.split("-")[0]
+        want = f"fragile mode leave-alone: {who} set leave-alone"
+    else:
+        want = {"chosen": area_words.FRAGILE_LEFT_ALONE, "none": fragile.NO_SOURCES, "unexplained": fragile.UNEXPLAINED,
+                "unread": fragile.SETTINGS_UNREAD, "unbuilt": fragile.NO_PLAN_BUILD}[want_reason.split(":")[0]]
+        if ":" in want_reason:
+            want = f"{want}:{want_reason.split(':', 1)[1]}"
     assert (st.state, st.reason) == (want_state, want) and "fragile" not in seen
     assert area_words.configured_off(st.state, st.reason) is (want_reason == "chosen")
     assert (state.state == "partial") is partial and "fragile" not in budget_skipped(state)
@@ -264,6 +274,35 @@ def test_a_guard_with_no_tier_sources_attribute_is_not_none_and_the_budget_still
     assert "could not be judged" not in st.reason and "fragile" not in seen
     assert "fragile" in budget_skipped(state) and state.state == "partial" and state.fragile["devices"]
     assert [x["max_tier"] for x in audit(tmp_path) if x.get("result") == "CAPPED"] == ["leave_alone"]
+
+
+def test_no_tier_sources_attr_and_no_plan_catches_unread_mutant(tmp_path, monkeypatch):
+    """Review r3 C1: a guard whose tier_sources raises AttributeError AND has no plan (tier_record has no devices key)
+    must NOT take the no-sources skip. Under a budget, it caps (fail closed). This test goes red if _UNREAD is set
+    to None, because getattr(..., _UNREAD) would return None for an AttributeError instead of the sentinel."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
+    g = make_guard(tmp_path)
+    real = type(g)
+
+    class MissingAndNoPlan(real):
+        @property
+        def tier_sources(self):
+            raise AttributeError("tier_sources")
+
+        @tier_sources.setter
+        def tier_sources(self, value):
+            pass
+
+        def tier_record(self):
+            return {"error": "no plan"}  # dict without "devices" key = _no_plan() is True
+    g.__class__ = MissingAndNoPlan
+
+    # _UNREAD sentinel means getattr returns the sentinel, not None, so is None is False
+    # even though tier_sources raises. Budget checks follow -> time budget skip, NOT NO_SOURCES
+    state, _ = run(tmp_path, g, budget_s=399)
+    st = state.stages["fragile"]
+    assert st.state == "skipped" and st.reason.startswith("time budget:") and st.reason != fragile.NO_SOURCES
+    assert "fragile" in budget_skipped(state) and state.state == "partial"
 
 
 @pytest.mark.parametrize("budget_s, site, window", BUDGET_CASES)
