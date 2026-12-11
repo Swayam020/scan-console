@@ -718,6 +718,37 @@ def test_a_given_run_id_names_the_run_folder_and_engine_pid_is_written(site, tmp
     assert stat.S_IMODE(run_dir.stat().st_mode) == 0o700
 
 
+@pytest.mark.skipif(not Path("/proc/sys/kernel/random/boot_id").is_file(), reason="no procfs: no start record")
+def test_the_engine_writes_its_start_record_beside_engine_pid(site, tmp_path, monkeypatch):
+    """csec F8: beside engine.pid (never inside it) the engine writes engine.start, `<pid> <start ticks> <boot id>`,
+    owner-only, from its own /proc/self/stat field 22 (read here on its own, after the last ')')."""
+    approve(site)
+    stub_pipeline(monkeypatch)
+    assert cli.main(run_args("--run-id", "20261112_145000")) == 0
+    run_dir = tmp_path / "runs" / SITE / "20261112_145000"
+    ticks = int(Path(f"/proc/{os.getpid()}/stat").read_bytes().rsplit(b")", 1)[1].split()[19])
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    record = run_dir / "engine.start"
+    assert record.read_text() == f"{os.getpid()} {ticks} {boot}\n"
+    assert stat.S_IMODE(record.lstat().st_mode) == 0o600
+    assert (run_dir / "engine.pid").read_text() == f"{os.getpid()}\n"     # its format is unchanged
+
+
+def test_a_start_record_the_engine_cannot_write_never_stops_the_run(site, tmp_path, monkeypatch, capsys):
+    """csec F8 nit 5: a failed engine.start write (OSError, ValueError) is a stderr line; the run goes on."""
+    approve(site)
+    stub_pipeline(monkeypatch)
+
+    def fails(path, pid):
+        raise OSError(28, "No space left on device (test)")
+
+    monkeypatch.setattr(cli.startrecord, "write_record", fails)
+    assert cli.main(run_args("--run-id", "20261112_145000")) == 0
+    run_dir = tmp_path / "runs" / SITE / "20261112_145000"
+    assert (run_dir / "engine.pid").is_file() and not os.path.lexists(run_dir / "engine.start")
+    assert "no engine.start written" in capsys.readouterr().err
+
+
 def test_a_suffixed_run_id_is_a_run_id(site, tmp_path, monkeypatch):
     approve(site)                                    # a second start in the same second: -2
     stub_pipeline(monkeypatch)
