@@ -39,13 +39,14 @@ def test_address_uniqueness():
 def test_synth_run_cli_creates_flat_files(tmp_path):
     """Test that synth_run CLI creates flat files in run_dir (not nested)."""
     import subprocess
+    import sys
 
     # Use relative path from worktree
     worktree = Path(__file__).parent.parent
     mix_path = worktree / "config" / "scale_mix.yml"
 
     result = subprocess.run([
-        "python", "-m", "tools.synth_run",
+        sys.executable, "-m", "tools.synth_run",
         "--addresses", "10",
         "--mix", str(mix_path),
         "--output", str(tmp_path / "run")
@@ -162,3 +163,50 @@ def test_versions_xml_has_service_attributes(tmp_path):
     # Should NOT have child elements with name=
     assert "<product name=" not in xml_content, "product should not be child element"
     assert "<version name=" not in xml_content, "version should not be child element"
+
+def _synth(tmp_path, n, seed=42):
+    import subprocess
+    import sys
+    worktree = Path(__file__).parent.parent
+    run_dir = tmp_path / f"run{n}"
+    done = subprocess.run([sys.executable, "-m", "tools.synth_run", "--addresses", str(n),
+                           "--mix", str(worktree / "config" / "scale_mix.yml"),
+                           "--output", str(run_dir), "--seed", str(seed)],
+                          capture_output=True, cwd=str(worktree))
+    assert done.returncode == 0, done.stderr.decode()
+    return run_dir
+
+
+def test_synth_writes_the_files_the_inventory_reads(tmp_path):
+    """r3 item 1: a real run has hosts.json (discover) and ports.json (ports); without them analysis sees no host."""
+    import json
+    run_dir = _synth(tmp_path, 15)
+    hosts = json.loads((run_dir / "hosts.json").read_text())
+    ports = json.loads((run_dir / "ports.json").read_text())
+    assert len(hosts) == 15 and len({h["ip"] for h in hosts}) == 15
+    assert all({"ip", "mac", "seen_by"} <= set(h) for h in hosts)
+    assert set(ports) <= {h["ip"] for h in hosts}
+    assert any(ports.values()), "some host must have an open port"
+
+
+def test_inventory_lists_every_synth_host(tmp_path):
+    """The real inventory.build over the synth folder returns one device per host."""
+    from scanengine import inventory
+    from scanengine.scope import Net, Scope
+    from scanengine.stages import versions
+    run_dir = _synth(tmp_path, 12)
+    versions.derive(run_dir)
+    scope = Scope((Net("10.0.0.0/8"),), (), ())
+    assert len(inventory.build(run_dir, {}, scope)) == 12
+
+
+def test_synth_ports_agree_across_files(tmp_path):
+    """naabu, ports.json and versions.xml come from one per-host plan, so they list the same open ports."""
+    import json
+    from scanengine.parsers import parse_naabu, parse_nmap
+    run_dir = _synth(tmp_path, 40)
+    ports = json.loads((run_dir / "ports.json").read_text())
+    from_ports = {ip: sorted(p["port"] for p in rows) for ip, rows in ports.items() if rows}
+    assert parse_naabu(run_dir / "naabu.json") == from_ports
+    vers = parse_nmap(run_dir / "versions.xml")
+    assert {ip: sorted(p["port"] for p in h["ports"]) for ip, h in vers.items() if h["ports"]} == from_ports
