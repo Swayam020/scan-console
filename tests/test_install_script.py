@@ -617,6 +617,41 @@ class TestDockerIgnore:
         if has_sites_block:
             assert has_exception, "sites/example must be allowed when sites/ is blocked"
 
+    def test_build_context_is_git_archive(self) -> None:
+        """R1: Build context must be from git archive (clean export).
+
+        This test verifies the README documents that docker build must use
+        git archive output as context, never the working directory.
+
+        Untracked files like env.json must never enter the image.
+        """
+        readme = Path(__file__).parent.parent / "deploy" / "client" / "README.md"
+        assert readme.exists(), "README.md must exist in deploy/client/"
+
+        content = readme.read_text()
+
+        # Must document git archive build context requirement
+        # Either mentions "git archive" explicitly or describes clean export
+        has_git_archive = "git archive" in content
+        has_clean_context = "clean export" in content.lower() or "clean context" in content.lower()
+
+        # Also acceptable: a build script that uses git archive
+        build_script = Path(__file__).parent.parent / "deploy" / "client" / "build.sh"
+        uses_git_archive_in_script = False
+        if build_script.exists():
+            script_content = build_script.read_text()
+            uses_git_archive_in_script = "git archive" in script_content
+
+        assert (
+            has_git_archive
+            or has_clean_context
+            or uses_git_archive_in_script
+        ), (
+            "README must document that docker build context comes from 'git archive' "
+            "(clean export), never the working directory. This prevents untracked "
+            "files like env.json from entering the image."
+        )
+
 
 class TestUidValidation:
     """Test that SCAN_UID is validated to prevent root containers.
