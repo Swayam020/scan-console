@@ -68,17 +68,23 @@ Kubernetes NodePorts (NEXT 347): a Service exposed as NodePort answers on every 
 (autofragile.NODEPORT_RANGE), far outside any top-N list. So, on the naabu path only, after the first
 and the site-fragile extra calls are merged into naabu's open ports and before the confirmation, one
 more guarded naabu call lists that range ("-p 30000-32767", one token) on the live addresses whose
-listing so far shows 6443 (API server) or 10250 (kubelet) (autofragile.K8S_TRIGGER), the site-fragile
-ones never (tested directly, never through the other lists). No call at all with a broken ruleset,
-for `full` with naabu (no extra list: naabu listed 1-65535 already), or with no such host. The quiet
+listing so far shows 6443 (API server) or 10250 (kubelet) (autofragile.K8S_TRIGGER), the fragile
+ones never (the site's list tested directly, never through the other lists, and scope.is_fragile).
+No call at all with a broken ruleset (a k8s host seen: `nodeport_ports: not checked: rules
+unreadable`), for `full` with naabu (no extra list: naabu listed 1-65535 already), or with no such host. The quiet
 set is read again right before it, into its own `unreadable` list (an unreadable set: no call, and
 `nodeport_ports: not checked: quiet set unreadable`, never the signature fallback). Before the call
-the stage revises its estimate to the stage-start one plus hosts x 2,768 / naabu_rate. Its files are
-naabu-extra-nodeports.json / .log; it is retried like the others (_one_retry), only ports inside the
-range are merged, and its failure is counted (`nodeport_ports: failed: ...`, a race "NodePorts not
-listed") and nothing more: it lists no signature port, so no fallback, and the stage stays done.
+the stage revises its estimate to the stage-start one plus hosts x 2,768 / naabu_rate (the guard's
+live values), at most NAABU_TIMEOUT. Its files are naabu-extra-nodeports.json / .log; it is retried
+like the others (_one_retry), only ports inside the range and only the hosts it was given are merged
+(the rest dropped, counted `nodeport_stray`), and its failure is counted (`nodeport_ports: failed:
+...`, a race "NodePorts not listed", or `not checked: every host went quiet`) and nothing more: it
+lists no signature port, so no fallback, and the stage stays done. `nodeport_hosts` is the hosts the
+call really covered. A guard refusal other than the quiet race (Refused, OSError) propagates and
+fails the stage, as on the other extra calls.
 Under one nmap slot (`today`) the hosts it covered are confirmed in their own call (ports-k8s.xml /
-.log), so a NodePort never reaches another host through the one-call union. The nmap-only path makes
+.log), so a NodePort never reaches another host through the one-call union; a failing call of a split
+confirmation names its log in the stage reason. The nmap-only path makes
 no NodePort call (derive's merge of a third extra XML would not be host-disjoint); a k8s host seen
 there is counted `nodeport_ports: not checked: needs naabu`. Classification strips the whole range
 wherever the call can run (autofragile.classify_strip_ports). With no host showing 6443 or 10250
@@ -98,7 +104,7 @@ from xml.etree.ElementTree import ParseError
 from scanengine import autofragile
 from scanengine.grammar import Refused
 from scanengine.guard import QuietRefused, Stopped
-from scanengine.intensity import naabu_rate, slots_of
+from scanengine.intensity import Intensity, naabu_rate, slots_of
 from scanengine.parsers import jsonl, parse_naabu, parse_nmap
 from scanengine.scope import Scope, ip_key, parse_ipv4
 from scanengine.stages import (NO_TIME, QUIET_REFUSED, RECALL_FLOOR, StageContext, StageResult,
@@ -127,6 +133,7 @@ class _Extra(NamedTuple):
     retry: str
     unparsed: str
     lost: str = FALLBACK_REASON      # what a quiet race's no-call failure says was not listed (_race_failure)
+    stray: str = ""                  # 347 r1 F2: the key counting the rows the call did not ask for ("": not counted)
 
 
 # the extra call on every live address the site does not list fragile (AI1 + site + signatures)
@@ -140,10 +147,12 @@ FRAG = _Extra("naabu-extra-fragile.json", "naabu-extra-fragile.log", "ports-extr
 CONFIRM_FRAG_XML, CONFIRM_FRAG_LOG = "ports-fragile.xml", "ports-fragile.log"
 # NEXT 347: the NodePort call (naabu path only, so no xml files) and, one nmap slot, its hosts' own confirmation
 K8S = _Extra("naabu-extra-nodeports.json", "naabu-extra-nodeports.log", "", "", "",
-             "nodeport_ports", "nodeport_retry", "nodeport_unparsed", "NodePorts not listed")
+             "nodeport_ports", "nodeport_retry", "nodeport_unparsed", "NodePorts not listed", "nodeport_stray")
 CONFIRM_K8S_XML, CONFIRM_K8S_LOG = "ports-k8s.xml", "ports-k8s.log"
 NODEPORT_NEEDS_NAABU = "not checked: needs naabu"
 NODEPORT_UNREADABLE = "not checked: quiet set unreadable"
+NODEPORT_RULES = "not checked: rules unreadable"            # r1 F5: a broken ruleset makes no call
+NODEPORT_ALL_QUIET = "not checked: every host went quiet"   # r1 F1: the quiet race left no host to call
 # how long each tool may take before the stage gives up on it (audit 8): naabu lists ports fast,
 # nmap's connect scan of the found ones is the slower half, and neither may hang the run
 NAABU_TIMEOUT = 30 * 60
@@ -185,13 +194,15 @@ def run(ctx: StageContext) -> StageResult:
     own = autofragile.own_extra_ports(ctx.profile, ctx.ports_extra, naabu is not None)
     frag = [] if broken is not None else [ip for ip in ips if _site_fragile(ctx.scope, ip)]
     # NEXT 347: the NodePort call never runs on a broken ruleset (frag is empty then, so the site-fragile hosts sit
-    # in the other lists; classification fails closed anyway)
+    # in the other lists; classification fails closed anyway) nor without naabu; a k8s host seen then is counted
+    # with that reason (the broken ruleset first)
+    no_nodeports = NODEPORT_RULES if broken is not None else None
     if naabu is not None:
         result, extra_failed = _naabu_then_nmap(ctx, ips, top, naabu.privileged, extra, frag, own,
-                                                quiet_rows, nodeports=broken is None)
+                                                quiet_rows, no_nodeports=no_nodeports)
     else:
         result, extra_failed = _nmap_only(ctx, ips, top, extra, frag, own, quiet_rows,
-                                          nodeports=broken is None)
+                                          no_nodeports=no_nodeports or NODEPORT_NEEDS_NAABU)
     if result.state == "failed":
         note_not_checked(result.counts, quiet_rows)
         return result
@@ -344,7 +355,7 @@ def _naabu_args(top: str, privileged: bool, hosts: list[str]) -> list[str]:
 
 def _nmap_only(ctx: StageContext, ips: list[str], top: str, extra: list[int], frag: list[str],
                own: list[int], quiet_rows: list | None = None,
-               nodeports: bool = False) -> tuple[StageResult, str | None]:
+               no_nodeports: str | None = None) -> tuple[StageResult, str | None]:
     # "full" is naabu's word; the grammar's -p would take 1-65535, but an unprivileged nmap
     # connect scan of every port on a /24 is the 12 Nov stall many times over, so it is capped
     capped = top == "full"
@@ -392,57 +403,78 @@ def _nmap_only(ctx: StageContext, ips: list[str], top: str, extra: list[int], fr
     failed = _note_extra(result, outcome)
     # R2-b: the call that would have listed the signature ports was not made: fall back as its failure would
     why = failed or (QUIET_UNREADABLE if extra and rest_ips and unreadable else None)
-    if nodeports:
-        _note_needs_naabu(ctx, result, scanned)
+    if no_nodeports is not None:
+        _note_no_nodeports(ctx, result, scanned, no_nodeports)
     return _note_fragile(result, frag_outcome, len(frag)), why
 
 
 def _k8s_trigger(ctx: StageContext, ip: str, ports) -> bool:
-    """NEXT 347: whether `ip` is a NodePort candidate: not site-fragile (scope.fragile tested directly, never through
-    the other lists, review MF-1) and listed with 6443 or 10250 (autofragile.K8S_TRIGGER)."""
-    return not _site_fragile(ctx.scope, ip) and bool(set(autofragile.K8S_TRIGGER) & set(ports))
+    """NEXT 347: whether `ip` is a NodePort candidate: not fragile (the site's list tested directly, never through the
+    other lists, review MF-1; and scope.is_fragile, so an auto-fragile mark a resumed stage holds counts too, r1 nit 5)
+    and listed with 6443 or 10250 (autofragile.K8S_TRIGGER)."""
+    if _site_fragile(ctx.scope, ip) or ctx.scope.is_fragile(ip):
+        return False
+    return bool(set(autofragile.K8S_TRIGGER) & set(ports))
 
 
-def _note_needs_naabu(ctx: StageContext, result: StageResult, ips: list[str]) -> None:
-    """NEXT 347 (MF-2): the nmap-only path makes no NodePort call; a candidate host in its ports.json is a coverage
-    gap the counts name (`nodeport_ports: not checked: needs naabu`)."""
+def _note_no_nodeports(ctx: StageContext, result: StageResult, ips: list[str], why: str) -> None:
+    """NEXT 347 (MF-2, r1 F5): no NodePort call can run (the nmap-only path, a broken ruleset); a candidate host in
+    ports.json is a coverage gap the counts name (`nodeport_ports: not checked: ...`)."""
     table = json.loads((ctx.run_dir / "ports.json").read_text())
     if any(_k8s_trigger(ctx, ip, [p.get("port") for p in table.get(ip) or []]) for ip in ips):
-        result.counts[K8S.count] = NODEPORT_NEEDS_NAABU
+        result.counts[K8S.count] = why
 
 
 def _nodeport_call(ctx: StageContext, listed: list[str], found: dict[str, list[int]], privileged: bool,
-                   allowed: bool, quiet_rows: list | None):
+                   extra: bool, no_nodeports: str | None, quiet_rows: list | None):
     """NEXT 347: the NodePort call on the hosts `found` shows a k8s port on (after the first and the site-fragile extra
-    calls merged), or none: not `allowed` (a broken ruleset, or no extra list: `full` with naabu), no candidate, or the
-    quiet re-read (its own `unreadable` list, never the first call's) left none. (the hosts given the call, its outcome
-    for _note_nodeports, or None when no call was made and there is nothing to say)."""
-    if not allowed:
-        return [], None
+    calls merged), or none: no extra list (`full` with naabu: every port listed already, nothing to say), a reason no
+    call can run (`no_nodeports`: a broken ruleset, counted when a candidate exists), no candidate, or the quiet re-read
+    (its own `unreadable` list, never the first call's) left none. (the candidates, for the confirmation split; the
+    hosts the call really covered (r1 F1); its outcome for _note_nodeports, or None when there is nothing to say)."""
+    if not extra:
+        return [], [], None
     k8s = [ip for ip in listed if _k8s_trigger(ctx, ip, found.get(ip, ()))]
     if not k8s:
-        return [], None
+        return [], [], None
+    if no_nodeports is not None:                    # r1 F5: seen, not checked, and why
+        return [], [], (no_nodeports, {})
     unreadable: list = []
     k8s = _drop_quiet(ctx, k8s, quiet_rows, unreadable)
     if unreadable:                                  # fail closed: no call, and the counts say why
-        return [], (NODEPORT_UNREADABLE, {})
+        return [], [], (NODEPORT_UNREADABLE, {})
     if not k8s:                                     # every candidate went quiet, each with its row
-        return [], None
+        return [], [], None
     _nodeport_estimate(ctx, len(k8s))
-    return k8s, _naabu_extra(ctx, k8s, autofragile.nodeport_ports(), privileged, found, K8S, quiet_rows)
+    called: list[str] = []
+    outcome = _naabu_extra(ctx, k8s, autofragile.nodeport_ports(), privileged, found, K8S, quiet_rows, called)
+    if outcome is None:                             # r1 F1: the race left no host; never claim a check
+        outcome = (NODEPORT_ALL_QUIET, {})
+    return k8s, called, outcome
 
 
 def _nodeport_estimate(ctx: StageContext, hosts: int) -> None:
     """NEXT 347 item 8: before the call, the estimate becomes the stage-start one plus the call's bound at plan time,
-    hosts x 2,768 ports / naabu_rate (as web.py revises at plan time), so an overrun still shows as over twice."""
+    hosts x 2,768 ports / naabu_rate (as web.py revises at plan time), so an overrun still shows as over twice.
+    r1: the rate is the guard's live one (the -rate it injects; a self-fix may have cut it), as the stage-start
+    estimate reads it (pipeline.py); the bound never passes NAABU_TIMEOUT, the call's own ceiling. Live values that
+    cannot be read: no revision, so the start estimate stands and an overrun shows (best effort, never a raise)."""
+    try:
+        live = (ctx.guard.current_intensity()
+                if callable(getattr(ctx.guard, "current_intensity", None)) else ctx.intensity)
+    except Exception:  # broad: an estimate never stops a scan stage; no revision is the loud side
+        return
+    if not isinstance(live, Intensity):
+        return
     ports = len(autofragile.nodeport_ports())
-    ctx.revise_estimate(ceil(hosts * ports / naabu_rate(ctx.intensity, hosts)), add_to_start=True,
-                        label="nodeports")
+    bound = min(ceil(hosts * ports / naabu_rate(live, hosts)), NAABU_TIMEOUT)
+    ctx.revise_estimate(bound, add_to_start=True, label="nodeports")
 
 
 def _note_nodeports(result: StageResult, outcome, hosts: list[str]) -> None:
-    """NEXT 347: the NodePort call's outcome into the counts (nodeport_ports, its retry / unparsed keys, nodeport_hosts).
-    A failure is counted only: it lists no signature port, so it never feeds the fallback (review MF-10, counts only)."""
+    """NEXT 347: the NodePort call's outcome into the counts (nodeport_ports, its retry / unparsed / stray keys,
+    nodeport_hosts: the hosts the call really covered, r1 F1). A failure is counted only: it lists no signature port,
+    so it never feeds the fallback (review MF-10, counts only)."""
     _note_extra(result, outcome, K8S)
     if hosts:
         result.counts["nodeport_hosts"] = len(hosts)
@@ -496,7 +528,7 @@ def _one_retry(tool: str, attempt, timeout: float, retry_key: str = FIRST.retry,
 def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bool,
                      extra: list[int], frag: list[str], own: list[int],
                      quiet_rows: list | None = None,
-                     nodeports: bool = False) -> tuple[StageResult, str | None]:
+                     no_nodeports: str | None = None) -> tuple[StageResult, str | None]:
     sink = _rows_sink(quiet_rows)
     args_of = partial(_naabu_args, top, privileged)
 
@@ -539,8 +571,9 @@ def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bo
     frag = _drop_quiet(ctx, frag, quiet_rows)          # must-fix 4: each extra call re-reads
     frag_outcome = (_naabu_extra(ctx, frag, own, privileged, found, FRAG, quiet_rows)
                     if own and frag else None)
-    # NEXT 347: never with a broken ruleset (`nodeports` False) or without an extra list (`full` with naabu)
-    k8s, k8s_outcome = _nodeport_call(ctx, listed, found, privileged, nodeports and bool(extra), quiet_rows)
+    # NEXT 347: never with a broken ruleset (`no_nodeports`) or without an extra list (`full` with naabu)
+    k8s, k8s_called, k8s_outcome = _nodeport_call(ctx, listed, found, privileged, bool(extra), no_nodeports,
+                                                  quiet_rows)
     failed_groups: list[dict] = []
     quiet_hosts: list[str] = []
     if found:
@@ -571,7 +604,7 @@ def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bo
                              "TLS, SMB or SSH check")
         result.counts["failed_groups"] = failed_groups
     failed = _note_extra(result, outcome)
-    _note_nodeports(result, k8s_outcome, k8s)          # counted only, never `why` (347)
+    _note_nodeports(result, k8s_outcome, k8s_called)   # counted only, never `why` (347)
     # R2-b: the call that would have listed the signature ports was not made: fall back as its failure would
     why = failed or (QUIET_UNREADABLE if extra and rest_ips and unreadable else None)
     return _note_fragile(result, frag_outcome, len(frag)), why
@@ -715,8 +748,9 @@ def _confirm(ctx: StageContext, found: dict[str, list[int]], frag: list[str] = (
                 reason = f"{type(exc).__name__}: {exc}"
             if reason is None:
                 continue
-            if not grouped:
-                return StageResult("failed", reason=reason), {}, {}, [], quiet_hosts
+            if not grouped:                       # r1 F3: a split one-slot confirmation names the failing call
+                named = f"{reason} ({raw[n][1]})" if len(raw) > 1 else reason
+                return StageResult("failed", reason=named), {}, {}, [], quiet_hosts
             failed.add(n)
             failed_groups.append({"group": n, "hosts": raw[n][3], "reason": reason})
     finally:
@@ -744,12 +778,13 @@ def _port_arg(ports: list[int] | range) -> str:
 
 def _naabu_extra(ctx: StageContext, ips: list[str], extra: list[int] | range, privileged: bool,
                  found: dict[str, list[int]], spec: _Extra = FIRST,
-                 quiet_rows: list | None = None):
+                 quiet_rows: list | None = None, called: list | None = None):
     """An extra call (FIRST, DQ1's FRAG on the site-fragile hosts, or 347's K8S over a `range`) over
     `ips`, retried once on a non-zero exit, merged into `found` in place (only the addresses this call
     was given; for a range, only ports inside it); (what run.counts should say about it, the first
     try's failure when it was retried). A QuietRefused drops the quiet hosts and calls once more
-    (624d1), recording them "not checked"."""
+    (624d1), recording them "not checked". `called`, when given, receives the hosts of the call whose outcome this is
+    (none when the race left no call). A spec with a `stray` key counts the rows dropped as not asked for."""
     def attempt_for(hosts):
         def attempt(n: int, timeout: float) -> int:
             if n:                                    # a retry starts from no file, not the failed one's
@@ -776,6 +811,8 @@ def _naabu_extra(ctx: StageContext, ips: list[str], extra: list[int] | range, pr
         first_failure = f"naabu exited {tried[0][1]}" if refused_try else None
         failed, counts, used = _extra_after(ctx, "naabu", ips, attempt_for, started, NAABU_TIMEOUT,
                                             spec.retry, sink, refused_try, first_failure, spec.lost)
+    if called is not None:
+        called.extend(used)
     if failed is not None:                           # the top-N result stands; the caller decides
         return failed, counts
     if not used:                                     # no call: never claim it found nothing
@@ -784,9 +821,13 @@ def _naabu_extra(ctx: StageContext, ips: list[str], extra: list[int] | range, pr
     unparsed = jsonl(ctx.run_dir / spec.json)[1]
     if unparsed:                    # a torn line may have held a signature port: not listed, then
         return f"failed: {unparsed} unparsed line(s)", counts | {spec.unparsed: unparsed}
-    more = {ip: ps for ip, ps in parse_naabu(ctx.run_dir / spec.json).items() if ip in wanted}
+    rows = parse_naabu(ctx.run_dir / spec.json)
+    more = {ip: ps for ip, ps in rows.items() if ip in wanted}
     if isinstance(extra, range):    # 347: a port outside the range this call was given is not its answer
         more = {ip: [p for p in ps if p in extra] for ip, ps in more.items()}
+    stray = sum(len(ps) for ps in rows.values()) - sum(len(ps) for ps in more.values())
+    if spec.stray and stray:        # r1 F2: answers the call did not ask for, dropped, and counted
+        counts = counts | {spec.stray: stray}
     for ip, ps in more.items():
         found[ip] = sorted(set(found.get(ip, ())) | set(ps))
     return sum(len(ps) for ps in more.values()), counts    # open ports, on this run's addresses only

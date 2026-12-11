@@ -694,3 +694,21 @@ def test_an_unknown_maker_card_with_a_nodeport_stays_marked(tmp_path, ports):
     # `full` with naabu: every 30000-32767 port came from the top-N listing, so nothing is stripped (MF-3)
     full = autofragile.classify_strip_ports(PROFILES["full"], (), RULES, True)
     assert classify(tmp_path, OUI, SCOPE, RULES, extra_only=full).get("192.0.2.10") is None
+
+
+@pytest.mark.parametrize("nodeports,words", [
+    (range(30000, 32768), "6443 and 2768 NodePorts in 30000-32767"),
+    ([30080], "6443 and 1 NodePort in 30000-32767"),
+    ([], "6443")], ids=["all-open", "one", "none"])
+def test_the_why_names_the_nodeport_range_not_every_port(tmp_path, nodeports, words):
+    """r1 nit 6: a device with every NodePort open would list 2,768 numbers in its why (about 19.5 KB in run.json
+    and the main report); the range is named once with its count, and the report still reads it as the suffix."""
+    from scanengine.report import plain_fragile_reason
+    write_run(tmp_path, [{"ip": "192.0.2.10", "mac": UNLISTED_MAC, "family": "unix-like"}],
+              {"192.0.2.10": [443, 6443, *nodeports]})
+    only = autofragile.classify_strip_ports(PROFILES["standard"], (), RULES, True)
+    got = classify(tmp_path, OUI, SCOPE, RULES, extra_only=only)["192.0.2.10"]
+    suffix = f"(judged without the extra-call ports {words})"
+    assert got["signature"] == "embedded-unknown-maker" and got["why"].endswith(suffix) and len(got["why"]) < 300
+    plain = plain_fragile_reason(got["why"])
+    assert plain.endswith(" " + suffix) and plain.count("judged without") == 1 and plain_fragile_reason(plain) == plain

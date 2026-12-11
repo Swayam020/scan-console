@@ -324,12 +324,17 @@ a site load error.
 **Kubernetes NodePorts.** With naabu, a live host whose listing so far shows 6443 (the Kubernetes
 API server) or 10250 (the kubelet) gets one more naabu call over the NodePort range 30000-32767
 (`naabu-extra-nodeports.json`); only ports inside that range are kept, and under one nmap slot
-those hosts are confirmed in their own call (`ports-k8s.xml`). A host the site lists fragile never
-gets it, nor does any host with a broken ruleset, the `full` profile with naabu (it lists every port
-already) or the nmap-only path (counted `nodeport_ports: not checked: needs naabu`). A failed call
-is counted (`nodeport_ports: failed: ...`) and changes nothing else. Classification judges each
+those hosts are confirmed in their own call (`ports-k8s.xml`). A fragile host (the site's list or
+an auto-fragile mark) never gets it, nor does any host with a broken ruleset (counted
+`nodeport_ports: not checked: rules unreadable`), the `full` profile with naabu (it lists every
+port already) or the nmap-only path (counted `nodeport_ports: not checked: needs naabu`). The
+estimate grows by hosts x 2,768 / the live naabu rate before the call, at most the call's own 30-min
+ceiling. A call that exits non-zero, times out, leaves a torn file or loses the quiet race is
+counted (`nodeport_ports: failed: ...`, or `not checked: every host went quiet`) and changes nothing
+else; a guard refusal other than the quiet race fails the ports stage, as on the other extra calls.
+Answers it did not ask for are dropped and counted (`nodeport_stray`). Classification judges each
 device without the whole range wherever the call can run, so an open NodePort never takes a fragile
-mark away. The ports counts carry `nodeport_ports` and `nodeport_hosts`.
+mark away. The ports counts carry `nodeport_ports` and `nodeport_hosts` (the hosts the call covered).
 
 **A CDN edge is labelled.** When a `--target` name is answered by a CDN's edge and not by the
 application behind it, the response says so and the report says so too: the device record carries

@@ -502,6 +502,33 @@ def test_the_nodeport_call_reaches_only_the_hosts_showing_a_k8s_port(tmp_path, n
         ip: [p for i, p in K8S_WORLD if i == ip and p in NODEPORTS] for ip in want}
     assert result.counts["nodeport_ports"] == opened and result.counts["nodeport_hosts"] == len(want)
     assert result.state == "done" and "auto_fragile_fallback" not in result.counts
+    assert "nodeport_stray" not in result.counts and "nodeport_retry" not in result.counts
+    assert guard.grammar_refusals == []                # r1 G6: "-p 30000-32767" passes the real naabu grammar
+
+
+def test_an_auto_fragile_host_never_gets_the_nodeport_call(tmp_path):
+    """r1 nit 5: the trigger reads scope.is_fragile (site AND auto), so a recorded auto-fragile mark (a resumed
+    stage) keeps a host out of the call too."""
+    guard = k8s_guard(tmp_path)
+    result = k8s_run(tmp_path, guard, scope=FRAG_SCOPE.with_auto_fragile([A]))
+    assert nodeport_calls(guard) == [(nodeport_argv([B]), "naabu-extra-nodeports.log")]
+    no_nodeport_outside(guard, [B])
+    assert result.counts["nodeport_hosts"] == 1 and result.counts["nodeport_ports"] == 1
+
+
+def test_a_non_quiet_refusal_of_the_nodeport_call_fails_the_stage(tmp_path):
+    """r1 G7 (the accepted PEN: Q): a guard refusal other than the quiet race propagates, as on the other extra
+    calls: the stage fails, closed."""
+    guard = k8s_guard(tmp_path)
+    inner = guard.handler
+
+    def handler(tool, args, log):
+        if NODEPORT_FILE in args:
+            raise ports.Refused("naabu: refused by the guard")
+        return inner(tool, args, log)
+    guard.handler = handler
+    with pytest.raises(ports.Refused):
+        k8s_run(tmp_path, guard)
 
 
 @pytest.mark.parametrize("scope", [FRAG_SCOPE, None], ids=["site-fragile", "no-fragile-list"])
@@ -512,7 +539,9 @@ def test_a_broken_ruleset_makes_no_nodeport_call(tmp_path, scope):
     result = k8s_run(tmp_path, guard, PROFILES["quick"], rules_text=BROKEN, scope=scope, ports_extra=(6443,))
     assert 6443 in saved(tmp_path)[A]                  # the trigger was listed, yet no call
     assert nodeport_calls(guard) == [] and not any(set(listed(a)) & NODEPORTS for _, a in guard.calls)
-    assert not {k for k in result.counts if k.startswith("nodeport")}
+    # r1 F5: a k8s host was seen, so the count says why it was not checked
+    assert {k: v for k, v in result.counts.items() if k.startswith("nodeport")} == {
+        "nodeport_ports": "not checked: rules unreadable"}
     assert result.state == "partial" and FALLBACK in result.reason
 
 
@@ -532,14 +561,20 @@ def test_no_k8s_host_makes_no_nodeport_call(tmp_path):
     assert not {k for k in result.counts if k.startswith("nodeport")}
 
 
-@pytest.mark.parametrize("scope,said", [(FRAG_SCOPE, "not checked: needs naabu"), (ALL_FRAG, None)],
-                         ids=["k8s-host", "only-site-fragile-k8s"])
-def test_the_nmap_only_path_makes_no_nodeport_call_and_says_so(tmp_path, scope, said):
+@pytest.mark.parametrize("scope,extras,rules_text,said", [
+    (FRAG_SCOPE, (), None, "not checked: needs naabu"),
+    (ALL_FRAG, (6443,), None, None),                   # r1 G2: A and C list 6443 in their own call, both site-fragile
+    (FRAG_SCOPE, (6443,), "BROKEN", "not checked: rules unreadable")],
+    ids=["k8s-host", "only-site-fragile-k8s", "broken-ruleset"])
+def test_the_nmap_only_path_makes_no_nodeport_call_and_says_so(tmp_path, scope, extras, rules_text, said):
     guard = k8s_guard(tmp_path)
-    result = k8s_run(tmp_path, guard, naabu=False, scope=scope)
+    result = k8s_run(tmp_path, guard, PROFILES["quick"] if extras else None, rules_text=rules_text and BROKEN,
+                     naabu=False, scope=scope, ports_extra=extras)
     assert [a for _, a in guard.calls if set(listed(a)) & NODEPORTS] == []
+    if scope is ALL_FRAG:                              # the trigger WAS listed: only the site-fragile test keeps it out
+        assert 6443 in saved(tmp_path)[A] and 6443 in saved(tmp_path)[C]
     assert result.counts.get("nodeport_ports") == said
-    assert "nodeport_hosts" not in result.counts and result.state == "done"
+    assert "nodeport_hosts" not in result.counts
 
 
 # T3: the quiet set is read again right before the call
@@ -583,17 +618,54 @@ def test_an_unreadable_quiet_set_before_the_nodeport_call_makes_no_call_and_is_n
 
 
 # T4: a failed call: the stage stays done, its own words, never the fallback, nothing of it merged
-@pytest.mark.parametrize("play,said,tries", [([1, 1], "failed: naabu exited 1", 2), (["timeout"], "failed: ", 1),
-                                             (["torn"], "failed: 1 unparsed line(s)", 1)],
-                         ids=["exit", "timeout", "torn"])
-def test_a_failed_nodeport_call_is_counted_in_its_own_words_and_is_not_the_fallback(tmp_path, play, said, tries):
+@pytest.mark.parametrize("play,said,tries,more", [
+    ([1, 1], "failed: naabu exited 1", 2, {"nodeport_retry": "naabu exited 1"}),
+    (["timeout"], "failed: timed out", 1, {}),
+    (["torn"], "failed: 1 unparsed line(s)", 1, {"nodeport_unparsed": 1})], ids=["exit", "timeout", "torn"])
+def test_a_failed_nodeport_call_is_counted_in_its_own_words_and_is_not_the_fallback(tmp_path, play, said, tries,
+                                                                                    more):
     guard = k8s_guard(tmp_path, plays={NODEPORT_FILE: play})
     result = k8s_run(tmp_path, guard)
     assert result.state == "done" and result.counts["nodeport_ports"].startswith(said)
+    # r1 G5: the call WAS made on both hosts; its own keys and nothing more
+    assert {k: v for k, v in result.counts.items() if k.startswith("nodeport_") and k != "nodeport_ports"} == {
+        "nodeport_hosts": 2, **more}
     assert "auto_fragile_fallback" not in result.counts and FALLBACK not in json.dumps(result.counts)
     assert len(nodeport_calls(guard)) == tries
     assert not {p for ps in saved(tmp_path).values() for p in ps} & NODEPORTS
     no_nodeport_outside(guard, [A, B])
+
+
+def test_a_nodeport_call_that_works_on_its_retry_keeps_the_first_failure(tmp_path):
+    """r1 G4: exit 1, then 0: the ports merge and the first failure stays in the counts (Appendix J)."""
+    guard = k8s_guard(tmp_path, plays={NODEPORT_FILE: [1, 0]})
+    result = k8s_run(tmp_path, guard)
+    assert len(nodeport_calls(guard)) == 2 and result.state == "done"
+    assert {k: v for k, v in result.counts.items() if k.startswith("nodeport_")} == {
+        "nodeport_ports": 2, "nodeport_hosts": 2, "nodeport_retry": "naabu exited 1"}
+    assert 30080 in saved(tmp_path)[A] and 31000 in saved(tmp_path)[B]
+
+
+# r1 F1: nodeport_hosts counts the hosts the call really covered; a race that left none says "not checked"
+@pytest.mark.parametrize("quiet_after,want_hosts,counts", [
+    ({A, B}, [], {"nodeport_ports": "not checked: every host went quiet"}),
+    ({A}, [B], {"nodeport_ports": 1, "nodeport_hosts": 1})], ids=["every-host-quiet", "some-hosts-quiet"])
+def test_a_quiet_race_on_the_nodeport_call_counts_only_the_hosts_called(tmp_path, quiet_after, want_hosts, counts):
+    from scanengine.guard import QuietRefused
+    guard = k8s_guard(tmp_path)
+    inner = guard.handler
+    quiet: set = set()
+
+    def handler(tool, args, log):
+        if NODEPORT_FILE in args and not quiet:        # the first try is refused, the mark lands with it
+            quiet.update(quiet_after)
+            raise QuietRefused(f"{sorted(quiet_after)[0]}: the device is quiet: no further checks")
+        return inner(tool, args, log)
+    guard.handler, guard.quiet_set = handler, lambda: frozenset(quiet)
+    result = k8s_run(tmp_path, guard)
+    assert [hosts_of(a) for a, _ in nodeport_calls(guard)][1:] == ([want_hosts] if want_hosts else [])
+    assert {k: v for k, v in result.counts.items() if k.startswith("nodeport_")} == counts
+    assert result.state == "done" and "auto_fragile_fallback" not in result.counts
 
 
 def test_a_nodeport_race_failure_names_the_nodeports_not_the_signature_ports(tmp_path):
@@ -609,6 +681,7 @@ def test_a_nodeport_race_failure_names_the_nodeports_not_the_signature_ports(tmp
     result = k8s_run(tmp_path, guard)
     assert result.counts["nodeport_ports"] == "failed: NodePorts not listed (quiet race: quiet_refused)"
     assert result.state == "done" and "auto_fragile_fallback" not in result.counts
+    assert "nodeport_hosts" not in result.counts       # r1 F1: no call was made
 
 
 # only what the NodePort call asked is merged: a port outside 30000-32767 (either side of an edge, or a signature
@@ -636,6 +709,7 @@ def test_a_stray_row_in_the_nodeport_file_is_never_confirmed(tmp_path, stray, in
             assert port not in listed(args), args
     assert port not in saved(tmp_path).get(ip, [])
     assert result.counts["nodeport_ports"] == 2 and result.state == "done"   # A's 30080 and B's 31000 only
+    assert result.counts["nodeport_stray"] == 1        # r1 F2: the dropped row is counted
 
 
 # item 8: the estimate is revised BEFORE the call, from the formula's bound, never the time it took
@@ -659,6 +733,39 @@ def test_the_estimate_is_revised_before_the_nodeport_call(tmp_path, intensity, b
     revise = [o for o in order if isinstance(o, tuple)]
     assert revise == [("revise", bound, {"add_to_start": True, "label": "nodeports"})]
     assert order.index(revise[0]) == order.index("naabu-extra-nodeports.log") - 1
+
+
+def revised_bound(tmp_path, live, hosts, intensity=TODAY, raises=False):
+    """What the ports stage revises its estimate by for a NodePort call over `hosts` hosts, with the guard's live
+    values `live` (None: a guard with no current_intensity; `raises`: one whose read raises)."""
+    got: list = []
+    ctx = make_ctx(tmp_path, FakeGuard(tmp_path), intensity=intensity)
+    if live is not None or raises:
+        def current():
+            if raises:
+                raise RuntimeError("no live values")
+            return live
+        ctx.guard.current_intensity = current
+    ctx.revise_estimate = lambda seconds, **kw: got.append(seconds)
+    ports._nodeport_estimate(ctx, hosts)
+    return got
+
+
+def test_the_nodeport_bound_reads_the_guards_live_rate(tmp_path):
+    """r1 MINOR 2: the guard injects -rate from its live values (a self-fix may have cut them), so the bound does
+    too: 2 hosts, port_rate cut to 75 -> min(75, 300 x 2) = 75 -> ceil(5,536 / 75) = 74 s (the start values: 19 s)."""
+    from dataclasses import replace as dc_replace
+    assert revised_bound(tmp_path, None, 2) == [19]
+    assert revised_bound(tmp_path, dc_replace(TODAY, port_rate=75), 2) == [74]
+    assert revised_bound(tmp_path, None, 2, raises=True) == []       # unreadable live values: no revision (loud)
+    assert revised_bound(tmp_path, "not an Intensity", 2) == []      # nor values it cannot read as an Intensity
+
+
+@pytest.mark.parametrize("hosts,want", [(195, 1800), (196, 1800), (4000, 1800), (100, 923)])
+def test_the_nodeport_bound_never_passes_the_calls_own_ceiling(tmp_path, hosts, want):
+    """r1 MINOR 1: the call cannot run past NAABU_TIMEOUT (1,800 s), so the bound is capped there: 4,000 hosts under
+    today would be ceil(4,000 x 2,768 / 300) = 36,907 s; 195 hosts: ceil(1,799.2) = 1,800; 100 hosts: 923."""
+    assert revised_bound(tmp_path, None, hosts) == [want]
 
 
 # T6: today's one-slot confirmation: NodePorts only to the k8s hosts, the site-fragile hosts on their own ports
@@ -702,13 +809,40 @@ def test_today_confirms_the_k8s_hosts_in_their_own_call(tmp_path, scope, key):
     assert result.state == "done"
 
 
-def test_today_a_failed_k8s_confirmation_fails_the_stage_as_one_call_did(tmp_path):
+# r1 F3: with the one-slot confirmation split, the reason names the failing call's log
+@pytest.mark.parametrize("bad", ["ports-k8s.log", "ports.log", "ports-fragile.log"])
+def test_today_a_failed_k8s_confirmation_fails_the_stage_as_one_call_did(tmp_path, bad):
     inner = k8s_guard(tmp_path).handler
 
     def handler(tool, args, log):
-        return 1 if log == "ports-k8s.log" else inner(tool, args, log)
+        return 1 if log == bad else inner(tool, args, log)
     result = k8s_run(tmp_path, FakeGuard(tmp_path, handler=handler), intensity=TODAY)
-    assert result.state == "failed" and "nmap exited 1" in result.reason
+    assert result.state == "failed" and result.reason == f"nmap exited 1 ({bad})"
+
+
+# r1 G1 (safety): site-fragile and k8s hosts open, NO other host: two calls, never a collapse into one that would send
+# the k8s hosts' NodePorts and signature ports to C and D
+def test_today_site_fragile_and_k8s_hosts_with_no_other_host_are_two_calls(tmp_path):
+    guard = k8s_guard(tmp_path, top=TOP)               # E is live with nothing open
+    result = k8s_run(tmp_path, guard, scope=FRAG_SCOPE, intensity=TODAY)
+    assert confirms(guard) == [
+        (confirm_argv([80, 3389, 11434], [C, D], "ports-fragile.xml"), "ports-fragile.log"),
+        (confirm_argv([22, 445, 6443, 9100, 10250, 11434, 30080, 31000], [A, B], "ports-k8s.xml"), "ports-k8s.log")]
+    own = {ip: {p for i, p in [*TOP, *K8S_WORLD] if i == ip} for ip in (C, D)}
+    for args, _ in confirms(guard):
+        if set(hosts_of(args)) & {C, D}:
+            assert set(listed(args)) <= own[C] | own[D] and not set(listed(args)) & NODEPORTS, args
+    assert result.state == "done" and 30080 in saved(tmp_path)[A]
+
+
+def test_today_k8s_hosts_alone_are_mains_one_call(tmp_path):
+    """Only k8s hosts have an open port (no site-fragile host, no other): one ports.xml call, as main makes."""
+    world = [(A, 6443), (A, 30080), (B, 10250), (B, 31000)]
+    guard = world_guard(tmp_path, top=[(A, 22), (B, 445)], world=world)
+    result = k8s_run(tmp_path, guard, scope=None, intensity=TODAY)
+    assert nodeport_calls(guard) == [(nodeport_argv([A, B]), "naabu-extra-nodeports.log")]
+    assert confirms(guard) == [(confirm_argv([22, 445, 6443, 10250, 30080, 31000], [A, B], "ports.xml"), "ports.log")]
+    assert result.state == "done"
 
 
 def test_derive_reads_the_k8s_confirmation(tmp_path):

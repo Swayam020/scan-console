@@ -149,7 +149,7 @@ def judged_device_records(run_dir: Path, oui_table: dict | None, scope: Scope, r
             if why is None and bare is not None:
                 why = fragile_hit(bare, when)
                 if why is not None:
-                    why += f" (judged without the extra-call ports {', '.join(map(str, dropped))})"
+                    why += f" (judged without the extra-call ports {stripped_words(dropped)})"
             return why
         # HYPERVISOR-CHECK-30N step 1: every signature is tested and every match recorded (`signatures`, ruleset order);
         # `signature` and `why` stay the first match's for every existing reader (FIX 1: the order still names it)
@@ -168,6 +168,18 @@ def judged_device_records(run_dir: Path, oui_table: dict | None, scope: Scope, r
     return out
 
 
+def stripped_words(ports: list[int]) -> str:
+    """The stripped ports a `why` names: each one, except the NodePort range's (NEXT 347 r1 nit 6), named once with how
+    many ("6443 and 2768 NodePorts in 30000-32767"): every NodePort open would be 2,768 numbers in run.json and the
+    report. report._SUFFIXES reads both shapes."""
+    low, high = NODEPORT_RANGE
+    inside = sum(1 for p in ports if low <= p <= high)
+    words = [", ".join(str(p) for p in ports if not low <= p <= high)] if len(ports) > inside else []
+    if inside:
+        words.append(f"{inside} NodePort{'' if inside == 1 else 's'} in {low}-{high}")
+    return " and ".join(words)
+
+
 def _own_view(judged: dict, dropped: list[int], when: dict) -> str | None:
     """NEXT 418 (fix C, F form; the pen 2 Dec): `when` judged on the device without only the extra-call ports it does not
     name. FIX 1's bare view strips every extra-call port, signature ports too (round 2 (c)), so a ports_only row with a
@@ -179,7 +191,7 @@ def _own_view(judged: dict, dropped: list[int], when: dict) -> str | None:
         return None
     view = {**judged, "ports": [p for p in judged["ports"] if not (p.get("proto") != "udp" and p.get("port") in own)]}
     why = fragile_hit(view, when)
-    return None if why is None else why + f" (judged without the extra-call ports {', '.join(map(str, own))})"
+    return None if why is None else why + f" (judged without the extra-call ports {stripped_words(own)})"
 
 
 def recorded_signatures(entry) -> tuple[str, ...] | None:
