@@ -201,13 +201,14 @@ from scanengine import (authorisation, authority, baseline, cdn, doctor, engagem
                         environment, estimate, hostscope, inventory, loadavg, onboarding, oui, purge,
                         purge_delete, report, prestart, resolve, scopeprop, siem, tools, vulns)
 from scanengine import exceptions as site_exceptions
+from scanengine import startrecord
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.authority import effective_time_budget
 from scanengine.grammar import Ctx
 from scanengine.guard import (MODES as FRAGILE_MODES, TIERPLAN, Guard, HvSources, ListenSetup, TierSources, tiers_on,
                               scrub_nuclei_jsonl)
 from scanengine.text import plural
-from scanengine import hostnet, samehost, sitecover, sitekey
+from scanengine import analyst_prompt, hostnet, samehost, sitecover, sitekey
 from scanengine.intensity import (DEFAULT_INTENSITY, resolve_intensity, tls_parallel_source)
 from scanengine.intensity import (approval_intensity as approval_intensity,
                                   speed_summary as speed_summary)
@@ -304,6 +305,16 @@ def _refused(line: str) -> int:
     if _REFUSALS is not None:
         _REFUSALS.append(line)
     return 2
+
+
+def _write_start_record(run_dir: Path) -> None:
+    """csec F8: engine.start (`scanengine.startrecord`), so the console can tell this engine from a process that later
+    holds its pid. Any failure writes no record (the console then reads argv only, as before) and never stops the run."""
+    try:
+        startrecord.write_record(run_dir / "engine.start", os.getpid())
+    except (OSError, ValueError) as exc:
+        print(f"scan: no engine.start written ({exc}); the console tells this engine by its command line only",
+              file=sys.stderr)
 
 
 def _site_lock(site_runs: Path):
@@ -667,6 +678,7 @@ def cmd_run(args) -> int:
             private_mkdir(run_dir)                      # a racing same-id start raises and exits 2
         args.run_dir = run_dir                      # where `scan quickstart` finds the report
         (run_dir / "engine.pid").write_text(f"{os.getpid()}\n")   # how a caller stops this engine
+        _write_start_record(run_dir)                # csec F8: beside engine.pid, never inside it
         profile_sha = engagement.profile_digest(profile)     # D-23: the profile as run, on every audit line
         # what authorised the run, on every audit line: the engagement and its checksum, or a free
         # run's acknowledgement in their place (D-24a)
@@ -1922,24 +1934,32 @@ def _kb_rows():
 
 
 def _analyst_models(site: Site) -> list:
-    """What the site's own model endpoint says it has (`GET <url>/models`): the second of the two
+    """What the site's own model endpoint says it has (`GET <url>/models`): the second of the
     questions `--probe` pays for, and UNVERIFIED, since the product's only other call to this
-    endpoint is `POST <url>/chat/completions` (`scanengine/analyst_prompt.py:75`). A key, if this
-    site has one, is read per call and sent as a header to the URL the site named, as the analyst's
-    client does (`scanengine/analyst_prompt.py:62-66`); an HTTP answer is refused in the words that
-    client gives one, which is what lets the doctor tell a route it does not support from an
-    endpoint that is not there."""
+    endpoint is `POST <url>/chat/completions` (`scanengine/analyst_prompt.py`: `ask`). It goes out as
+    the analyst's client sends: the same headers, the key read per call and sent only to the URL the
+    site named (`analyst_prompt._headers`), and the same opener, which refuses a redirect rather
+    than carry the key to a URL the endpoint chose (`analyst_prompt.OPENER`; r1 MF3). An HTTP answer
+    is refused in the words that client gives one, which is what lets the doctor tell a route it
+    does not support from an endpoint that is not there."""
     # doctor._analyst_check calls this probe only for a site with an analyst block (site.analyst not None)
     cfg = cast(AnalystConfig, site.analyst)
-    headers = {}
-    if cfg.api_key_file is not None:
-        headers["Authorization"] = f"Bearer {cfg.api_key_file.read_text(encoding='utf-8').strip()}"
+    request = urllib.request.Request(f"{cfg.url}/models", headers=analyst_prompt._headers(cfg))
     try:
-        request = urllib.request.Request(f"{cfg.url}/models", headers=headers)
-        with urllib.request.urlopen(request, timeout=PROBE_TIMEOUT) as response:
+        with analyst_prompt.OPENER.open(request, timeout=PROBE_TIMEOUT) as response:
             return json.loads(response.read()).get("data") or []
     except urllib.error.HTTPError as exc:
         raise ValueError(f"the model endpoint answered HTTP {exc.code}") from exc
+
+
+def _analyst_response_format(site: Site) -> bool:
+    """Whether the site's own model endpoint accepts `response_format` (ANALYST-400): the third of
+    the questions `--probe` pays for, asked as the analyst client's own one-token POST
+    (`scanengine/analyst_prompt.py`: `probe_response_format`), so the doctor asks nothing the run
+    would not and reads the key the same way. True, or False for the 400 the client falls back
+    from; anything else raises, and the doctor's line says it went unasked."""
+    cfg = cast(AnalystConfig, site.analyst)
+    return analyst_prompt.probe_response_format(cfg)
 
 
 def cmd_doctor(args) -> int:
@@ -1978,6 +1998,7 @@ def cmd_doctor(args) -> int:
     # so for_site returns its Wazuh connector there
     siem_agents = (lambda: cast(siem.Siem, siem.for_site(site)).agents()) if args.probe else None
     analyst_probe = (lambda: _analyst_models(site)) if args.probe else None
+    analyst_format_probe = (lambda: _analyst_response_format(site)) if args.probe else None
     # Everything the doctor is asked to date or to call is handed over, never looked up beside it:
     # the inventory this run would use, the KB store the vulns step would read, this site's
     # descriptor, and this site's `exceptions.yml` problems — the lines the run reader prints, from
@@ -1988,7 +2009,8 @@ def cmd_doctor(args) -> int:
     # `scan update-oui` writes.
     checks = doctor.check_site(site, now=now, selected=selected,
                                tools_infos=tools.inventory(probe=True), kb_meta=_kb_rows(),
-                               siem_agents=siem_agents, analyst_probe=analyst_probe, descriptor=d,
+                               siem_agents=siem_agents, analyst_probe=analyst_probe,
+                               analyst_format_probe=analyst_format_probe, descriptor=d,
                                exceptions=site_exceptions.problem_lines(site.dir),
                                # this host's `ip -4` answers, asked only of a site holding an
                                # acknowledgement: its row is judged as a free run would be (D-24a)
