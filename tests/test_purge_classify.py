@@ -30,6 +30,7 @@ LOCAL = datetime.now().astimezone().tzinfo      # run_id_time reads an id as loc
 # a raw tool's whole working directory (`.nxc/`) is raw by its prefix.
 RAW = ("discover.xml", "discover.log", "ports.xml", "ports.log", "naabu.json", "naabu.log",
        "naabu-extra.json", "naabu-extra-fragile.json", "ports-extra-fragile.failed.xml",
+       "naabu-extra-nodeports.json", "naabu-extra-nodeports.log", "ports-k8s.xml", "ports-k8s.log",
        "versions.xml", "versions.log", "smb.log", "httpx.json", "httpx.log",
        "web-pass-a.log", "web-pass-b.log", "nuclei-pass-a.jsonl", "nuclei-pass-b.jsonl",
        "nuclei.jsonl", "nuclei-carried.jsonl", "run.json.tmp", "vulns.json.tmp",

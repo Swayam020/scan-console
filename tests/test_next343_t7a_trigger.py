@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from helpers import make_ctx
-from scanengine import autofragile, pipeline
+from scanengine import autofragile, pipeline, tiers
 from scanengine.grammar import Refused
 from scanengine.run import RunState, StageState
 from scanengine.stages import StageResult
@@ -157,8 +157,10 @@ def test_nothing_reads_the_record_back():
 
 
 def test_the_shadow_run_keeps_every_stage_and_count(tmp_path, monkeypatch):
-    """I5 on the whole fake run: with tier sources the stages and their counts are the ones before tiers existed."""
+    """I5 on the whole fake run: with tier sources the stages and their counts are the ones before tiers existed. T11:
+    the tiers are on, so shadow mode is tested with the flag patched off."""
     from test_guard_fragile import BEFORE_COUNTS, BEFORE_STATES, run_small
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     csv = tmp_path / "oui.csv"
     csv.write_text("Registry,Assignment,Organization Name\n")
     ts = replace(sources(tmp_path), oui=csv)

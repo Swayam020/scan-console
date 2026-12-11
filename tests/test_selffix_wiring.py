@@ -348,6 +348,7 @@ ALLOW = {
         "_naabu_then_nmap": [["QuietRefused"]],
         "_nmap_extra": [["QuietRefused"]],
         "_nmap_only": [["QuietRefused"]],
+        "_nodeport_estimate": [["Exception"]],  # r1: estimate never stops a scan stage
         "_recall_after": [["QuietRefused"]],
     },
     "scanengine/stages/login.py": {"run": [["Refused"]]},
@@ -379,6 +380,7 @@ ALLOW = {
     # holds the re-call's second refusal. The pool's abort stays `run`'s broad clause as on main.
     "scanengine/stages/web.py": {
         "_recall_after": [["QuietRefused"]],
+        "_probe_once": [["QuietRefused"]],          # NEXT 345: the probe-only httpx call's quiet race, as run's
         "run": [["QuietRefused"], ["QuietRefused"], ["Exception"], ["BaseException"]],
         "run.call": [["QuietRefused"]],
     },
@@ -449,7 +451,7 @@ QUIET_REFUSED_SITES = {
     "scanengine/stages/tls.py": {"_mass_call", "_sequential", "_retry"},
     "scanengine/stages/ports.py": {"_confirm_one", "_naabu_extra", "_naabu_then_nmap", "_nmap_extra",
                                   "_nmap_only"},
-    "scanengine/stages/web.py": {"run", "run.call"},
+    "scanengine/stages/web.py": {"run", "run.call", "_probe_once"},
 }
 
 

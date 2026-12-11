@@ -281,7 +281,18 @@ def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
                 names = len(ctx.scope.name_addresses.names_for(ip))
                 bare = 1 if ctx.scope.in_site(ip) or not names else 0
                 per_device[ip] = per_device.get(ip, 0) + bare + names
-            return {"services": len(cands), "device_urls": list(per_device.values())}
+            # NEXT 345: the URLs web.run's own probe-only httpx call asks (bare-address side only), from ports.json
+            # with its unconfirmed rows (a host holding one gets none); the services they turn up are not billed here.
+            # Without a usable httpx web.run makes no probe call, so none is billed (345 r1, safety minor 3).
+            # Billed at HTTPX_S_PER_URL (0.31 s, measured on web candidates that answer); a silent probe-only port
+            # costs ~2 s of wall time (https then http, 10 s each, 10 threads), so a mostly silent list can run ~6x
+            # over this bill, up to PROBE_TIMEOUT (spec 345 MF-4 chose the measured rate; P11 measures).
+            probe_n = 0
+            if usable(ctx, "httpx") is not None:
+                raw = _read_json(ctx, "ports.json")
+                probe = web.probe_only(keep(versions) if versions is not None else None, keep(raw))
+                probe_n = sum(1 for ip, _url in probe if web.bare_side(ctx.scope, ip))
+            return {"services": len(cands), "device_urls": list(per_device.values()), "probe_only": probe_n}
         if name == "tls":
             from scanengine.stages import tls
             todo = tls.targets(ctx)
@@ -452,9 +463,9 @@ def _stages(state, ctx, oui_table: dict, registry: dict, blocked: str | None,
             if cin.get("extra_error"):
                 extra["estimate_extra_error"] = cin["extra_error"]
         if name == "fragile":               # NEXT 343 T8: shadow mode, its own budget setting, its phase bound
-            skip = _fragile_gate(state, ctx, budget_s, used)
-            if skip is not None:
-                stage.state, stage.reason = "skipped", skip
+            gate = _fragile_gate(state, ctx, budget_s, used)
+            if gate is not None:
+                stage.state, stage.reason = gate
                 state.save(ctx.run_dir)
                 continue
         elif budget_s is not None and name in BUDGET_STAGES:
@@ -482,9 +493,18 @@ def _stages(state, ctx, oui_table: dict, registry: dict, blocked: str | None,
 
         start_estimate = extra.get("estimate_s")      # the stage-start value, before any revision
         def revise_estimate(seconds, _stage=stage, _state=state, _dir=ctx.run_dir, _extra=extra,
-                            _start=start_estimate):
-            """NEXT 641b: let a stage revise its own estimate (e.g., once web carry plan is known)."""
-            if type(seconds) is not int or seconds < 0 or seconds > 10 ** 8:
+                            _start=start_estimate, *, add_to_start=False, label="carry"):
+            """NEXT 641b: let a stage revise its own estimate (e.g., once web carry plan is known).
+            NEXT 347: `add_to_start` makes it the stage-start estimate plus `seconds` (the ports stage's NodePort
+            bound, at plan time); with no int start estimate there is nothing to add to and nothing is revised.
+            `label` is what estimate_revised records."""
+            if type(seconds) is not int or seconds < 0:
+                return
+            if add_to_start:
+                if type(_start) is not int:
+                    return
+                seconds += _start
+            if seconds > 10 ** 8:
                 # int >= 0 only (bool is a subclass of int, so `type is int` rejects True/False);
                 # the cap keeps a huge value out of run.json (json refuses ints over 4300 digits)
                 return
@@ -493,7 +513,7 @@ def _stages(state, ctx, oui_table: dict, registry: dict, blocked: str | None,
             if "estimate_first_s" not in _extra and _start is not None:
                 _extra["estimate_first_s"] = _start
             _extra["estimate_s"] = seconds
-            _extra["estimate_revised"] = "carry"
+            _extra["estimate_revised"] = label
             _stage.counts = dict(_stage.counts or {}) | _extra
             _state.save(_dir)
 
@@ -555,7 +575,7 @@ def _stages(state, ctx, oui_table: dict, registry: dict, blocked: str | None,
     return blocked, vulns_devices
 
 
-def _over_budget(est, budget_s: int, used: float, guard) -> str | None:
+def _over_budget(est, budget_s: int | float, used: float, guard) -> str | None:
     """NEXT 277: the skip reason when a stage estimated at `est` s would not finish inside what is left of the budget or of the
     authorised window (guard.window_left), whichever ends first; None when it fits or its time is not known. A window end nearer
     than the budget's, or at the same time, names itself (NEXT 281 change request): the window is the hard cut."""
@@ -583,32 +603,61 @@ def _tiers_on(guard) -> bool:
         return False
 
 
-def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> str | None:
-    """NEXT 343 T8 (spec v6 §5.3, §5.4; I5, I17): why the `fragile` stage does not start, or None. In this order, after the
+_UNREAD = object()       # _fragile_gate: a guard without `tier_sources` (not None: the budget checks follow)
+
+
+def _no_plan(record) -> bool:
+    """Whether a guard's tier record says it has no plan: exactly a dict with no `devices` key (Guard.tier_record's
+    {"error": ...}). Anything else (a plan, a `devices` key of any value, a record that is not a dict) is not known to
+    be no plan, so the gate's budget checks follow."""
+    return type(record) is dict and "devices" not in record
+
+
+def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> tuple[str, str] | None:
+    """NEXT 343 T8 (spec v6 §5.3, §5.4; I5, I17): (the stage's state, why) when the `fragile` stage does not start, or
+    None; the state is "skipped" except where lane r1 sfh MINOR-3 below says "failed". In this order, after the
     Stop check, the auto-fragile block and DEPENDS: tiers off (`guard.tiers_on` not exactly True, or it raises) is SHADOW
     and touches nothing: no cap, no budget asked, no record. A fragile_budget_minutes the stage cannot read, or a site time
     budget (or the authorised window) with less left than the phase bound (`_over_budget(minutes*60 + TIER_PHASE_OVERHEAD_S)`, R3-MF-2): the
     guard's plan is capped to leave_alone (narrow-only, audited by the guard) and run.json `fragile` records every device
     left out with why. The reasons `run.budget_skipped` reads carry the budget prefix (review r0 nit 2: a setting that did
-    not read leaves the run partial too, never "done"). Never raises."""
+    not read leaves the run partial too, never "done"). T11 spec review SHOULD-4: a guard given no tier sources (exactly
+    None: a site with no fragile mode, leave-alone, or settings that did not read) has no tier plan and the stage would
+    touch nothing, so it is the stage's own NO_SOURCES skip before any budget is asked: no cap, no record, no budget
+    prefix, the run not made partial. A `tier_sources` that is missing is not None (the budget checks follow as before),
+    and one whose read raises is a budget that cannot be judged (capped, partial; fail closed). Safety review r1 nit 2:
+    the skip also needs the guard to have no plan (`_no_plan` of its tier record); sources gone after a plan was built,
+    or a record that raises or is not a dict without `devices`, go through the budget checks (the cap path). Lane r1 sfh
+    MUST-1: the authorised window is asked even when the site has no time budget (the window alone against the bound).
+    Lane r1 sfh MINOR-3: the no-sources reason says why (`_no_sources`); a gap fails the stage. NIT-2: a tier record
+    that raises is worded as the plan, not the budget. Never raises."""
     from scanengine.stages import fragile
     if not _tiers_on(ctx.guard):
-        return fragile.SHADOW
+        return "skipped", fragile.SHADOW
     minutes = None
     why: str | None = None
     left_out: str = ""
+    judged = "the guard's tier plan"                # NIT-2: what a read that raises was judging, for its words
     try:
+        # SHOULD-4: exactly None only; a missing attribute is not None, and a read that raises is the except below.
+        # Safety review r1 nit 2: and only with no plan (the guard's record a dict without `devices`); a plan built
+        # before the sources went, or a record it cannot read, is narrowed by the budget checks below (fail closed)
+        if getattr(ctx.guard, "tier_sources", _UNREAD) is None and _no_plan(cast(Guard, ctx.guard).tier_record()):
+            return _no_sources(state)
+        judged = "the phase budget"
         minutes = fragile.budget_minutes(ctx)
         if minutes is None:
             # review r0 nit 2: a setting that did not read is a stage left out like a time-budget skip, so the run is
             # partial and the report cover names it (run.budget_skipped/left_out_labels read the budget prefix)
             why, left_out = f"{BUDGET_REASON}: {fragile.BAD_BUDGET}", fragile.BAD_BUDGET
-        elif budget_s is not None:
-            why, left_out = _over_budget(fragile.phase_bound_s(minutes), budget_s, used, ctx.guard), fragile.TIME
         else:
-            why = None
+            # lane r1 sfh MUST-1: the authorised window is asked whether or not the site has a time budget; with none,
+            # the window alone judges the phase bound (an unbounded budget, nothing used), so a phase whose final checks
+            # the window would cut never starts
+            limit, spent = (budget_s, used) if budget_s is not None else (float("inf"), 0.0)
+            why, left_out = _over_budget(fragile.phase_bound_s(minutes), limit, spent, ctx.guard), fragile.TIME
     except Exception as exc:  # broad: fail closed: a budget it cannot judge starts nothing
-        left_out = f"the phase budget could not be judged ({type(exc).__name__}): no fragile device was touched"
+        left_out = f"{judged} could not be judged ({type(exc).__name__}): no fragile device was touched"
         why = f"{BUDGET_REASON}: {left_out}"     # review r0 nit 2: partial, not "done", for the same reason
     if why is None:
         return None
@@ -617,18 +666,62 @@ def _fragile_gate(state: RunState, ctx: StageContext, budget_s, used: float) -> 
     if cap_failed:                              # SFH-9D ST1: a cap that raised is recorded (its type only), not swallowed
         state.fragile["cap_failed"] = cap_failed
     _plan_copy_now(state, ctx)
-    return why
+    return "skipped", why
+
+
+def _no_sources(state: RunState) -> tuple[str, str]:
+    """Lane r1 sfh MINOR-3 (safety final MINOR-3): why a guard with no tier sources and no plan has none, from run.json
+    fragile_settings (the CLI records them, and any sources build error, before the guard is built). Allow-only: exactly
+    a record that read (a dict, `error` present and None, no `tier_sources_error`) whose mode is leave-alone is the
+    site's own choice, skipped with area_words.FRAGILE_LEFT_ALONE ("not part of this scan"; the run not partial). A
+    setting that did not read (`error` text), a sources build that raised (`tier_sources_error` text) and any record it
+    cannot read are a gap: "failed" with why (the run partial), run.json `fragile` the error record. No record at all
+    (None: a caller that resolved no settings, tests and older callers; the CLI always records) keeps NO_SOURCES, a skip.
+    Never raises."""
+    from scanengine.area_words import FRAGILE_LEFT_ALONE
+    from scanengine.stages import fragile
+    rec = state.fragile_settings
+    if rec is None:
+        return "skipped", fragile.NO_SOURCES
+    why = fragile.UNEXPLAINED
+    if type(rec) is dict:
+        error, built = rec.get("error"), rec.get("tier_sources_error")
+        if type(error) is str and error:
+            why = f"{fragile.SETTINGS_UNREAD}: {error}"
+        elif type(built) is str and built:
+            why = f"{fragile.NO_PLAN_BUILD}: {built}"
+        elif "error" in rec and error is None and built is None and rec.get("mode") == "leave-alone":
+            # N2: FRAGILE_LEFT_ALONE only when the site itself chose it, not when engagement/cli lowered it
+            said = rec.get("said") or {}
+            if said.get("site") == "leave-alone":
+                return "skipped", FRAGILE_LEFT_ALONE
+            # engagement or --fragile lowered it: still a skip, but say which
+            who = next((w for w, m in said.items() if m == "leave-alone"), "engagement or --fragile")
+            return "skipped", f"fragile mode leave-alone: {who} set leave-alone"
+    state.fragile = {"error": why}
+    return "failed", why
 
 
 def _fragile_record(state: RunState, ctx: StageContext, stage) -> None:
     """After the `fragile` stage, whatever its end: its record leaves the counts for run.json `fragile` (it is no count),
-    and run.json's copy of the tier plan becomes the guard's live plan (the moves its doors made). Never raises."""
+    and run.json's copy of the tier plan becomes the guard's live plan (the moves its doors made). Lane r1 sfh MINOR-5: a
+    stage "stopped" while the guard is not (the authorised window ended under it, WindowEnded: nobody pressed Stop) left
+    devices partly checked, so it is "partial" (its reason kept) and the run is partial, never "done". MINOR-1: the stage's
+    own error record ({"error": ...}: tier sources but no plan) is run.json `fragile` too; MINOR-4: a stage that was not
+    skipped and left no record gets {"error": "no fragile record: the stage <state>: <reason>"}. Never raises."""
+    if stage.state == "stopped" and getattr(ctx.guard, "stopped", False) is not True:
+        stage.state = "partial"
     try:
         counts = stage.counts if isinstance(stage.counts, dict) else {}
         from scanengine.stages import fragile
         record = counts.pop(fragile.RECORD, None)
         if isinstance(record, dict) and isinstance(record.get("devices"), list):
             state.fragile = record
+        elif isinstance(record, dict) and set(record) == {"error"} and isinstance(record["error"], str):
+            state.fragile = record                  # lane r1 sfh MINOR-1: the stage's own error record (no tier plan)
+        elif stage.state != "skipped":
+            # lane r1 sfh MINOR-4: a stage that ran (or failed, or was stopped) and left no record says so in run.json
+            state.fragile = {"error": f"no fragile record: the stage {stage.state}: {stage.reason}"}
     except Exception as exc:  # broad: fail closed: a record it cannot make is the error record
         state.fragile = {"error": f"no fragile record: {type(exc).__name__}: {exc}"}
     _plan_copy_now(state, ctx)
@@ -696,7 +789,8 @@ def _classified_with(ctx: StageContext, oui_table: dict) -> tuple[dict, str | No
         ruleset = rules.load_layers(Path(ctx.config_dir) / "rules.yml", ctx.site_rules)
         # FIX 1 MUST-1 (+ round 2 (c)): no port the extra calls send takes a mark away, signature ports included,
         # except a port network-bgp's ports_none names (NEXT 339, decisions-log)
-        only = autofragile.extra_ports(ctx.profile, ctx.ports_extra, ruleset, usable(ctx, "naabu") is not None)
+        # NEXT 347: plus the NodePort range where the ports stage's NodePort call can run (classify_strip_ports)
+        only = autofragile.classify_strip_ports(ctx.profile, ctx.ports_extra, ruleset, usable(ctx, "naabu") is not None)
         return autofragile.classify(ctx.run_dir, oui_table, ctx.scope, ruleset, extra_only=only), None, ruleset
     except Exception as exc:  # broad: fail closed: any classify failure makes every open-port address fragile
         # fail closed: the fallback below treats every address with an open port as fragile

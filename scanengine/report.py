@@ -832,7 +832,8 @@ _NO_ANSWER = (
     re.compile(rf"^no confirmed TCP ({_PORT_LIST}) open$"),       # runs before NEXT 511
 )
 _SUFFIXES = (re.compile(r" \(an unconfirmed port counts\)$"),
-             re.compile(r" \(judged without the extra-call ports ([0-9, ]+)\)$"))
+             # NEXT 347 r1 nit 6: the NodePort range is named once, with its count (autofragile.stripped_words)
+             re.compile(r" \(judged without the extra-call ports ((?:[0-9, ]+ and )?\d+ NodePorts? in 30000-32767|[0-9, ]+)\)$"))
 
 
 def _ports_of(text: str) -> list[int]:
@@ -1863,9 +1864,12 @@ def _count_words() -> dict[str, frozenset]:
     from scanengine.nuclei_pass_a import PASS_A_RULE
     from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_FALLBACK_RULE, PASS_B_RULE
     from scanengine.pipeline import HV_OFF
+    from scanengine.stages import timeout_reason
     from scanengine.stages.ports import CAPPED
+    from scanengine.stages.web import PROBE_TIMEOUT
     from scanengine.webcarry import PASS_A_SPLIT_RULE
     return COUNT_WORDS | {"capped": frozenset({CAPPED}),
+                          "probe_only_failed": frozenset({timeout_reason(PROBE_TIMEOUT)}),       # NEXT 345 r1
                           "pass_a_rule": frozenset({PASS_A_RULE, PASS_A_SPLIT_RULE}),
                           "hv_skipped": frozenset({HV_OFF, *HV_SKIPPED_WORDS}),
                           "pass_b_rule": frozenset({PASS_B_RULE, PASS_B_AS_RULE, PASS_B_FALLBACK_RULE})}
@@ -1959,6 +1963,13 @@ COUNT_LABELS = {
     "extra_ports_fragile": ("extra port checked on a fragile device", "extra ports checked on fragile devices"),
     "extra_fragile_retry": ("fragile extra port check first failure", "fragile extra port check first failures"),
     "extra_fragile_unparsed": ("fragile extra port line not parsed", "fragile extra port lines not parsed"),
+    # NEXT 347: the Kubernetes NodePort call (30000-32767, only on a device showing 6443 or 10250)
+    "nodeport_ports": ("Kubernetes NodePort found open", "Kubernetes NodePorts found open"),
+    "nodeport_hosts": ("device given the Kubernetes NodePort check", "devices given the Kubernetes NodePort check"),
+    "nodeport_retry": ("Kubernetes NodePort check first failure", "Kubernetes NodePort check first failures"),
+    "nodeport_unparsed": ("Kubernetes NodePort line not parsed", "Kubernetes NodePort lines not parsed"),
+    "nodeport_stray": ("Kubernetes NodePort check answer not asked for, left out",
+                       "Kubernetes NodePort check answers not asked for, left out"),
     "failed_groups": ("port group not confirmed", "port groups not confirmed"),
     "signature_ports": ("signature port check", "signature port checks"),
     "auto_fragile_count": ("device treated as fragile automatically", "devices treated as fragile automatically"),
@@ -1982,6 +1993,13 @@ COUNT_LABELS = {
     "urls": ("web page found", "web pages found"),
     "confirmed": ("web page answered", "web pages answered"),
     "httpx_rows_dropped": ("web page line dropped", "web page lines dropped"),
+    # NEXT 345 r1 (hunter #4): the web stage's own look at the open ports no rule named as web, so a timed-out
+    # probe is seen on the main report, not only in Appendix J
+    "probe_only": ("other open port asked for a web page", "other open ports asked for a web page"),
+    "probe_only_answered": ("other open port answering as a web page", "other open ports answering as a web page"),
+    "probe_only_not_asked": ("other open port not asked for a web page", "other open ports not asked for a web page"),
+    "probe_only_failed": ("web check of the other open ports not finished",
+                          "web checks of the other open ports not finished"),
     "name_targets": ("name checked", "names checked"),
     "name_services": ("web service found by name", "web services found by name"),
     "findings": ("web check match", "web check matches"),
@@ -2085,6 +2103,9 @@ COUNT_LABELS = {
 
 # the same key means different things on different stages (web `findings` = its check matches, analyse `findings` =
 # the rules' findings), so a stage can override a label; anything not named here keeps COUNT_LABELS' generic words
+# NEXT 347 r1 F7: a count whose label states a finding ("NodePorts found open") reads, with a word value ("failed",
+# "not checked", "not recorded"), as the check it counts, so "found open: failed" is never printed
+COUNT_WORD_LABELS = {"nodeport_ports": "Kubernetes NodePort check"}
 COUNT_LABELS_BY_STAGE = {
     ("web", "findings"): ("web check match", "web check matches"),
     ("analyse", "findings"): ("finding from the scan's rules", "findings from the scan's rules"),
@@ -2148,6 +2169,8 @@ def count_cell(key, value, stage: str | None = None):
     if label is None:
         return ""
     shown = count_word(key, value)
+    if not isinstance(shown, (int, float)) or isinstance(shown, bool):
+        label = (COUNT_WORD_LABELS.get(key, label[0]), label[1])
     if isinstance(shown, bool):
         return f"{label[0]}: {'yes' if shown else 'no'}"
     if shown is None:

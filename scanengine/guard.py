@@ -78,7 +78,7 @@ audit into (the doctor's `--probe`).
 
 NEXT 343 T3 (FRAGILE-TIERS-1N, spec v6 §2.1, §2.5): `lightread(ip, port, kind)` is the guard's door to one light read of
 a fragile device (scanengine/lightwire.py, imported by the guard alone), built like `hvread`. It runs only when
-tiers.FRAGILE_TIERS_ON is exactly True (read at call time; shadow mode until T11), the run is not stopped and its window
+tiers.FRAGILE_TIERS_ON is exactly True (read at call time; on since T11, False = shadow mode), the run is not stopped and its window
 is open, the hand-off is not held, and the read is on the guard's own light plan (`_light_plan`: None on main, so every
 read is refused until T7a builds it; {(ip, port, kind): LightDevice}). Refused too (audited, the wire never reached): a
 never-port (tiers.NEVER_PORTS or the device's own printing ports), a pair off tiers' read table (ssh only on 22 or a port
@@ -230,8 +230,8 @@ from urllib.parse import urlsplit
 
 from scanengine.auditlog import append
 from scanengine.budget import FAMILY, Budget, Slot
-from scanengine.grammar import (GRAMMARS, NUCLEI_RAW_KEYS, PINNED_CONFIG_DIR, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar,
-                                Refused, call_names, probe_depth, vet_siem_ssh)
+from scanengine.grammar import (GRAMMARS, NUCLEI_RAW_KEYS, PINNED_CONFIG_DIR, TESTSSL_MASS_MAX_WAIT, CredGrammar,
+                                Ctx, Grammar, Refused, call_names, probe_depth, vet_siem_ssh)
 from scanengine.intensity import (DEFAULT_INTENSITY, KEYS, Intensity, clamp_to_ceiling, httpx_limits,
                                   naabu_rate, nmap_limits, nmap_lone_rate, nmap_max_rate,
                                   nuclei_rl, slots_of, tls_parallel_of)
@@ -245,6 +245,29 @@ from scanengine.stages import confirmed_only
 
 WINDOW_ENDED = "authorised window ended"   # engagement end or the free run's 8 h (D-24a)
 SECRET_IN_ARGV = "a value passed by environment appears in the arguments"
+# NEXT 637-carry NIT-2: a refusal whose own reason held this call's env value is audited with this
+# fixed text instead; it says the reason was withheld, never which part held the value.
+SECRET_IN_REASON = "the refusal's reason is withheld: it held a value passed by environment"
+# NEXT 637-carry MINOR-1 (a): only a call whose tool's grammar is exactly a CredGrammar may pass
+# env_extra. Every other tool's refusal text (a path the guard built, a targets-file host) was never
+# checked against a secret, so an extra is refused before any of it is built (allow-only).
+ENV_EXTRA_CRED_ONLY = "only a credential reader's call may pass values by environment"
+# NEXT 637-carry NIT-4 (Swayam, ruling (b)): every env value a call passes is redacted from every field
+# of every audit line this guard writes after it (`redact_audit`). R2: audit results are fixed text
+# (ALLOWED, REFUSED, etc), never a guard-built path or host, but `redact_audit` works by substring, so
+# a value that matches any part of one would leave that audit line without a verdict. The guard refuses
+# such values before any call. A value shorter than AUDIT_SECRET_MIN also cannot be redacted without
+# mangling lines that merely share a few characters, so those are refused too. MASK-MIN-6-11D: 6
+# characters minimum.
+AUDIT_SECRET_MIN = 6
+# Every value that appears as a "result" field in an audit line (none hold paths or hosts):
+FIXED_AUDIT_RESULTS = frozenset({
+    "ALLOWED", "REFUSED", "WIDENED", "RESULT", "BASELINE", "TIERLIST", "WITHDRAWN",
+    "SCRUB-FAILED", "LISTEN-HINTS", "LISTEN-DECODE-FAILED", "LISTEN-LEFT",
+    "CAPPED", "FINAL", "HELD", "MOVED", "PLANNED", "SELF-FIX", "SETTINGS", "STOPPED",
+})
+ENV_EXTRA_TOO_SHORT = f"a value passed by environment must be at least {AUDIT_SECRET_MIN} characters"
+ENV_EXTRA_MATCHES_FIXED_RESULT = "a value passed by environment must not match any guard audit result"
 REDACTED = "<redacted>"          # what an argument holding such a value is audited as
 # `env_extra` may add, or unset, only names in the product's own namespace: anything else could
 # override the guard's scrubbing, its caps or its pinned config (NEXT 623a minor 3). The one
@@ -260,6 +283,55 @@ def secret_leaks(args, env_extra, log_name=None) -> list[bool]:
     secrets = [v for v in (env_extra or {}).values() if v]    # an empty value matches anything
     checked = list(args) if log_name is None else [*args, log_name]
     return [any(s in str(item) for s in secrets) for item in checked]
+
+
+def takes_env_extra(grammar) -> bool:
+    """NEXT 637-carry MINOR-1 (a), shared by Guard.call and the test fake (nit2): True only for a
+    grammar that is exactly a CredGrammar (allow-only: None, any other grammar or a subclass is False).
+    A CredGrammar's refusal reasons hold only the caller's own args, which `call` has already checked,
+    its --target, or fixed text, so the raised exception (stage.reason, run.json, the report's notes)
+    can name no path or host the guard built. That text is not itself replaced: a value that is a piece
+    of fixed text can still be in it, as public text. The audit side (NIT-4): from the `call` that first
+    passes a value of AUDIT_SECRET_MIN or more characters, no field of any line this guard writes holds
+    it. Not covered: this guard's lines written before that call, the lines other writers append to the
+    same file, and a shorter value, which `call` refuses before any process gets it."""
+    return type(grammar) is CredGrammar
+
+
+def env_extra_too_short(env_extra) -> bool:
+    """True when any non-empty value is shorter than AUDIT_SECRET_MIN (shared with the test fake). An
+    empty value is no secret and an unset (None) carries none, so neither counts."""
+    return any(v and len(v) < AUDIT_SECRET_MIN for v in (env_extra or {}).values())
+
+
+def in_fixed_result(value) -> bool:
+    """R2: True when `value` is a non-empty piece of a fixed audit result word (ALLOWED, REFUSED, etc)."""
+    return bool(value) and any(value in result for result in FIXED_AUDIT_RESULTS)
+
+
+def env_extra_matches_fixed(env_extra) -> bool:
+    """R2: True when any value is a substring of a fixed audit result word (ALLOWED, REFUSED, etc).
+
+    `redact_audit` works by substring, so a value that appears inside one of those results would
+    leave an audit line without a verdict (<redacted> instead of ALLOWED). Refuse before any call;
+    such a value is never kept for redaction (`Guard._keep_out_of_audit`), so it masks no result word.
+    """
+    return any(in_fixed_result(v) for v in (env_extra or {}).values())
+
+
+def redact_audit(value, secrets):
+    """NEXT 637-carry NIT-4: `value` with every string, dict key or other scalar that holds one of
+    `secrets` replaced whole by REDACTED, at any depth (a whole field, so the line never shows where in
+    it the value sat). Lists and tuples come back as lists, as json writes both. Anything holding none
+    of them is returned as it was, and with no secrets the record is returned untouched."""
+    if not secrets:
+        return value
+    if isinstance(value, dict):
+        return {redact_audit(k, secrets): redact_audit(v, secrets) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact_audit(v, secrets) for v in value]
+    text = value if isinstance(value, str) else str(value)     # a number's digits count too
+    return REDACTED if any(s in text for s in secrets) else value
 
 
 def env_extra_bad_names(env_extra) -> list[str]:
@@ -604,6 +676,7 @@ class Guard:
         # audit I/O is serialised by _audit_lock (then auditlog's own lock) and never runs under
         # _lock or the budget's lock
         self._audit_lock = threading.Lock()
+        self._audit_secrets: set[str] = set()    # NIT-4: every env value a call passed; grows only
         # HYPERVISOR-CHECK-30N: the hand-off flag, the guard's own plan of reads, the reads tried, the open read sockets
         self.hv_sources = hv_sources            # where hv_plan loads the ruleset and vendor table (None: no plan, no read)
         self._handoff = False
@@ -1002,7 +1075,7 @@ class Guard:
             try:
                 # FIX 1 (hv5e rebase §3): the same extra-call ports the pipeline's classify strips, from this guard's own
                 # sources and tool map (naabu found and not rejected: tools.paths, as the stages' `usable`)
-                only = autofragile.extra_ports(src.profile, src.ports_extra, ruleset, "naabu" in self.tool_paths)
+                only = autofragile.classify_strip_ports(src.profile, src.ports_extra, ruleset, "naabu" in self.tool_paths)
                 devices = autofragile.judged_devices(self.ctx.run_dir, oui_table, scope, ruleset, extra_only=only)
                 table = confirmed_only(json.loads((self.ctx.run_dir / "ports.json").read_text()))
                 if not isinstance(table, dict):
@@ -1145,7 +1218,7 @@ class Guard:
                 ruleset = rules.load_layers(Path(src.rules), None)
                 tiers.check_ruleset(ruleset)
                 oui_table = oui.load_oui(Path(src.oui))
-                only = autofragile.extra_ports(src.profile, src.ports_extra, ruleset, "naabu" in self.tool_paths)
+                only = autofragile.classify_strip_ports(src.profile, src.ports_extra, ruleset, "naabu" in self.tool_paths)
                 devices = autofragile.judged_device_records(self.ctx.run_dir, oui_table, scope, ruleset, extra_only=only)
                 ports = json.loads((self.ctx.run_dir / "ports.json").read_text())
                 if not isinstance(ports, dict):
@@ -1578,6 +1651,9 @@ class Guard:
             raise Refused(f"{ip}: its device's first light read got no answer at all, so its other reads are skipped")
         if any(x in self._health_stopped for x in device.ips):
             raise Refused(f"{HEALTH_STOPPED}: {ip}: its device was stopped by a health check")
+        halt = self._tier_halt(current)                 # T11 lane r1 (safety final MINOR-2): no new step after a stop
+        if halt is not None:
+            raise Refused(halt)
         https = False
         tls_first = port in tiers.TLS_THEN_HTTP_PORTS     # the frozen table decides, never the plan entry (r1)
         if kind == tiers.TLS or (kind == tiers.HTTP and tls_first):
@@ -2252,19 +2328,14 @@ class Guard:
             raise Refused("no light-read plan: a health check needs the guard's own plan first")
         device = self._health_device(ip, port)
         current = self._tier_current(device, ip)
-        if not final:                                   # A.5: a device capped after its deep step keeps its final check
-            if current.tier == tiers.LEAVE_ALONE:
-                raise Refused(f"{ip}: its device is leave_alone")
-            if current.held is not None or (current.tier == tiers.EMBEDDED and tiers.EMBEDDED_LIVE is not True):
-                raise Refused(f"{ip}: embedded checks not switched on yet")         # A.4
-            if current.tier == tiers.TRULY_FRAGILE:
-                raise Refused(f"{ip}: its device is truly_fragile: light reads only")
+        self._health_tier_check(current, ip, final)       # A.5: a device capped after its deep step keeps its final check
         for x in device.ips:
             self._light_scope(x)
         if any(self._light_first.get(x) is False for x in device.ips):
             raise Refused(f"{ip}: its device's first light read got no answer at all, so it gets no health check")
         if not final and any(x in self._health_stopped for x in device.ips):
             raise Refused(f"{HEALTH_STOPPED}: {ip}: its device was stopped by a health check")
+        self._health_halt_check(current, final)            # T11 lane r1 (safety final MINOR-2)
         if self._light_busy.intersection(device.ips):
             raise Refused(f"{ip}: a read or check of its device is in flight")
         if not final and (port in tiers.NEVER_PORTS or port in device.never):
@@ -2272,6 +2343,24 @@ class Guard:
         if not final and not self._light_done(device.ips):
             raise Refused(f"{ip}: light reads not finished: no health check yet")     # Q3
         return device
+
+    def _health_tier_check(self, current, ip, final) -> None:
+        """Under `_lock`: refuse a non-final health check for leave_alone, embedded, or truly_fragile devices."""
+        if final:
+            return
+        if current.tier == tiers.LEAVE_ALONE:
+            raise Refused(f"{ip}: its device is leave_alone")
+        if current.held is not None or (current.tier == tiers.EMBEDDED and tiers.EMBEDDED_LIVE is not True):
+            raise Refused(f"{ip}: embedded checks not switched on yet")         # A.4
+        if current.tier == tiers.TRULY_FRAGILE:
+            raise Refused(f"{ip}: its device is truly_fragile: light reads only")
+
+    def _health_halt_check(self, current, final) -> None:
+        """Under `_lock`: after a run-wide stop, no new baseline or health check starts; owed final checks still run."""
+        if not final:
+            halt = self._tier_halt(current)
+            if halt is not None:
+                raise Refused(halt)
 
     def _health_device(self, ip, port):
         """Under `_lock`: the one readable LightDevice the plan holds for (ip, port) under any read kind (port None:
@@ -3110,8 +3199,9 @@ class Guard:
         """NEXT 637 MINOR-1: a refusal reason can name a path the guard built — a grammar's `--file
         must be exactly <run>/tls/targets.txt`, the templates root — and this call's env secret can
         be a substring of that path. Audited raw, the value would reach the log, so such a reason is
-        replaced by the fixed SECRET_IN_ARGV text; no raw text, no host text."""
-        return SECRET_IN_ARGV if any(secret_leaks([reason], env_extra)) else reason
+        replaced by the fixed SECRET_IN_REASON text (NIT-2: its own text, since the arguments were
+        clean); no raw text, no host text."""
+        return SECRET_IN_REASON if any(secret_leaks([reason], env_extra)) else reason
 
     def call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None, *,
              exclusive: bool = False,
@@ -3127,18 +3217,35 @@ class Guard:
         environment — the route a secret takes. FIRST, before any REFUSED line can record the raw
         args: a call whose arguments carry any such value is refused and the line keeps a
         placeholder, so a stage bug cannot put the secret in the audit log or on the command line.
-        An `env_extra` key outside `SCAN_[A-Z0-9_]+` is refused first, by name only."""
+        An `env_extra` key outside `SCAN_[A-Z0-9_]+` is refused first, by name only. Then any
+        non-empty env_extra (a value, an empty value or an unset) on a tool whose grammar is not
+        exactly a CredGrammar is refused with ENV_EXTRA_CRED_ONLY, and a value shorter than
+        AUDIT_SECRET_MIN with ENV_EXTRA_TOO_SHORT, both before the vet (NEXT 637-carry), and last a
+        value inside a fixed result word with ENV_EXTRA_MATCHES_FIXED_RESULT (R2). Every value long
+        enough is kept first, before any of these lines is written, and redacted from every field of
+        every audit line from then on (NIT-4), except a value inside a fixed result word: that one is
+        never kept, so it masks no result word, and its call is always refused. A refusal line of
+        this call withholds it from every field but `result` (r5 M1)."""
+        withhold = self._keep_out_of_audit(env_extra)
         leaks = secret_leaks(args, env_extra, log_name)
         redacted = [REDACTED if leak else a for a, leak in zip(args, leaks[:len(args)], strict=True)]
+
+        def refuse(reason: str, **more) -> Refused:
+            self._audit({"result": "REFUSED", "tool": tool, "args": redacted, "reason": reason, **more},
+                        withhold=withhold)
+            return Refused(reason)
+
         bad = env_extra_bad_names(env_extra)
         if bad:
-            self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
-                         "reason": ENV_EXTRA_REFUSAL, "keys": bad})
-            raise Refused(ENV_EXTRA_REFUSAL)
+            raise refuse(ENV_EXTRA_REFUSAL, keys=bad)
         if any(leaks):
-            self._audit({"result": "REFUSED", "tool": tool, "args": redacted,
-                         "reason": SECRET_IN_ARGV})
-            raise Refused(SECRET_IN_ARGV)
+            raise refuse(SECRET_IN_ARGV)
+        if env_extra and not takes_env_extra(self.grammars.get(tool)):
+            raise refuse(ENV_EXTRA_CRED_ONLY)
+        if env_extra_too_short(env_extra):
+            raise refuse(ENV_EXTRA_TOO_SHORT)
+        if env_extra_matches_fixed(env_extra):
+            raise refuse(ENV_EXTRA_MATCHES_FIXED_RESULT)
         return self._call(tool, args, log_name, timeout, exclusive=exclusive, quiet_gate=True,
                           env_extra=env_extra)
 
@@ -3421,13 +3528,31 @@ class Guard:
         self._audit({"result": "LISTEN-LEFT", "tool": LISTEN_TOOL, "args": [],
                      "reason": "the listener's capture was still running at the run's end"})
 
-    def _audit(self, record: dict) -> None:
+    def _keep_out_of_audit(self, env_extra) -> tuple[str, ...]:
+        """NIT-4: remember every value of this call's env_extra at least AUDIT_SECRET_MIN long, for
+        `_audit` to redact from then on. Never forgotten: a later line of any call (its run, site,
+        reason or args) holding the value is redacted too. A shorter value is refused by `call`.
+        A value inside a fixed result word is not kept (it would mask that word on every later line,
+        r4 X3); `call` refuses it. Returns those values, for the call's own refusal line to withhold."""
+        values = [v for v in (env_extra or {}).values() if isinstance(v, str) and len(v) >= AUDIT_SECRET_MIN]
+        keep = [v for v in values if not in_fixed_result(v)]
+        if keep:
+            with self._audit_lock:
+                self._audit_secrets.update(keep)
+        return tuple(v for v in values if in_fixed_result(v))
+
+    def _audit(self, record: dict, *, withhold: tuple[str, ...] = ()) -> None:
         """The record is this guard's, the write is auditlog's, so a site's log has one writer and a
-        purge can rotate it in front of a line this guard is about to add."""
+        purge can rotate it in front of a line this guard is about to add. NIT-4: every field, `run`
+        and audit_extra's `site` included, goes through `redact_audit` against every env value a call
+        has passed, so none of them is ever written. `withhold`: values redacted from this one line,
+        in every field but `result` (a refused value inside a fixed result word, r5 M1)."""
         with self._audit_lock:
-            append(self.audit_path, {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                                     "run": self.ctx.run_dir.name,
-                                     **self.audit_extra, **record})
+            line = redact_audit({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "run": self.ctx.run_dir.name,
+                                 **self.audit_extra, **record}, tuple(self._audit_secrets))
+            if withhold:
+                line = {k: v if k == "result" else redact_audit(v, withhold) for k, v in line.items()}
+            append(self.audit_path, line)
 
 
 # --- NEXT 495: the passive listener's blocks, filter, pinned binaries and pcap counting (§4.1, §4.4, §5.3) ---
@@ -3611,7 +3736,7 @@ class HvSources:
     """What `Guard.hv_plan` loads, exactly as the pipeline's hand-off does: the product rules.yml, the site's rules.yml on
     top (or None), and the IEEE vendor table's file (scanengine.oui.DEFAULT_OUI for a scan). FIX 1 (hv5e rebase §3): the
     run's profile and the site's extra ports, the values the stages get, so the plan strips exactly the ports the
-    pipeline's classify strips (autofragile.extra_ports). Both required: a default would judge on the listing alone."""
+    pipeline's classify strips (autofragile.classify_strip_ports). Both required: a default would judge on the listing alone."""
     rules: Path
     site_rules: Path | None
     oui: Path

@@ -80,9 +80,10 @@ def tier(device, **kw) -> str:
 
 # --- shadow mode and the constants ---------------------------------------------------------------------------------
 
-def test_fragile_tiers_are_off():
-    """I5: shadow mode. Flipping it is T11 alone, after the whole-branch final review and Swayam's go."""
-    assert tiers.FRAGILE_TIERS_ON is False
+def test_fragile_tiers_are_on():
+    """T11 flipped it (shadow mode, I5, was False until then); the doors still read it at call time, so a test of shadow
+    behaviour monkeypatches it False."""
+    assert tiers.FRAGILE_TIERS_ON is True
 
 
 def test_the_tiers_deepest_first():

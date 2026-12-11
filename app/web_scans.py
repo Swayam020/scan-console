@@ -12,8 +12,8 @@ STAGE_ORDER and profiles.yml: the app must not import the engine's pipeline — 
 here (scanengine/pipeline.py defines the same tuple; keep them in sync) and the profiles file is
 read through the engine's own loader, `engagement.load_profiles`, so a profile the CLI would refuse
 is refused here as well. The one guard answer the form needs, whether the fragile tiers are on
-(`_tiers_on`), is a function-level import of that module, not the pipeline: while the tiers
-are off there is no `fragile` stage, so the form offers no box for it (NEXT 343 T8 review r0 MF-2,
+(`_tiers_on`), is a function-level import of that module, not the pipeline: the tiers are on
+since T11; while they are off (shadow mode) there is no `fragile` stage, so the form offers no box for it (NEXT 343 T8 review r0 MF-2,
 spec v6 §5.4)."""
 import ipaddress
 import logging
@@ -29,6 +29,7 @@ from app.console import Console, console
 from app.manager import RunInProgress, ScanRequest, ToolLeftRunning
 from app.security import check_token
 from scanengine.authority import effective_time_budget
+from app.web_scopelists import panel as scope_lists_panel
 from scanengine import authorisation, doctor, tools, vulns
 from scanengine import exceptions as site_exceptions
 from scanengine.engagement import EID_RE, Engagement, EngagementError
@@ -422,6 +423,8 @@ def _render(request: Request, status_code: int, *, site_name: str, site: Site | 
         # NEXT 70 (b): a retired site.yml key, said here as the CLI says it (`scan: note:`); a note,
         # never a gap: it stops nothing
         "notices": list(site.notices) if site is not None else [],
+        # P5 G3: the site's deny and fragile lists, read-only (the add form is on GET /scans/scope-lists)
+        "scope_lists": scope_lists_panel(site, {}) if site is not None else None,
     }, status_code)
 
 

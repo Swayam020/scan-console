@@ -295,3 +295,35 @@ def test_a_writer_locks_the_site_the_run_lives_in_and_not_the_default_runs_root(
     assert (run_dir.parent / LOCK_FILE).is_file(), cmd          # the site the run actually lives in
     assert not (cwd / "runs").exists(), cmd                     # and no site folder invented there
     assert not (tmp_path / "restore" / "runs").exists()
+
+
+# --- P5 G3 r1 minor 2: a scope edit between the scope read and the site lock refuses the run -----------
+
+@pytest.mark.parametrize("fname", ["scope.deny", "scope.fragile", "scope.allow"])
+def test_a_scope_file_changed_before_the_site_lock_refuses_the_run(site, tmp_path, monkeypatch, capsys, fname):
+    """The run reads its scope once (cli.py `scope = site.scope()`) and hands that object to the guard. The console
+    appends to scope.deny/scope.fragile only while it holds the site lock exclusive, so an append can land only before
+    this run takes the lock shared: the scope files are hashed before the read and again once the lock is held, and
+    any change refuses the run (exit 2, fixed words) before its run folder exists, so no run probes a host the site's
+    files now exclude."""
+    approve(site)
+    stub_pipeline(monkeypatch)
+    real = cli._site_lock
+
+    def edited_then_locked(site_runs):
+        with open(site.dir / fname, "a", encoding="utf-8") as out:
+            out.write("192.0.2.77/32\n")                 # the console's append, just before the lock
+        return real(site_runs)
+
+    monkeypatch.setattr(cli, "_site_lock", edited_then_locked)
+    capsys.readouterr()
+    assert cli.main(run_args("--run-id", "20261112_145000")) == 2
+    err = capsys.readouterr().err
+    assert "scope files changed while this run was starting" in err and "Traceback" not in err
+    assert not (site_dir(tmp_path) / "20261112_145000").exists()
+
+
+def test_an_unchanged_scope_starts_the_run_as_before(site, tmp_path, monkeypatch, capsys):
+    approve(site)
+    stub_pipeline(monkeypatch)
+    assert cli.main(run_args("--run-id", "20261112_145000")) == 0

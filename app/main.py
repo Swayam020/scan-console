@@ -22,6 +22,7 @@ from app.web_brand import router as brand_router
 from app.web_runs import router as runs_router
 from app.web_scan_ui import router as scan_ui_router
 from app.web_scans import router as scans_router
+from app.web_scopelists import router as scopelists_router
 from app.web_ui import LanBodies
 from app.web_ui import router as ui_router
 from app.web_unclassified import router as unclassified_router
@@ -107,6 +108,7 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
     app.include_router(unclassified_router)        # M7 Task 18: one run's devices with no role (until 458b)
     app.include_router(ui_router)                  # P1 Task 4: /ui, /api/sites, the run feed
     app.include_router(scan_ui_router)             # P3 Task 3: POST /ui/scan, GET /api/scan/state
+    app.include_router(scopelists_router)          # P5 G3: POST /scans/scope-lists, add-only
 
     @app.api_route("/", methods=["GET", "HEAD"])
     def home():

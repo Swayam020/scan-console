@@ -99,7 +99,7 @@ def version_check(tool: str, recorded: str | None) -> str | None:
 # the stage's logs (spec §2 table), relative to the run folder: file names and one-level globs
 _STAGE_LOGS = {
     "web": ("nuclei", ("web-pass-*.log", "nuclei/*.log")),
-    "ports": ("nmap", ("ports.log", "ports-fragile.log", "ports/*.log", "ports-extra*.log")),
+    "ports": ("nmap", ("ports.log", "ports-fragile.log", "ports-k8s.log", "ports/*.log", "ports-extra*.log")),
     "versions": ("nmap", ("versions.log", "versions/*.log")),
 }
 

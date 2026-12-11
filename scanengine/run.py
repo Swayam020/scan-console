@@ -96,7 +96,7 @@ def client_counts(counts) -> dict:
     return {k: v for k, v in counts.items() if not (k in GROUPED_COUNTS and GROUPED_COUNTS[k] in counts)}
 
 
-RUN_SCHEMA = "1.10"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1); 1.5: `free_run_hours`; 1.6: `hypervisor`, `hypervisor_signatures`; 1.7: `fragile_tiers` (NEXT 343 T7a-1); 1.8: `listen` (NEXT 495); 1.9: `fragile`, `fragile_settings`, `fragile_devices_parallel` (null until T11) (NEXT 343 T8); 1.10: `self_fix` (NEXT 624c2, self-fixing scans §8)
+RUN_SCHEMA = "1.10"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1); 1.5: `free_run_hours`; 1.6: `hypervisor`, `hypervisor_signatures`; 1.7: `fragile_tiers` (NEXT 343 T7a-1); 1.8: `listen` (NEXT 495); 1.9: `fragile`, `fragile_settings`, `fragile_devices_parallel` (null: not an intensity key, T11 lane decision) (NEXT 343 T8); 1.10: `self_fix` (NEXT 624c2, self-fixing scans §8)
 SCHEMA_RE = re.compile(r"([0-9]+)\.([0-9]+)")   # fullmatch only; ASCII digits
 
 

@@ -19,7 +19,9 @@ Fail closed, every path (one test each):
   final check owed for a call that may have started still runs (B1(A));
 - tiers off (`guard.tiers_on` not exactly True, read at call time): "skipped", SHADOW, and not one door is called, nothing
   capped, nothing audited by this stage (v6 §5.4; the pipeline checks first, this is the stage's own second wall);
-- no tier plan (the guard's record is {"error": ...}, today's "no tier sources" included): "skipped" with that error;
+- no tier sources (exactly None): "skipped", NO_SOURCES (the pipeline's gate says why first); tier sources but no tier
+  plan (the guard's record is {"error": ...}): "failed" with that error, run.json `fragile` the error record (lane r1
+  sfh MINOR-1);
 - a fragile_budget_minutes the stage cannot read (anything but an int 1..15; absent = DEFAULT_BUDGET_MIN): "skipped", the
   guard's plan capped to leave_alone;
 - a refused light read: that device's remaining reads are not asked (the guard's N10 or a move to leave_alone or held);
@@ -31,7 +33,8 @@ Fail closed, every path (one test each):
   device's deep steps end; a Refused never started a process (the door's contract), so a device whose every call was
   refused gets no final check; any other error from the door may have started one, so it gets its final check;
 - anything else that raises inside a device's work: that device stops ("internal error"), the others go on, the stage is
-  "partial".
+  "partial"; an error outside the device workers (a worker thread that cannot start): "failed", every step so far kept
+  in the record, each step left out says why (never "run stopped"), and a final check owed still runs (MINOR-4).
 Stop (v6 §5.2): every door refuses after Stop and Stop shuts the guard's sockets and process groups; a Stopped or
 WindowEnded from any door, or `guard.stopped` seen between steps, halts every worker before its next step; each step not
 run is recorded ("skipped: run stopped" / "skipped: authorised window ended"), every worker is joined, and the Stopped is
@@ -72,8 +75,14 @@ BAD_BUDGET = ("fragile_budget_minutes cannot be read (a whole number of minutes,
 TIME = "not part of this scan: time"
 STOPPED = "skipped: run stopped"
 WINDOW = "skipped: authorised window ended"
+WORKER_FAILED = "skipped: a fragile worker thread could not start (nobody stopped the run)"   # lane r1 sfh MINOR-4
 LEAVE_ALONE = "leave_alone"
 NO_SOURCES = "no tier plan: the guard was given no tier sources"     # pipeline._tier_build's own words for today's runs
+# lane r1 sfh MINOR-3: why the guard has no tier sources, from run.json fragile_settings (the pipeline's gate picks one; the
+# site's own leave-alone choice is area_words.FRAGILE_LEFT_ALONE, a "not part of this scan" reason):
+SETTINGS_UNREAD = "no tier plan: the fragile settings did not read"                 # + ": <the settings' error>"
+NO_PLAN_BUILD = "no tier plan: the guard's tier sources could not be built"         # + ": <the CLI's build error>"
+UNEXPLAINED = "no tier plan: the guard was given no tier sources and the run's fragile settings do not say why"
 LIGHT = "light reads"                   # the light step's name in the record (T10's report reads it)
 TEXT_CAP = 255                          # a banner or Server header kept in the record, at most (T10 scrubs it again)
 EC_BITS = {"P-256": 256, "P-384": 384, "P-521": 521}
@@ -186,6 +195,7 @@ class _Phase:
         self.deadline = _clock() + minutes * 60
         self.halt = threading.Event()
         self.stop_exc: Stopped | None = None
+        self.halt_why: str | None = None            # lane r1 sfh MINOR-4: a halt that is no Stop says its own why
         self.lock = threading.Lock()
         self.nuclei = threading.BoundedSemaphore(_nuclei_slots(ctx))
         self.entries = None
@@ -214,6 +224,8 @@ class _Phase:
         if not self.halt.is_set() and getattr(self.guard, "stopped", False) is True:
             self.stopped(Stopped("run was stopped"))
         if self.halt.is_set():
+            if self.stop_exc is None and self.halt_why is not None:     # MINOR-4: a halt nobody's Stop set
+                return self.halt_why
             return WINDOW if isinstance(self.stop_exc, WindowEnded) else STOPPED
         if _clock() >= self.deadline:
             with self.lock:
@@ -385,7 +397,9 @@ def _baselines(ph: _Phase, dev: _Device, ports: list) -> tuple[list, bool]:
 
 def _templates(ph: _Phase, dev: _Device, guard, steps: list) -> None:
     """The device's template calls, one nuclei slot at a time; its final check runs in the finally when any call may
-    have started (a refusal never started one, so it alone gets none)."""
+    have started (a refusal never started one, so it alone gets none), unless a Stop or the window end was seen (the
+    guard refuses every door then). Lane r1 sfh MINOR-4: a halt that is no Stop (a worker that could not start) still
+    lets the owed final check run."""
     probed = None
     try:
         for n, (batch, ip, port) in enumerate(steps):
@@ -426,7 +440,7 @@ def _templates(ph: _Phase, dev: _Device, guard, steps: list) -> None:
                 dev.skip("templates", _target(i, p), why)
             return
     finally:
-        if probed is not None and not ph.halt.is_set() and getattr(guard, "stopped", False) is not True:
+        if probed is not None and ph.stop_exc is None and getattr(guard, "stopped", False) is not True:
             _final(ph, dev, probed)
 
 
@@ -445,7 +459,9 @@ def _final(ph: _Phase, dev: _Device, ip) -> None:
 
 
 def _workers(ph: _Phase, devices: list, work, n: int) -> None:
-    """`work(ph, device)` for each device, at most `n` at once; every thread joined before it returns."""
+    """`work(ph, device)` for each device, at most `n` at once; every thread joined before it returns. Lane r1 sfh MINOR-4:
+    a start that fails halts with its own why (WORKER_FAILED, never "run stopped"), and every device no worker took is
+    recorded with it before the start's error is raised again."""
     queue = list(devices)
     lock = threading.Lock()
 
@@ -481,10 +497,18 @@ def _workers(ph: _Phase, devices: list, work, n: int) -> None:
         # review r0 MINOR-c: a start that failed (RuntimeError) must not leave the workers that did start running on after
         # the stage has returned. Halt them, then join every one that started; on the normal path nothing is halted and the
         # join waits for the work to finish as before.
-        if len(started) != len(threads):
+        failed = len(started) != len(threads)
+        if failed:
+            with ph.lock:
+                ph.halt_why = ph.halt_why or WORKER_FAILED
             ph.halt.set()
         for t in started:
             t.join()
+        if failed:
+            with lock:
+                for dev in queue:                   # no worker took it: its whole step is left out, said why
+                    dev.skip("the rest", None, WORKER_FAILED)
+                queue.clear()
 
 
 def run(ctx) -> StageResult:
@@ -503,8 +527,11 @@ def run(ctx) -> StageResult:
         return StageResult("skipped", reason=NO_SOURCES)
     record = guard.tier_record()
     if not isinstance(record, dict) or not isinstance(record.get("devices"), list):
+        # lane r1 sfh MINOR-1: the guard was given tier sources (the site asked for tier checks) and has no plan: no
+        # fragile device was touched, and that is a failed step (the run partial), with the guard's why in run.json
         error = record.get("error") if isinstance(record, dict) else None
-        return StageResult("skipped", reason=error if isinstance(error, str) and error else "no tier plan")
+        why = error if isinstance(error, str) and error else "no tier plan"
+        return StageResult("failed", {RECORD: {"error": why}}, why)
     planned = guard.tier_reads()
     if not isinstance(planned, dict):
         planned = {}
@@ -516,23 +543,15 @@ def run(ctx) -> StageResult:
     ph = _Phase(ctx, minutes)
     tiered = [d for d in devices if d.reads]
     todo = _quiet_filter(ph, tiered)                # NEXT 624b §4.5: a quiet device is left out whole
-    n = _parallel(ctx)
-    longest = sorted(todo, key=lambda d: -len(d.reads))            # stable: the plan's address order within a length
-    _workers(ph, longest, _reads, n)
-    if ph.stop_exc is None:
-        # review r0 MINOR-b: a device whose light phase hit an internal error has stopped (the module doc); it gets no deep
-        # steps, whatever its reads recorded.
-        deep = sorted((d for d in todo if not d.error), key=lambda d: -len(d.web_ports()))
-        _workers(ph, deep, _deep, n)
-    else:
-        for d in todo:
-            d.skip("deep steps", None, WINDOW if isinstance(ph.stop_exc, WindowEnded) else STOPPED)
+    failure = _phases(ph, todo, _parallel(ctx))
     counts = _counts(guard, devices, ph, minutes)
     note_not_checked(counts, ph.quiet_rows)
     if ph.stop_exc is not None:
         exc = ph.stop_exc
         exc.counts = counts
         raise exc
+    if failure is not None:                         # MINOR-4: a stage error after work keeps every device's record
+        return StageResult("failed", counts, failure)
     errors = [d for d in devices if d.error]
     if errors:
         timed = sum(1 for d in errors if d.timed_out)     # review r0 nit 3: a cut call is a timeout, not a bug
@@ -547,6 +566,35 @@ def run(ctx) -> StageResult:
         return StageResult("partial", counts, f"the phase budget ({minutes} min) ended: steps left out, "
                                               f"{TIME}")
     return StageResult("done", counts)
+
+
+def _phases(ph: _Phase, todo: list, n: int) -> str | None:
+    """The light phase, then the deep phase (devices longest first). Lane r1 sfh MINOR-4: an error outside the per-device
+    workers (a worker thread that cannot start) ends the stage, returned as the failure's why, so the caller still makes
+    the record of every step run so far; a device left with no deep step says why. None when both phases ended."""
+    deep_started = False
+    try:
+        longest = sorted(todo, key=lambda d: -len(d.reads))        # stable: the plan's address order within a length
+        _workers(ph, longest, _reads, n)
+        if ph.stop_exc is None:
+            # review r0 MINOR-b: a device whose light phase hit an internal error has stopped (the module doc); it gets
+            # no deep steps, whatever its reads recorded.
+            deep = sorted((d for d in todo if not d.error), key=lambda d: -len(d.web_ports()))
+            deep_started = True
+            _workers(ph, deep, _deep, n)
+        else:
+            for d in todo:
+                d.skip("deep steps", None, WINDOW if isinstance(ph.stop_exc, WindowEnded) else STOPPED)
+    except Stopped as exc:                          # never raised past a worker today; if it is, the Stop path
+        ph.stopped(exc)
+        return None
+    except Exception as exc:  # broad: fail closed: the stage ends, failed, and keeps what it recorded
+        why = f"{type(exc).__name__}: {exc}"
+        if not deep_started:
+            for d in todo:
+                d.skip("deep steps", None, f"skipped: the stage stopped on an error ({why})")
+        return why
+    return None
 
 
 def _counts(guard, devices: list, ph: _Phase, minutes: int) -> dict:

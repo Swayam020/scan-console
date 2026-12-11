@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from html import unescape
 from pathlib import Path
 
+import pytest
 import yaml
 from fastapi.testclient import TestClient
 
@@ -32,7 +33,7 @@ import pytest
 from scanengine import estimate, oui, hostscope, prestart
 from scanengine.cli import build_parser
 from scanengine.intensity import Intensity, resolve_intensity
-from scanengine import tools
+from scanengine import tiers, tools
 from scanengine.doctor import INSTALL          # the doctor's own fix line, the words the page must show
 from scanengine.engagement import Credentialed, new_engagement
 from scanengine.pipeline import STAGE_ORDER as ENGINE_STAGE_ORDER
@@ -467,8 +468,8 @@ def test_get_disables_the_stages_outside_the_selected_profile(tmp_path, monkeypa
     resp = client.get("/scans/new", params={"site": SITE})
     assert resp.status_code == 200
     boxes = stage_boxes(resp.text)
-    shown = set(web_scans.STAGE_ORDER) - {"fragile"}      # MF-2: no fragile stage while the tiers are off
-    assert set(boxes) == shown
+    shown = set(web_scans.STAGE_ORDER)                   # T11: the tiers are on, so the fragile box is offered too
+    assert set(boxes) == shown and "fragile" in disabled(boxes)     # quick does not run it
     quick = web_scans._profile_stages("quick")
     assert disabled(boxes) == shown - set(quick)
     assert all("checked" in boxes[s] for s in quick)
@@ -490,9 +491,9 @@ def test_get_with_a_profile_shows_that_profiles_stages(tmp_path, monkeypatch):
     boxes = stage_boxes(resp.text)
     standard = web_scans._profile_stages("standard")
     ticked = web_scans._default_stages("standard")
-    assert "fragile" not in standard and "fragile" not in ticked   # MF-2: the profile's fragile stage is not offered
+    assert "fragile" in standard and "fragile" in ticked   # T11: the profile's fragile stage is offered and ticked
     assert "winreg" in standard and "winreg" not in ticked   # the default is never a credentialed ask
-    assert disabled(boxes) == set(web_scans.STAGE_ORDER) - {"fragile"} - set(standard)
+    assert disabled(boxes) == set(web_scans.STAGE_ORDER) - set(standard)
     assert all("checked" in boxes[s] for s in ticked)
     assert "checked" not in boxes["winreg"]               # offered, just not ticked
     assert "disabled" not in boxes["winreg"]
@@ -513,7 +514,8 @@ def test_the_standard_form_ticks_winreg_with_the_credentialed_clause(tmp_path, m
 
 def test_the_form_shows_no_fragile_box_while_tiers_are_off(tmp_path, monkeypatch):
     """NEXT 343 T8 review r0 MF-2 (spec v6 §5.4): in shadow mode there is no fragile stage, so the standard form offers
-    no box for it and the profile's own stage list, as the form reads it, leaves it out."""
+    no box for it and the profile's own stage list, as the form reads it, leaves it out. T11: on since, so patched off."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     app, _, client = build(tmp_path, monkeypatch)
     resp = client.get("/scans/new", params={"site": SITE, "profile": "standard"})
     assert resp.status_code == 200
@@ -523,16 +525,31 @@ def test_the_form_shows_no_fragile_box_while_tiers_are_off(tmp_path, monkeypatch
 
 def test_a_stale_post_naming_fragile_while_tiers_are_off_launches_no_fragile_stage(tmp_path, monkeypatch):
     """A page rendered before the stage was withdrawn can still post `fragile`; in shadow mode it is planned as no stage,
-    so the engine command line never names it (the CLI drops a profile's entry and refuses a hand-written one)."""
+    so the engine command line never names it (the CLI drops a profile's entry and refuses a hand-written one). T11: on
+    since, so patched off."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     app, launcher, client = build(tmp_path, monkeypatch)
     resp = post(client, app, profile="standard", stages=["ports", "fragile"])
     assert resp.status_code == 303
     assert flag(launcher.argvs[0], "--stages") == "ports"
 
 
+def test_with_the_tiers_on_a_stale_post_naming_fragile_launches_it(tmp_path, monkeypatch):
+    """Tests review r1 MINOR-3, the on-counterpart: with the tiers on the form's filter keeps `fragile`, so a stale or
+    hand-made post naming it reaches the engine command line. What that run may touch is the CLI's and the guard's to
+    decide (test_fragile_tiers_on_pins: `--stages ports,fragile` on a site with no fragile mode reaches nothing)."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", True)
+    app, launcher, client = build(tmp_path, monkeypatch)
+    resp = post(client, app, profile="standard", stages=["ports", "fragile"])
+    assert resp.status_code == 303
+    assert flag(launcher.argvs[0], "--stages") == "ports,fragile"
+
+
 def test_the_stage_refusal_lines_offer_only_the_stages_shown_while_tiers_are_off(tmp_path, monkeypatch):
     """NEXT 343 T8 review r1 n2: the refusal lines that list the stages a run may choose do not offer `fragile` while
-    the tiers are off: choosing it there would only be dropped (a stale post) or refused (a hand-written --stages)."""
+    the tiers are off: choosing it there would only be dropped (a stale post) or refused (a hand-written --stages). T11:
+    on since, so patched off."""
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     app, _, client = build(tmp_path, monkeypatch)
     shown_now = ", ".join(web_scans._shown_stages())
     assert "fragile" not in shown_now
@@ -549,7 +566,7 @@ def test_get_with_a_profile_the_engagement_does_not_approve_opens_on_its_first(t
     resp = client.get("/scans/new", params={"site": SITE, "profile": "full"})
     assert resp.status_code == 200
     assert "full" not in option_values(resp.text)
-    assert disabled(stage_boxes(resp.text)) == (set(web_scans.STAGE_ORDER) - {"fragile"}
+    assert disabled(stage_boxes(resp.text)) == (set(web_scans.STAGE_ORDER)       # T11: fragile is offered too
                                                 - set(web_scans._profile_stages("quick")))
 
 
@@ -1070,7 +1087,7 @@ def test_get_shows_the_estimate_and_the_rates_the_engine_computes(tmp_path, monk
            f"{estimate.duration_text(estimate.estimate('discover', {'targets': targets}, resolved))}" in html
     assert "for each device found" in html and "if all" in html
     assert "if every address answered and had one open service per stage" in html
-    assert "No estimate for: smb, login, ssh, wazuh." in html
+    assert "No estimate for: smb, login, ssh, fragile, wazuh." in html   # T11 on main: fragile runs, no model
     assert f"Web requests per second: {resolved.web_rps}" in html and f"Port-scan packets per second: {resolved.port_rate}" in html
     assert "read-only" in html and "not limits" in html
 
@@ -1229,3 +1246,776 @@ def test_estimate_panel_is_absent_on_form_estimate_exception(tmp_path, monkeypat
     assert resp.status_code == 200
     html = unescape(resp.text)
     assert "Estimated time" not in html or '<div class="estimate">' not in html
+# -- the scope lists: append to scope.deny / scope.fragile from the builder (P5 G3) -----------------
+# The page edits the very files the guard reads (Site.scope() -> scope.load_cidrs), add-only. FREE
+# is a site with no engagement (free / acknowledgement-only); SITE ("lab") is managed. The console's
+# clock is injected (STAMP), so the comment each written line carries is known here.
+
+FREE = "free"
+STAMP = datetime(2026, 12, 9, 22, 0, tzinfo=IST)
+STAMP_ISO = "2026-12-09T22:00:00+05:30"
+FREE_FILES = {"scope.allow": "198.51.100.0/24\n", "scope.deny": "# hand list\n198.51.100.1/32\n",
+              "scope.fragile": "198.51.100.50/32\n"}
+MANAGED_WORDS = ("this site has an approval (engagement): edit its scope files by hand, then write a "
+                 "new engagement")
+NO_DENY_WORDS = "this site says it excludes nothing; remove no_deny_list from site.yml by hand first"
+RUNNING_WORDS = "a scan of this site is running or starting, or its run data is in use: add entries after it ends"
+NOT_WRITTEN_WORDS = "nothing was changed"
+
+
+def added(cidr: str) -> bytes:
+    return f"{cidr}   # added in the console {STAMP_ISO}\n".encode()
+
+
+def build_free(tmp_path, monkeypatch, files: dict | None = None, name: str = FREE):
+    """The page over tmp roots (`build`) plus a site with no engagement, and the console clock at STAMP."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    d = make_site(tmp_path / "sites", name)
+    for fname, text in (files or FREE_FILES).items():
+        (d / fname).write_text(text, encoding="utf-8")
+    app.state.manager.clock = lambda: STAMP
+    return app, launcher, client, d
+
+
+def post_list(client, app, name: str = FREE, **fields):
+    data = {"token": app.state.console.token, "site": name, "kind": "deny", "entries": "198.51.100.7"}
+    data.update(fields)
+    return client.post("/scans/scope-lists", data={k: v for k, v in data.items() if v is not None},
+                       follow_redirects=False)
+
+
+def scope_bytes(d: Path) -> dict:
+    return {f: (d / f).read_bytes() for f in ("scope.allow", "scope.deny", "scope.fragile")
+            if (d / f).is_file()}
+
+
+def audit_records(tmp_path: Path, name: str = FREE) -> list[dict]:
+    import json
+    f = tmp_path / "runs" / name / "audit.jsonl"
+    return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+
+def free_network():
+    from scanengine.scopeprop import propose
+    addr = "2: eth0    inet 198.51.100.10/24 brd 198.51.100.255 scope global eth0\\       valid_lft forever\n"
+    route = "203.0.113.1 via 198.51.100.1 dev eth0 src 198.51.100.10 uid 0\n    cache\n"
+    neigh = "198.51.100.1 dev eth0 lladdr 00:00:5e:00:53:01 REACHABLE\n"
+    (n,) = propose(addr, route, neigh).networks
+    return n
+
+
+@pytest.mark.parametrize("kind", ["deny", "fragile"])
+def test_an_appended_entry_is_what_the_guard_reads_and_keeps_the_acknowledgement(tmp_path, monkeypatch, kind):
+    """G3 RED 1: on an acknowledgement-only site the new line is the old bytes plus one canonical line,
+    the reloaded scope holds it, the acknowledgement still stands (an addition only narrows), the
+    preview excludes it, the page lists it and the site's audit log has one line for it."""
+    import ipaddress
+    from scanengine import authorisation
+    from scanengine.authorisation import acknowledge, check_ack, load_acknowledgement, network_token
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    monkeypatch.setenv("SCAN_RUNS_DIR", str(tmp_path / "runs"))
+    monkeypatch.setenv("SUDO_USER", "operator")
+    monkeypatch.setattr(authorisation, "_uid", lambda: 0)
+    site, network = load_site(FREE, tmp_path / "sites"), free_network()
+    acknowledge(site, network, token=network_token(site, network), now=STAMP)
+    assert check_ack(load_acknowledgement(site), site, network) == []
+    fname = f"scope.{kind}"
+    old = (d / fname).read_bytes()
+    resp = post_list(client, app, kind=kind)
+    assert resp.status_code == 303
+    assert resp.headers["location"].split("&")[0] == f"/scans/scope-lists?site={FREE}"   # the add page
+    assert (d / fname).read_bytes() == old + added("198.51.100.7/32")
+    site = load_site(FREE, tmp_path / "sites")
+    listed = site.scope().deny if kind == "deny" else site.scope().fragile
+    assert ipaddress.IPv4Network("198.51.100.7/32") in listed
+    assert check_ack(load_acknowledgement(site), site, network) == []
+    lines = web_scans._preview(site, "198.51.100.0/28")["lines"]      # .7 is a host of the /28
+    word = "excluded, scope.deny: " if kind == "deny" else "ports only, fragile: "
+    assert any(line.startswith(word) and "198.51.100.7" in line for line in lines), lines
+    page = client.get(resp.headers["location"]).text
+    assert "198.51.100.7/32" in page
+    assert "198.51.100.7/32" in client.get(f"/scans/new?site={FREE}").text     # the builder lists it, read-only
+    records = [r for r in audit_records(tmp_path) if r.get("event") == "scope_list_added"]
+    assert [(r["site"], r["file"], r["cidrs"], r["ts"]) for r in records] == [
+        (FREE, fname, ["198.51.100.7/32"], STAMP_ISO)]
+
+
+@pytest.mark.parametrize("kind", ["deny", "fragile"])
+def test_an_entry_after_a_last_comment_line_with_no_newline_is_not_swallowed(tmp_path, monkeypatch, kind):
+    """G3 RED 2: a hand file whose last line is a comment with no final newline: the new CIDR goes on a
+    line of its own (a newline first), never inside that comment where load_cidrs would drop it."""
+    import ipaddress
+    files = {**FREE_FILES, f"scope.{kind}": "198.51.100.1/32   # gateway"}
+    app, _, client, d = build_free(tmp_path, monkeypatch, files)
+    old = (d / f"scope.{kind}").read_bytes()
+    assert post_list(client, app, kind=kind).status_code == 303
+    assert (d / f"scope.{kind}").read_bytes() == old + b"\n" + added("198.51.100.7/32")
+    scope = load_site(FREE, tmp_path / "sites").scope()
+    assert ipaddress.IPv4Network("198.51.100.7/32") in (scope.deny if kind == "deny" else scope.fragile)
+
+
+def _managed(tmp_path, d):
+    return SITE, {}
+
+
+def _template(tmp_path, d):
+    make_site(tmp_path / "sites", "example")
+    return "example", {}
+
+
+def _no_deny_list(tmp_path, d):
+    with open(d / "site.yml", "a", encoding="utf-8") as f:
+        f.write('no_deny_list: "lab bench: nothing to exclude"\n')
+    (d / "scope.deny").write_text("# nothing excluded\n", encoding="utf-8")
+    return FREE, {}
+
+
+def _symlinked_deny(tmp_path, d):
+    target = tmp_path / "shared.deny"
+    target.write_text("198.51.100.1/32\n", encoding="utf-8")
+    (d / "scope.deny").unlink()
+    (d / "scope.deny").symlink_to(target)
+    return FREE, {}
+
+
+def _hardlinked_deny(tmp_path, d):
+    import os
+    os.link(d / "scope.deny", tmp_path / "other-site.deny")        # one file under two names
+    return FREE, {}
+
+
+def _template_copy_deny(tmp_path, d):
+    from scanengine import onboarding
+    (d / "scope.deny").write_bytes((onboarding.TEMPLATE_DIR / "scope.deny").read_bytes())
+    return FREE, {}
+
+
+def _entries(text):
+    return lambda tmp_path, d: (FREE, {"entries": text})
+
+
+REFUSALS = {
+    "managed site": (_managed, 400, MANAGED_WORDS),
+    "template site": (_template, 400, "template"),
+    "no_deny_list site, deny": (_no_deny_list, 400, NO_DENY_WORDS),
+    "symlinked scope.deny": (_symlinked_deny, 400, "not a plain file"),
+    "hardlinked scope.deny": (_hardlinked_deny, 400, "not a plain file"),
+    "template copy of scope.deny": (_template_copy_deny, 400, "replace the template's sample lines by hand first"),
+    "host bits": (_entries("198.51.100.7/24"), 400, "has host bits set"),
+    "netmask form": (_entries("198.51.100.0/255.255.255.0"), 400, "not an IPv4 address"),
+    "hostmask form": (_entries("198.51.100.0/0.0.0.255"), 400, "not an IPv4 address"),
+    "newline injection": (_entries("198.51.100.7\n198.51.100.8"), 400, "not an IPv4 address"),
+    "carriage return injection": (_entries("198.51.100.7\r198.51.100.8"), 400, "not an IPv4 address"),
+    "comment injection": (_entries("198.51.100.7 # 198.51.100.8"), 400, "not an IPv4 address"),
+    "comment glued": (_entries("198.51.100.7#"), 400, "not an IPv4 address"),
+    "ipv6": (_entries("2001:db8::1"), 400, "not an IPv4 address"),
+    "leading zero": (_entries("198.51.100.07"), 400, "not an IPv4 address"),
+    "octet over 255": (_entries("198.51.100.256"), 400, "not an IPv4 address"),
+    "prefix over 32": (_entries("198.51.100.7/33"), 400, "not an IPv4 address"),
+    "prefix leading zero": (_entries("198.51.100.0/024"), 400, "not an IPv4 address"),
+    "integer address": (_entries("3325256711"), 400, "not an IPv4 address"),
+    "hostname": (_entries("printer.example.com"), 400, "not an IPv4 address"),
+    "nothing given": (_entries(""), 400, "give at least one"),
+    "too many": (_entries(",".join(f"198.51.100.{i}" for i in range(100, 165))), 400, "at most 64"),
+    "bad kind allow": (lambda t, d: (FREE, {"kind": "allow"}), 400, "deny or fragile"),
+    "bad kind file name": (lambda t, d: (FREE, {"kind": "scope.deny"}), 400, "deny or fragile"),
+    "bad kind traversal": (lambda t, d: (FREE, {"kind": "../site.yml"}), 400, "deny or fragile"),
+    "bad kind repeated": (lambda t, d: (FREE, {"kind": ["deny", "fragile"]}), 400, "once"),
+    "entries repeated": (lambda t, d: (FREE, {"entries": ["198.51.100.7", "198.51.100.8"]}), 400, "once"),
+    "site repeated": (lambda t, d: (FREE, {"site": [FREE, SITE]}), 400, "once"),
+    "site missing": (lambda t, d: (FREE, {"site": None}), 400, "once"),
+    "a removal field": (lambda t, d: (FREE, {"remove": "198.51.100.1/32"}), 400, "only adds"),
+    "site name not a name": (lambda t, d: ("Free_Site", {}), 400, "not a valid site name"),
+    "no such site": (lambda t, d: ("nosuchsite", {}), 400, "cannot be used"),
+    "bad token": (lambda t, d: (FREE, {"token": "x" * 43}), 403, ""),
+    "missing token": (lambda t, d: (FREE, {"token": None}), 403, ""),
+}
+
+
+@pytest.mark.parametrize("case", list(REFUSALS))
+def test_every_scope_list_refusal_changes_no_byte_and_shows_no_path(tmp_path, monkeypatch, case):
+    """G3 RED 3: each refusal is its own case: fixed words, no path or exception text, and every scope
+    file of every site byte-identical (the managed site's too)."""
+    setup, status, words = REFUSALS[case]
+    app, launcher, client, d = build_free(tmp_path, monkeypatch)
+    name, fields = setup(tmp_path, d)
+    before = {p: scope_bytes(p) for p in (tmp_path / "sites").iterdir() if p.is_dir()}
+    resp = post_list(client, app, name=name, **fields)
+    assert resp.status_code == status, resp.text
+    assert words in unescape(resp.text)
+    assert str(tmp_path) not in resp.text and "Traceback" not in resp.text and "Error" not in resp.text
+    assert {p: scope_bytes(p) for p in (tmp_path / "sites").iterdir() if p.is_dir()} == before
+    assert [r for r in audit_records(tmp_path, name) if r.get("event") == "scope_list_added"] == []
+    assert launcher.argvs == []
+
+
+def test_a_no_deny_list_site_may_still_add_to_its_fragile_list(tmp_path, monkeypatch):
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    _no_deny_list(tmp_path, d)
+    old = (d / "scope.fragile").read_bytes()
+    assert post_list(client, app, kind="fragile").status_code == 303
+    assert (d / "scope.fragile").read_bytes() == old + added("198.51.100.7/32")
+
+
+def test_entries_are_written_canonical_and_one_already_listed_is_not_written_again(tmp_path, monkeypatch):
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    old = (d / "scope.deny").read_bytes()
+    resp = post_list(client, app, entries="198.51.100.1, 198.51.100.64/27 198.51.100.7,198.51.100.7")
+    assert resp.status_code == 303
+    assert (d / "scope.deny").read_bytes() == old + added("198.51.100.64/27") + added("198.51.100.7/32")
+    page = unescape(client.get(resp.headers["location"]).text)
+    assert "2 added to scope.deny" in page and "1 already listed" in page
+    again = post_list(client, app, entries="198.51.100.70")          # inside the /27 just added
+    assert again.status_code == 303
+    assert (d / "scope.deny").read_bytes() == old + added("198.51.100.64/27") + added("198.51.100.7/32")
+
+
+def _run_of_this_site(app, monkeypatch):
+    app.state.manager.start(ScanRequest(site=FREE, engagement=None, range="198.51.100.0/29",
+                                        profile="quick", stages=["discover"], baseline=False))
+
+
+def _starting_call_with_no_site(app, monkeypatch):
+    """A quickstart call's slot in this console, before its engine named a site (r1: was a patched _running_locked)."""
+    monkeypatch.setattr(app.state.manager, "_active", {"kind": "quickstart", "site": None,
+                                                         "run_id": "20261209_220000", "proc": FakeProc()})
+
+
+def _another_console_holds_the_slot(app, monkeypatch):
+    import fcntl
+    import os
+    qdir = app.state.manager.runs_root / ".quickstart"
+    qdir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(qdir / ".slot.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    app.state.manager.slot_lock_wait = 0.1
+    return fd
+
+
+@pytest.mark.parametrize("busy", [_run_of_this_site, _starting_call_with_no_site,
+                                  _another_console_holds_the_slot])
+def test_a_scan_running_or_starting_refuses_the_edit_with_409(tmp_path, monkeypatch, busy):
+    """G3 RED 4a: the running scan keeps the lists it started with, so the edit waits for it: 409,
+    file unchanged. A call with no site yet may be this site's: refused too."""
+    import os
+    app, launcher, client, d = build_free(tmp_path, monkeypatch)
+    before = scope_bytes(d)
+    held = busy(app, monkeypatch)
+    try:
+        resp = post_list(client, app)
+    finally:
+        if isinstance(held, int):
+            os.close(held)
+        for proc in launcher.procs:
+            proc.finish()
+    assert resp.status_code == 409
+    assert scope_bytes(d) == before
+    assert str(tmp_path) not in resp.text
+
+
+def test_a_run_of_another_site_does_not_stop_the_edit(tmp_path, monkeypatch):
+    app, launcher, client, d = build_free(tmp_path, monkeypatch)
+    app.state.manager.start(ScanRequest(site=SITE, engagement=EID, range=RANGE, profile="quick",
+                                        stages=["discover"], baseline=False))
+    try:
+        assert post_list(client, app).status_code == 303
+    finally:
+        for proc in launcher.procs:
+            proc.finish()
+    assert (d / "scope.deny").read_bytes().endswith(added("198.51.100.7/32"))
+
+
+def test_two_appends_at_once_both_land(tmp_path, monkeypatch):
+    """G3 RED 4b: two tabs posting at once never lose a line (read, write and check under one lock)."""
+    import time as _time
+    from scanengine import onboarding
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    old = (d / "scope.deny").read_bytes()
+    real = onboarding._replace_text
+
+    def slow(f, text):
+        _time.sleep(0.3)                     # a slow disk: the other POST arrives meanwhile
+        real(f, text)
+
+    monkeypatch.setattr(onboarding, "_replace_text", slow)
+    answers: list = []
+    threads = [threading.Thread(target=lambda e=e: answers.append(post_list(client, app, entries=e).status_code))
+               for e in ("198.51.100.7", "198.51.100.8")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert answers == [303, 303]
+    data = (d / "scope.deny").read_bytes()
+    assert data.startswith(old)
+    assert added("198.51.100.7/32") in data and added("198.51.100.8/32") in data
+
+
+def _reload_raises(monkeypatch):
+    from scanengine import scope
+    real = scope.load_cidrs
+
+    def load(path):
+        if b"198.51.100.7" in Path(path).read_bytes():
+            raise ValueError(f"{path}:9: forced reload failure")
+        return real(path)
+
+    monkeypatch.setattr(scope, "load_cidrs", load)
+
+
+def _reload_drops_the_entry(monkeypatch):
+    import ipaddress
+    from scanengine import scope
+    real = scope.load_cidrs
+    monkeypatch.setattr(scope, "load_cidrs", lambda path: [n for n in real(path)
+                                                           if n != ipaddress.IPv4Network("198.51.100.7/32")])
+
+
+def _write_fails(monkeypatch):
+    from scanengine import onboarding
+
+    def broken(f, text):
+        raise OSError(28, "No space left on device (test)", str(f))
+
+    monkeypatch.setattr(onboarding, "_replace_text", broken)
+
+
+def _audit_fails(monkeypatch):
+    from scanengine import auditlog
+
+    def broken(path, record):
+        raise OSError(28, "No space left on device (test)", str(path))
+
+    monkeypatch.setattr(auditlog, "append", broken)
+
+
+@pytest.mark.parametrize("fault", [_reload_raises, _reload_drops_the_entry, _write_fails, _audit_fails])
+def test_a_failure_after_the_write_puts_back_the_exact_old_file(tmp_path, monkeypatch, fault):
+    """G3 RED 5: a write that fails, a reload that refuses or does not hold the new entry, or an audit
+    line that cannot be written: the exact old bytes and mode are back and the page refuses in fixed words."""
+    import os
+    import stat
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    os.chmod(d / "scope.deny", 0o640)
+    before = scope_bytes(d)
+    fault(monkeypatch)
+    resp = post_list(client, app)
+    assert resp.status_code in (400, 500)
+    assert NOT_WRITTEN_WORDS in unescape(resp.text)
+    assert str(tmp_path) not in resp.text and "forced" not in resp.text and "No space" not in resp.text
+    assert scope_bytes(d) == before
+    assert stat.S_IMODE((d / "scope.deny").stat().st_mode) == 0o640
+    assert [p.name for p in d.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_a_restore_that_fails_too_says_so_in_fixed_words(tmp_path, monkeypatch):
+    from scanengine import onboarding
+    _reload_raises(monkeypatch)
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    real, calls = onboarding._replace_text, []
+
+    def first_only(f, text):
+        calls.append(text)
+        if len(calls) > 1:
+            raise OSError(28, "No space left on device (test)", str(f))
+        real(f, text)
+
+    monkeypatch.setattr(onboarding, "_replace_text", first_only)
+    resp = post_list(client, app)
+    assert resp.status_code == 500
+    assert "could not be put back" in unescape(resp.text) and str(tmp_path) not in resp.text
+
+
+def test_the_new_scan_page_shows_both_lists_read_only_with_no_form(tmp_path, monkeypatch):
+    """/scans/new is what the /ui Advanced view copies (advanced.js takes no form but the page's own two, and no
+    field name of its own): the lists are text there, and the add page's address is text, not a form or a link."""
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    free = client.get(f"/scans/new?site={FREE}").text
+    assert "198.51.100.1/32" in free and "198.51.100.50/32" in free        # both lists shown
+    assert 'action="/scans/scope-lists"' not in free and 'name="entries"' not in free and 'name="kind"' not in free
+    assert 'href="/scans/scope-lists' not in free
+    assert f"<code>/scans/scope-lists?site={FREE}</code>" in free
+    managed = unescape(client.get(f"/scans/new?site={SITE}").text)
+    assert MANAGED_WORDS in managed and "192.0.2.250/32" in managed
+    assert "/scans/scope-lists" not in managed                             # nothing to add there: no address
+
+
+def test_the_add_page_offers_a_form_per_list_where_adding_is_allowed(tmp_path, monkeypatch):
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    page = client.get(f"/scans/scope-lists?site={FREE}")
+    assert page.status_code == 200
+    html = page.text
+    assert html.count('action="/scans/scope-lists"') == 2 and 'name="site" value="free"' in html
+    assert 'name="kind" value="deny"' in html and 'name="kind" value="fragile"' in html
+    assert f'value="{app.state.console.token}"' in html
+    assert "198.51.100.1/32" in html and "198.51.100.50/32" in html
+
+
+@pytest.mark.parametrize("case", ["managed", "template", "no_deny_list"])
+def test_the_add_page_says_why_adding_is_not_offered(tmp_path, monkeypatch, case):
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    if case == "managed":
+        name, words, forms = SITE, [MANAGED_WORDS, MANAGED_WORDS], 0
+    elif case == "template":
+        make_site(tmp_path / "sites", "example")
+        name, words, forms = "example", ["this is the template site"], 0
+    else:
+        _no_deny_list(tmp_path, d)
+        name, words, forms = FREE, [NO_DENY_WORDS], 1                      # fragile is still offered
+    html = unescape(client.get(f"/scans/scope-lists?site={name}").text)
+    assert all(w in html for w in words), html
+    assert html.count('action="/scans/scope-lists"') == forms
+
+
+@pytest.mark.parametrize("query, status, words", [
+    ("site=Free_Site", 400, "not a valid site name"),
+    ("", 400, "not a valid site name"),
+    ("site=nosuchsite", 400, "cannot be used"),
+    ("site=free&site=lab", 400, "a site name and nothing else"),
+    ("site=free&remove=198.51.100.1", 400, "a site name and nothing else"),
+])
+def test_the_add_page_refuses_a_query_it_does_not_take(tmp_path, monkeypatch, query, status, words):
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    resp = client.get(f"/scans/scope-lists?{query}")
+    assert resp.status_code == status
+    assert words in unescape(resp.text) and str(tmp_path) not in resp.text and 'name="entries"' not in resp.text
+
+
+# -- G3 fix round 1 (safety review of f2992608) -------------------------------------------------------
+FAKE_ENGINE = 424243                    # a pid the manager is told is a live engine; no process runs
+
+
+def fake_engine(app, monkeypatch, site: str, run_id: str, state: str | None):
+    """A CLI run folder of `site` whose engine.pid names FAKE_ENGINE, and the manager's one identity
+    check answering True for it: no process with an engine's command line exists (builder-pitfalls)."""
+    from app.manager import ScanManager
+    from scanengine.run import RunState, StageState
+    monkeypatch.setattr(ScanManager, "_engine_identity", staticmethod(lambda pid, *, record: pid == FAKE_ENGINE))
+    run_dir = app.state.manager.runs_root / site / run_id
+    run_dir.mkdir(parents=True)
+    (run_dir / "engine.pid").write_text(f"{FAKE_ENGINE}\n")
+    if state is not None:
+        RunState(id=run_id, range="198.51.100.0/29", profile="quick", started="2026-12-09T21:00:00+05:30",
+                 scanner_ip="198.51.100.6", privileged=False, state=state, site=site, engagement=None,
+                 scope_sha256=None, stages={"discover": StageState(state="running")}, tools={}).save(run_dir)
+
+
+def _console_lab_and_cli_free(app, monkeypatch):
+    app.state.manager.start(ScanRequest(site=SITE, engagement=EID, range=RANGE, profile="quick",
+                                        stages=["discover"], baseline=False))
+    fake_engine(app, monkeypatch, FREE, "20261209_210000", "running")
+
+
+def _cli_lab_and_cli_free_starting(app, monkeypatch):
+    fake_engine(app, monkeypatch, SITE, "20261209_205900", "running")
+    fake_engine(app, monkeypatch, FREE, "20261209_210000", None)       # engine.pid, no run.json yet
+
+
+def _cli_lab_and_cli_free(app, monkeypatch):
+    fake_engine(app, monkeypatch, SITE, "20261209_205900", "running")
+    fake_engine(app, monkeypatch, FREE, "20261209_210000", "running")
+
+
+def _cli_free_run_json_not_running(app, monkeypatch):
+    fake_engine(app, monkeypatch, FREE, "20261209_210000", "finished")   # whatever run.json says
+
+
+def _cli_free_holds_the_site_lock(app, monkeypatch):
+    from scanengine.sitelock import acquire
+    return acquire(app.state.manager.runs_root / FREE, shared=True)     # cli.py takes it before engine.pid
+
+
+@pytest.mark.parametrize("busy", [_console_lab_and_cli_free, _cli_lab_and_cli_free_starting, _cli_lab_and_cli_free,
+                                  _cli_free_run_json_not_running, _cli_free_holds_the_site_lock])
+def test_a_scan_of_this_site_is_seen_whatever_else_runs(tmp_path, monkeypatch, busy):
+    """r1 MF1: every live run of this site counts, not the first one the manager finds: the console's own run of
+    another site, or a second CLI run, never hides a CLI run of this one; nor does a run.json that is not (yet)
+    `running` over a live engine; nor a CLI run still before its engine.pid (it holds the site lock shared)."""
+    app, launcher, client, d = build_free(tmp_path, monkeypatch)
+    before = scope_bytes(d)
+    held = busy(app, monkeypatch)
+    try:
+        resp = post_list(client, app)
+    finally:
+        if held is not None:
+            held.release()
+        for proc in launcher.procs:
+            proc.finish()
+    assert resp.status_code == 409, resp.text
+    assert RUNNING_WORDS in unescape(resp.text)
+    assert scope_bytes(d) == before
+
+
+def _hand_edit_after_the_replace(monkeypatch, d):
+    from scanengine import onboarding
+    real = onboarding._replace_text
+
+    def replace_then_hand_edit(f, text):
+        real(f, text)
+        with open(f, "a", encoding="utf-8") as out:
+            out.write("203.0.113.9/32\n")                 # the operator's own line, written that instant
+
+    monkeypatch.setattr(onboarding, "_replace_text", replace_then_hand_edit)
+
+
+def _hand_edit_then_audit_fails(monkeypatch, d):
+    from scanengine import auditlog
+
+    def broken(path, record):
+        with open(d / "scope.deny", "a", encoding="utf-8") as out:
+            out.write("203.0.113.9/32\n")
+        raise OSError(28, "No space left on device (test)", str(path))
+
+    monkeypatch.setattr(auditlog, "append", broken)
+
+
+def _link_after_the_replace(monkeypatch, d):
+    from scanengine import onboarding
+    real = onboarding._replace_text
+
+    def replace_then_link(f, text):
+        real(f, text)
+        f.rename(f.with_name("scope.deny.moved"))
+        f.with_name("scope.deny.moved").write_bytes(f.with_name("scope.deny.moved").read_bytes() + b"203.0.113.9/32\n")
+        f.symlink_to(f.with_name("scope.deny.moved"))      # what is there now cannot be read back as a plain file
+
+    monkeypatch.setattr(onboarding, "_replace_text", replace_then_link)
+
+
+@pytest.mark.parametrize("race", [_hand_edit_after_the_replace, _hand_edit_then_audit_fails, _link_after_the_replace])
+def test_a_hand_edit_during_the_append_is_never_undone(tmp_path, monkeypatch, race):
+    """r1 minor 3: the old bytes go back only over exactly what this edit wrote; a file someone else changed
+    meanwhile is left as it is, and the page says so (never "nothing was changed")."""
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    race(monkeypatch, d)
+    resp = post_list(client, app)
+    assert resp.status_code == 500
+    page = unescape(resp.text)
+    assert "changed while it was being written" in page and NOT_WRITTEN_WORDS not in page
+    assert b"203.0.113.9/32\n" in (d / "scope.deny").read_bytes()
+    assert str(tmp_path) not in resp.text
+
+
+def test_a_long_list_costs_a_bounded_number_of_network_comparisons(tmp_path, monkeypatch):
+    """r1 minor 4: the checks under the manager's lock are not quadratic in the list (3000 entries: no more than a
+    few thousand subnet comparisons, where the pairwise check made millions)."""
+    import ipaddress
+    many = "".join(f"10.{i // 250}.{i % 250}.0/24\n" for i in range(3000))
+    app, _, client, d = build_free(tmp_path, monkeypatch, {**FREE_FILES, "scope.deny": many})
+    calls = [0]
+    real = ipaddress.IPv4Network.subnet_of
+
+    def counted(self, other):
+        calls[0] += 1
+        return real(self, other)
+
+    monkeypatch.setattr(ipaddress.IPv4Network, "subnet_of", counted)
+    entries = ",".join(f"198.51.100.{i}" for i in range(100, 164))
+    assert post_list(client, app, entries=entries).status_code == 303
+    assert calls[0] < 20_000, calls[0]
+    assert (d / "scope.deny").read_bytes().startswith(many.encode())
+
+
+def test_a_refusal_page_names_the_page_its_link_opens(tmp_path, monkeypatch):
+    """r1 nit 5: a named refusal links back to the scope lists page and says so; an unnamed one to the new scan page."""
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    named = post_list(client, app, entries="2001:db8::1").text
+    assert f'href="/scans/scope-lists?site={FREE}"' in named and "scope lists page" in named
+    assert "new scan page" not in named
+    unnamed = post_list(client, app, name="Free_Site").text
+    assert 'href="/scans/new"' in unnamed and "new scan page" in unnamed
+
+
+def test_the_audit_line_says_who_where_and_the_scope_hash_after_the_write(tmp_path, monkeypatch):
+    """r1 nit 8: by_user and on_host as the acknowledgement's audit line has them, and the scope hash after the
+    write, so a later scope_sha256 change can be traced to this line."""
+    import socket
+    from scanengine import authorisation
+    from scanengine.site import scope_sha256
+    monkeypatch.setattr(authorisation, "_this_user", lambda: "operator")
+    monkeypatch.setattr(socket, "gethostname", lambda: "scanner-1.example.com")
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    assert post_list(client, app).status_code == 303
+    (record,) = [r for r in audit_records(tmp_path) if r.get("event") == "scope_list_added"]
+    assert record["by_user"] == "operator" and record["on_host"] == "scanner-1.example.com"
+    assert record["scope_sha256"] == scope_sha256(d)
+
+
+def _marker(app, run_id: str, body: bytes | None):
+    qdir = app.state.manager.runs_root / ".quickstart"
+    qdir.mkdir(parents=True, exist_ok=True)
+    if body is None:
+        (qdir / f"{run_id}.pid").mkdir()               # there, but not a file a pid can be read from
+    else:
+        (qdir / f"{run_id}.pid").write_bytes(body)
+
+
+def _identity(monkeypatch, answer):
+    from app.manager import ScanManager
+    monkeypatch.setattr(ScanManager, "_engine_identity", staticmethod(lambda pid, *, record: answer if pid == FAKE_ENGINE else False))
+
+
+def _marker_live_engine_no_site_yet(app, monkeypatch):
+    _identity(monkeypatch, True)
+    _marker(app, "20261209_210000", f"{FAKE_ENGINE}\n".encode())     # another console's call, no run folder yet
+
+
+def _marker_live_engine_this_site(app, monkeypatch):
+    fake_engine(app, monkeypatch, FREE, "20261209_210000", "running")
+    _marker(app, "20261209_210000", f"{FAKE_ENGINE}\n".encode())
+
+
+def _marker_engine_cannot_be_told(app, monkeypatch):
+    _identity(monkeypatch, None)
+    _marker(app, "20261209_210000", f"{FAKE_ENGINE}\n".encode())
+
+
+def _marker_unreadable(app, monkeypatch):
+    _marker(app, "20261209_210000", None)
+
+
+def _marker_names_no_pid(app, monkeypatch):
+    _marker(app, "20261209_210000", b"")
+
+
+def _quickstart_folder_unlistable(app, monkeypatch):
+    import os
+    real = os.scandir
+    qdir = str(app.state.manager.runs_root / ".quickstart")
+
+    def scandir(path="."):
+        if str(path) == qdir:
+            raise PermissionError(13, "Permission denied (test)", qdir)
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+
+def _engine_pid_cannot_be_told(app, monkeypatch):
+    fake_engine(app, monkeypatch, FREE, "20261209_210000", "running")
+    _identity(monkeypatch, None)
+
+
+def _engine_pid_unreadable(app, monkeypatch):
+    run_dir = app.state.manager.runs_root / FREE / "20261209_210000"
+    (run_dir / "engine.pid").mkdir(parents=True)
+
+
+def _site_runs_folder_is_a_link(app, monkeypatch):
+    elsewhere = app.state.manager.runs_root.parent / "elsewhere"
+    elsewhere.mkdir()
+    (app.state.manager.runs_root / FREE).symlink_to(elsewhere, target_is_directory=True)
+
+
+def _site_runs_folder_unlistable(app, monkeypatch):
+    import os
+    (app.state.manager.runs_root / FREE).mkdir(parents=True, exist_ok=True)
+    real = os.scandir
+    base = str(app.state.manager.runs_root / FREE)
+
+    def scandir(path="."):
+        if str(path) == base:
+            raise PermissionError(13, "Permission denied (test)", base)
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+
+@pytest.mark.parametrize("busy", [_marker_live_engine_no_site_yet, _marker_live_engine_this_site,
+                                  _marker_engine_cannot_be_told, _marker_unreadable, _marker_names_no_pid,
+                                  _quickstart_folder_unlistable, _engine_pid_cannot_be_told, _engine_pid_unreadable,
+                                  _site_runs_folder_is_a_link, _site_runs_folder_unlistable])
+def test_a_scan_that_cannot_be_ruled_out_refuses_the_edit(tmp_path, monkeypatch, busy):
+    """r1 MF1, fail closed: each source the busy check reads refuses on its own when it names this site, no site yet,
+    or cannot be read or told."""
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    before = scope_bytes(d)
+    busy(app, monkeypatch)
+    resp = post_list(client, app)
+    assert resp.status_code == 409, resp.text
+    assert RUNNING_WORDS in unescape(resp.text)
+    assert scope_bytes(d) == before
+
+
+def _marker_of_another_site(app, monkeypatch):
+    fake_engine(app, monkeypatch, SITE, "20261209_210000", "running")
+    _marker(app, "20261209_210000", f"{FAKE_ENGINE}\n".encode())
+
+
+def _marker_of_a_dead_engine(app, monkeypatch):
+    _identity(monkeypatch, False)
+    _marker(app, "20261209_210000", f"{FAKE_ENGINE}\n".encode())
+
+
+def _run_folder_of_a_dead_engine(app, monkeypatch):
+    fake_engine(app, monkeypatch, FREE, "20261209_210000", "running")
+    _identity(monkeypatch, False)                          # a run.json still `running`, its engine gone
+
+
+@pytest.mark.parametrize("idle", [_marker_of_another_site, _marker_of_a_dead_engine, _run_folder_of_a_dead_engine])
+def test_what_is_proved_not_a_live_scan_of_this_site_lets_the_edit_through(tmp_path, monkeypatch, idle):
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    idle(app, monkeypatch)
+    assert post_list(client, app).status_code == 303
+    assert added("198.51.100.7/32") in (d / "scope.deny").read_bytes()
+
+
+def test_a_site_lock_that_cannot_be_taken_for_another_reason_writes_nothing(tmp_path, monkeypatch):
+    """The site lock's own open failing (not a holder: a disk error) refuses as an error, nothing written."""
+    from scanengine import sitelock
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    before = scope_bytes(d)
+
+    def broken(site_dir, *, shared, block=False):
+        raise OSError(5, "Input/output error (test)", str(site_dir))
+
+    monkeypatch.setattr(sitelock, "acquire", broken)
+    resp = post_list(client, app)
+    assert resp.status_code == 500
+    assert NOT_WRITTEN_WORDS in unescape(resp.text) and str(tmp_path) not in resp.text
+    assert scope_bytes(d) == before
+
+
+def test_a_hand_edit_between_the_read_and_the_write_refuses_and_is_kept(tmp_path, monkeypatch):
+    """r1 minor 3 (optional part): the file is read again just before the replace; bytes other than the ones the new
+    text was built on refuse (409, try again) and nothing is written over them."""
+    from scanengine import scopelists
+    app, _, client, d = build_free(tmp_path, monkeypatch)
+    real = scopelists._holds
+
+    def edit_then_hold(*args):
+        if not (d / "scope.deny.edited").exists():
+            (d / "scope.deny.edited").touch()
+            with open(d / "scope.deny", "a", encoding="utf-8") as out:
+                out.write("203.0.113.9/32\n")
+        return real(*args)
+
+    monkeypatch.setattr(scopelists, "_holds", edit_then_hold)
+    before = (d / "scope.deny").read_bytes()
+    resp = post_list(client, app)
+    assert resp.status_code == 409
+    assert "the list changed while this edit was being prepared" in unescape(resp.text)
+    assert (d / "scope.deny").read_bytes() == before + b"203.0.113.9/32\n"
+    assert not [r for r in audit_records(tmp_path) if r.get("event") == "scope_list_added"]
+
+
+def test_a_quickstart_marker_reaches_the_real_identity_check(tmp_path, monkeypatch):
+    """G3 r3 (merge with main 2e68c515): `_engine_identity` takes a required `record` since csec F8. The scope-list
+    busy check must pass the marker's start record; no fake identity here, so a wrong call is a TypeError (a 500)."""
+    from app.manager import ScanManager
+    from app.quickstart_launch import QUICKSTART_DIR
+    app, launcher, client, d = build_free(tmp_path, monkeypatch)
+    seen = []
+    real = ScanManager._engine_identity
+    monkeypatch.setattr(ScanManager, "_engine_identity",
+                        staticmethod(lambda pid, *, record: seen.append(record) or real(pid, record=record)))
+    qdir = app.state.manager.runs_root / QUICKSTART_DIR
+    qdir.mkdir(parents=True, exist_ok=True)
+    (qdir / "20261211_210000.pid").write_text("4194303\n")      # a pid no process holds: not alive
+    try:
+        resp = post_list(client, app)
+    finally:
+        for proc in launcher.procs:
+            proc.finish()
+    assert resp.status_code != 500, resp.text
+    assert seen == [qdir / "20261211_210000.start"]

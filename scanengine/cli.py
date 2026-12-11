@@ -219,7 +219,7 @@ from scanengine.run import (COUNTS_NOT_SHOWN, PROBLEM_STATES, RUN_ID_RE, RunStat
 from scanengine.scope import NameMap, host_bits_refusal, load_cidrs
 from scanengine.scope import link_edges as scope_link_edges
 from scanengine.site import (AnalystConfig, NAME_RE, FragileSettings, Retention, Site, SiteError, load_site,
-                             scope_sha256, sites_dir)
+                             SCOPE_FILES, scope_sha256, sites_dir)
 from scanengine.sitelock import PRINT_ORPHAN_HINT, LockHeld, acquire, acquire_print
 from scanengine.stages import StageContext, discover, ports, versions
 
@@ -328,6 +328,31 @@ def _site_lock(site_runs: Path):
         return acquire(site_runs, shared=True, block=False), None
     except LockHeld as held:
         return None, str(held)
+
+
+SCOPE_CHANGED = ("this site's scope files changed while this run was starting (a list was edited, perhaps from "
+                 "the console): nothing was scanned; start the run again")
+
+
+def _scope_files_digest(site_dir: Path) -> str | None:
+    """A sha256 over the three files `Scope.load` reads (name, then "missing" or the length and the bytes), or None when
+    one is there but cannot be read. Taken just before `cmd_run` reads its scope and again once it holds the site lock:
+    the console appends to scope.deny / scope.fragile only while it holds that lock exclusive (app/manager.py
+    `while_site_idle`), so an append this run's scope missed landed between the two, and the run refuses (P5 G3 r1
+    minor 2) rather than scan with a list the site no longer has."""
+    h = hashlib.sha256()
+    for fname in SCOPE_FILES:
+        h.update(fname.encode("ascii") + b"\n")
+        try:
+            data = (Path(site_dir) / fname).read_bytes()
+        except FileNotFoundError:
+            h.update(b"missing\n")
+            continue
+        except OSError:
+            return None
+        h.update(b"%d\n" % len(data))
+        h.update(data)
+    return h.hexdigest()
 
 
 def _site_clock(state_time: str, site: Site) -> str:
@@ -498,7 +523,8 @@ def cmd_run(args) -> int:
             return _refused(refusal)
     # the run's one Scope: a free run's acknowledgement is judged against this object, its ranges
     # are taken from it, and the guard is handed it (narrowed below), so nothing between the check
-    # and the run can widen what is scanned [R:S2]
+    # and the run can widen what is scanned [R:S2]. The files are hashed first, and again under the site lock below.
+    scope_digest = _scope_files_digest(site.dir)
     scope = site.scope()
     mine = local_ips()
     links = attached_links()        # NEXT 434: no link's broadcast or network address is ever a target
@@ -639,6 +665,10 @@ def cmd_run(args) -> int:
     if error:
         return _refused(error)
     try:
+        # P5 G3 r1 minor 2: the scope this run holds is still what the site's files say, now that no console append can
+        # land until the run ends (it needs this lock exclusive); refused before the run folder and before the guard
+        if scope_digest is None or _scope_files_digest(site.dir) != scope_digest:
+            return _refused(SCOPE_CHANGED)
         if args.run_id is None:
             run_dir = new_run_dir(site_runs, now)
         else:   # the console picked the id, so it knows the folder to watch before run.json appears
@@ -722,7 +752,11 @@ def cmd_run(args) -> int:
         # NEXT 343 T8 review r0 nit 4 (the T9 seam): the run records the settings it resolved, in T9's own JSON words
         state.fragile_settings = fragile.record()
         state.save(run_dir)
-        tier_sources = tier_sources_for(fragile, profile, site)
+        built_errors: list[str] = []
+        tier_sources = tier_sources_for(fragile, profile, site, errors=built_errors)
+        if built_errors:                    # lane r1 sfh MINOR-2: a build that raised is recorded, never silent
+            state.fragile_settings = {**state.fragile_settings, "tier_sources_error": built_errors[0]}
+            state.save(run_dir)
         if fragile.error is not None:
             print(f"scan: warning: {fragile.error}", file=sys.stderr)
         # the guard sees the run's name→address map, the one `scope` already carries: a call naming a
@@ -756,7 +790,8 @@ def cmd_run(args) -> int:
         # anything (the defaults, no tier sources: today's run and today's audit log)
         if fragile.record() != QUIET_FRAGILE.record() or tier_sources is not None:
             guard._audit({"result": "SETTINGS", "tool": TIERPLAN, "args": [], **fragile.record(),
-                          "tier_sources": tier_sources is not None})
+                          "tier_sources": tier_sources is not None,
+                          **({"tier_sources_error": built_errors[0]} if built_errors else {})})
         state.save(run_dir)
         ctx = StageContext(run_dir=run_dir, target_range=target_range or "", scope=scope, guard=guard,
                            profile=profile, local_ips=mine, links=links, read_neigh=discover.read_neigh,
@@ -814,12 +849,18 @@ def cmd_run(args) -> int:
 QUIET_FRAGILE = FragileSettings(said=(("site", FragileSettings().mode), ("engagement", None), ("cli", None)))
 
 
-def tier_sources_for(fragile, profile: dict, site) -> TierSources | None:
+# lane r1 sfh MINOR-2: what a sources build that raised says (stderr, run.json fragile_settings.tier_sources_error)
+SOURCES_UNBUILT = "fragile tier sources could not be built ({kind}): fragile checks are off for this run"
+
+
+def tier_sources_for(fragile, profile: dict, site, *, errors: list | None = None) -> TierSources | None:
     """NEXT 343 T9 (spec v6 §1.1 MF1, §4): the guard's own tier sources for a run's resolved fragile settings
     (engagement.fragile_settings), or None: no tier plan. None unless the settings read (no error) and the mode is
     slow-deep or light-only (allow-only: leave-alone and anything else get none). The product rules.yml alone (never the
     site's), the vendor table the run's classify reads, the run's profile and the site's extra ports (as HvSources),
-    the mode, the networks and ot_light exactly True. Never hv_sources: hv_on stays the site's hypervisor_read alone."""
+    the mode, the networks and ot_light exactly True. Never hv_sources: hv_on stays the site's hypervisor_read alone.
+    Lane r1 sfh MINOR-2: a build that raises is still None (fail closed), said once on stderr and appended to `errors`
+    (the CLI records it in run.json fragile_settings, and the pipeline's gate names it as a gap)."""
     if (type(fragile) is not FragileSettings or fragile.error is not None or type(fragile.mode) is not str
             or fragile.mode not in ("slow-deep", "light-only")):
         return None
@@ -827,7 +868,11 @@ def tier_sources_for(fragile, profile: dict, site) -> TierSources | None:
         return TierSources(rules=CONFIG / "rules.yml", oui=oui.DEFAULT_OUI, profile=profile,
                            ports_extra=tuple(site.ports_extra()), mode=fragile.mode, fragile_deep=tuple(fragile.deep),
                            ot_light=fragile.ot_light is True)
-    except Exception:                       # broad: fail closed: no tier sources, and the run goes on as today's (I4)
+    except Exception as exc:                # broad: fail closed: no tier sources, and the run goes on as today's (I4)
+        why = SOURCES_UNBUILT.format(kind=type(exc).__name__)
+        print(f"scan: warning: {why}", file=sys.stderr)
+        if isinstance(errors, list):
+            errors.append(why)
         return None
 
 
@@ -2193,8 +2238,9 @@ def build_parser() -> argparse.ArgumentParser:
     # start although a run's stop was not confirmed (NEXT 190 b): recorded in pre_run_gaps; --allow-gaps never implies it
     r.add_argument("--despite-unconfirmed-stop", action="store_true")
     r.add_argument("--run-id")                      # the console names the run (20261112_145000)
-    # NEXT 343 T9: lowers the run's fragile mode (never raises it above the site or the engagement); hidden until T11
-    r.add_argument("--fragile", choices=FRAGILE_MODES, default=None, help=argparse.SUPPRESS)
+    # NEXT 343 T9, shown since T11: lowers the run's fragile mode (never raises it above the site or the engagement)
+    r.add_argument("--fragile", choices=FRAGILE_MODES, default=None,
+                   help="lowers the run's fragile-device mode, never raises it above the site or the engagement")
     r.set_defaults(func=cmd_run)
     # a client's first site (M7, spec §8d step 1); the siem type is refused by onboarding rather
     # than by argparse's own 2, as `purge --class` is, so one line says why

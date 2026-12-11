@@ -229,9 +229,11 @@ def test_run_refuses_an_unknown_stage_before_the_engagement(site, tmp_path, caps
     assert not (tmp_path / "runs").exists()
 
 
-def test_the_unknown_stage_line_offers_only_the_stages_shown_while_tiers_are_off(site, tmp_path, capsys):
+def test_the_unknown_stage_line_offers_only_the_stages_shown_while_tiers_are_off(site, tmp_path, monkeypatch, capsys):
     """NEXT 343 T8 review r1 n2: the `choose from` list is the stages a run may choose now, so it does not name
-    `fragile` while the tiers are off (choosing it would be refused a few lines below)."""
+    `fragile` while the tiers are off (choosing it would be refused a few lines below). T11: patched off."""
+    from scanengine import tiers
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     assert cli.main(run_args("--stages", "discover,ghost")) == 2
     err = capsys.readouterr().err
     shown_now = ", ".join(s for s in cli.STAGE_ORDER if s != "fragile")
@@ -289,7 +291,10 @@ def test_run_records_the_fragile_settings_this_run_resolved(site, monkeypatch):
 def test_the_standard_run_plans_no_fragile_row_while_the_tiers_are_off(site, monkeypatch):
     """m1(a): MF-2's CLI half (review r1 Minor m1). With the tiers off, a standard-profile run's first run.json save holds
     the profile's stages minus `fragile`, plus the post stages. Mutant A2 (the CLI filter removed) keeps the `fragile`
-    row here, which the console's live page can show until the pipeline pops it."""
+    row here, which the console's live page can show until the pipeline pops it. T11: the tiers are on, so the flag is
+    monkeypatched off to keep testing shadow mode."""
+    from scanengine import tiers
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     approve(site, profiles=("quick", "standard"))
     seen = stub_pipeline(monkeypatch)
     assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", RANGE,
@@ -302,7 +307,9 @@ def test_the_standard_run_plans_no_fragile_row_while_the_tiers_are_off(site, mon
 
 def test_a_hand_typed_fragile_stage_is_refused_while_the_tiers_are_off(site, monkeypatch, capsys):
     """m1(b): a hand-written `--stages ...,fragile` is refused, never silently narrowed. Mutant A3 (the refusal removed)
-    keeps the stage and the run goes on, so this fails."""
+    keeps the stage and the run goes on, so this fails. T11: the flag is monkeypatched off (shadow mode)."""
+    from scanengine import tiers
+    monkeypatch.setattr(tiers, "FRAGILE_TIERS_ON", False)
     approve(site, profiles=("quick", "standard"))
     stub_pipeline(monkeypatch)
     assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", RANGE,

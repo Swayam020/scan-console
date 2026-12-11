@@ -47,6 +47,8 @@ KEEP = {
     (("GET",), "/runs/{site}/{run_id}/analyst"),                 # until 458c
     (("GET",), "/scans/new"),                                    # the /ui Advanced form's server, until 458d
     (("POST",), "/scans"),                                       # the same, until 458d
+    (("GET",), "/scans/scope-lists"),                            # P5 G3: the add page (lists + add-only forms)
+    (("POST",), "/scans/scope-lists"),                           # P5 G3: add-only scope.deny/scope.fragile entries
 }
 MOUNTS = {"/static", "/static/ui/analyst"}
 

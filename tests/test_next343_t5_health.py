@@ -213,8 +213,8 @@ def test_while_fragile_tiers_are_off_every_door_is_refused(tmp_path, monkeypatch
     assert pings["calls"] == []
 
 
-def test_the_shadow_pin_still_holds():
-    assert tiers.FRAGILE_TIERS_ON is False
+def test_the_tiers_are_on_since_t11():
+    assert tiers.FRAGILE_TIERS_ON is True
 
 
 # --- baseline ------------------------------------------------------------------------------------------------------------
