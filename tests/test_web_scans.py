@@ -1048,11 +1048,10 @@ def test_form_estimate_an_unticked_stage_has_no_figure_and_the_budget_sentence_n
 
 
 def test_form_estimate_with_engagement_budget_below_site_shows_the_lower():
-    """Probe H2: site has no budget, engagement 15 min -> page shows 15 min. Also the 'below' case:
-    site 120 min, engagement 15 min -> page shows 15 min (the effective budget)."""
-    eng_15min = Intensity(preset="scale", web_rps=10)               # engagement intensity with 15 min budget
-    got = run_estimate(6, ["web"], budget_s=900, eng=eng_15min)    # budget_s is the effective budget (min of both)
-    assert "time budget of 15 min" in got["budget"]                 # shows the engagement's lower budget
+    """Budget passed directly: the effective budget (900 s = 15 min) is shown."""
+    eng_scale = Intensity(preset="scale", web_rps=10)
+    got = run_estimate(6, ["web"], budget_s=900, eng=eng_scale)
+    assert "time budget of 15 min" in got["budget"]                 # shows the budget_s that was passed
     assert "this site's" not in got["budget"]
 
 
@@ -1124,3 +1123,109 @@ def test_the_estimate_text_has_no_path_exception_or_extra_address(tmp_path, monk
     html = unescape(client.get("/scans/new", params={"site": SITE}).text)
     section = html[html.index("Estimated time"):html.index("Log the window") if "Log the window" in html else None]
     assert str(tmp_path) not in section and "Traceback" not in section and "/opt/" not in section
+
+
+# ---- Page-level tests for effective_time_budget (G1 r4 R1) ----------------------
+def test_page_shows_engagement_budget_when_below_site_budget(tmp_path, monkeypatch):
+    """R1 H1: site 120 min, engagement 15 min -> page shows 'time budget of 15 min'.
+    This would fail with web_scans.py:314 reverted to site.time_budget_s (would show 2 h)."""
+    runs_root, sites_root = tmp_path / "runs", tmp_path / "sites"
+    (runs_root / SITE).mkdir(parents=True)
+    sites_root.mkdir()
+    monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
+    monkeypatch.setattr(tools, "inventory", lambda search=None, probe=False: host_infos(()))
+    monkeypatch.setattr("app.web_scans.local_ips", lambda: set())
+    table = tmp_path / "oui.csv"
+    table.write_text('RegId,Assigned,Name\n00-11-22,"MA-L",Lab Org\n', encoding="utf-8")
+    monkeypatch.setattr(oui, "DEFAULT_OUI", table)
+
+    # Site with 120 min budget
+    site_dir = sites_root / SITE
+    site_dir.mkdir(parents=True)
+    cfg = {"name": SITE, "display_name": "Lab Org", "timezone": "Asia/Kolkata",
+           "siem": {"type": "none"}, "nuclei_templates": str(Path.home() / "nuclei-templates"),
+           "report": {"org": "Lab Org", "footer": "Lab Org · SOC"},
+           "time_budget_minutes": 120}
+    (site_dir / "site.yml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    for fname, text in SCOPE_FILES.items():
+        (site_dir / fname).write_text(text, encoding="utf-8")
+
+    # Engagement with 15 min budget (written directly)
+    eid = "2026-12-lab-budget"
+    eng_path = site_dir / "engagements" / f"{eid}.yml"
+    eng_path.parent.mkdir(parents=True)
+    site = load_site(SITE, sites_root)
+    from scanengine.site import scope_sha256
+    from scanengine.engagement import checksum as eng_checksum
+    sha = scope_sha256(site.dir)
+    eng_doc = {
+        "id": eid, "site": SITE,
+        "approver": {"name": "A Approver", "role": "CISO", "email": "a@example.com"},
+        "approved_on": NOW.date(),  # date object, not isoformat string
+        "window": {"start": (NOW - timedelta(hours=1)), "end": (NOW + timedelta(hours=1))},
+        "ranges": [RANGE], "profiles": ["quick", "standard"],
+        "scope_sha256": sha,
+        "time_budget_minutes": 15,
+    }
+    eng_doc["checksum"] = eng_checksum(eng_doc, eid, SITE)
+    eng_path.write_text(yaml.safe_dump(eng_doc), encoding="utf-8")
+
+    app = create_app(runs_root, sites_root, launcher=FakeLauncher())
+    client = TestClient(app, base_url="http://127.0.0.1:8765")
+    html = unescape(client.get("/scans/new", params={"site": SITE, "engagement": eid, "profile": "standard"}).text)
+    assert "time budget of 15 min" in html
+    assert "time budget of 2 h" not in html
+
+
+def test_page_shows_engagement_budget_when_site_has_none(tmp_path, monkeypatch):
+    """R1 H2: site has no budget, engagement 15 min -> page shows 'time budget of 15 min'.
+    This would fail with web_scans.py:314 reverted (would show no budget sentence)."""
+    runs_root, sites_root = tmp_path / "runs", tmp_path / "sites"
+    (runs_root / SITE).mkdir(parents=True)
+    sites_root.mkdir()
+    monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
+    monkeypatch.setattr(tools, "inventory", lambda search=None, probe=False: host_infos(()))
+    monkeypatch.setattr("app.web_scans.local_ips", lambda: set())
+    table = tmp_path / "oui.csv"
+    table.write_text('RegId,Assigned,Name\n00-11-22,"MA-L",Lab Org\n', encoding="utf-8")
+    monkeypatch.setattr(oui, "DEFAULT_OUI", table)
+
+    # Site with NO budget
+    make_site(sites_root)
+
+    # Engagement with 15 min budget (written directly)
+    eid = "2026-12-lab-eng-only"
+    site = load_site(SITE, sites_root)
+    from scanengine.site import scope_sha256
+    from scanengine.engagement import checksum as eng_checksum
+    sha = scope_sha256(site.dir)
+    eng_path = sites_root / SITE / "engagements" / f"{eid}.yml"
+    eng_path.parent.mkdir(parents=True)
+    eng_doc = {
+        "id": eid, "site": SITE,
+        "approver": {"name": "A Approver", "role": "CISO", "email": "a@example.com"},
+        "approved_on": NOW.date(),  # date object, not isoformat string
+        "window": {"start": (NOW - timedelta(hours=1)), "end": (NOW + timedelta(hours=1))},
+        "ranges": [RANGE], "profiles": ["quick", "standard"],
+        "scope_sha256": sha,
+        "time_budget_minutes": 15,
+    }
+    eng_doc["checksum"] = eng_checksum(eng_doc, eid, SITE)
+    eng_path.write_text(yaml.safe_dump(eng_doc), encoding="utf-8")
+
+    app = create_app(runs_root, sites_root, launcher=FakeLauncher())
+    client = TestClient(app, base_url="http://127.0.0.1:8765")
+    html = unescape(client.get("/scans/new", params={"site": SITE, "engagement": eid, "profile": "standard"}).text)
+    assert "time budget of 15 min" in html
+
+
+def test_estimate_panel_is_absent_on_form_estimate_exception(tmp_path, monkeypatch):
+    """NIT 4 optional test: form_estimate raises -> panel absent, page still 200."""
+    app, _, client = build(tmp_path, monkeypatch)
+    def boom(*args, **kwargs):
+        raise TypeError("boom")
+    monkeypatch.setattr(prestart, "form_estimate", boom)
+    resp = client.get("/scans/new", params={"site": SITE, "profile": "standard"})
+    assert resp.status_code == 200
+    html = unescape(resp.text)
+    assert "Estimated time" not in html or '<div class="estimate">' not in html
