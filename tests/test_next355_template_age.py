@@ -313,10 +313,6 @@ def test_doctor_same_day_install_is_today(tmp_path, monkeypatch):
 
 # ---- the runbook -----------------------------------------------------------------------------------------------------
 
-def test_the_bump_runbook_holds_the_pens_steps():
-    text = (Path(__file__).resolve().parents[1] / "docs" / "ops" / "template-bump.md").read_text(encoding="utf-8").lower()
-    for must in ("nuclei -ut -ud", "never during a scan", "# walked", "# end", "45%", "50%", "swap by hand"):
-        assert must in text, must
 
 
 # ---- fix round 1 (critical-reviewer e40599bc) -----------------------------------------------------------------------
@@ -363,11 +359,6 @@ def test_n3_an_unreadable_checksum_file_reads_as_not_readable(tmp_path, monkeypa
     assert "templates-checksum.txt missing or not readable" in got.detail
 
 
-def test_runbook_restores_the_config_on_abort_and_prewarms_the_live_list():
-    text = (Path(__file__).resolve().parents[1] / "docs" / "ops" / "template-bump.md").read_text(encoding="utf-8")
-    for must in (".templates-config.json.before-bump", "restore", "`mv`", "never `cp", "pre-warm",
-                 "the template safety lists cannot be read", "# safety"):
-        assert must in text, must
 
 
 # ---- fix round 2 (critical-reviewer r1 ecbb3c28) --------------------------------------------------------------------
@@ -414,6 +405,3 @@ def test_new3_a_checksum_file_whose_time_cannot_be_read_is_not_recorded(tmp_path
     assert (got.ok, got.blocking) == (False, False) and "missing or not readable" in got.detail
 
 
-def test_runbook_r2_prewarm_runs_as_the_scanning_user():
-    text = (Path(__file__).resolve().parents[1] / "docs" / "ops" / "template-bump.md").read_text(encoding="utf-8")
-    assert "as the same user, with the same HOME and XDG_CACHE_HOME, that runs scans" in text

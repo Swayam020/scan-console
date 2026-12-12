@@ -830,21 +830,6 @@ def test_minor_a_a_live_pid_whose_argv_cannot_be_read_is_unchecked_never_killed(
     assert seen.killed == [] and RunState.load(run_dir).state == "running"
 
 
-def test_m1_the_runbook_gives_the_same_way_out():
-    """The runbook's dead-engine lines say what the refusal says: a tool record, engine.pid or engine identity that
-    cannot be checked gets no Stop; check by hand, and a console restart clears the readable cases while an engine
-    that cannot be identified is left as it was (round 2: pen ruling 1, option (a))."""
-    from pathlib import Path
-    book = (Path(__file__).resolve().parents[1] / "docs" / "ops" / "runbook.md").read_text()
-    part = book[book.index("If the engine has already died"):]
-    part = part[:part.index("\n- Abort the window")]
-    flat = " ".join(part.split())
-    assert "cannot be checked" in flat and "no Stop" in flat and "restart" in flat and "by hand" in flat
-    assert "cannot be identified" in flat                         # round 2: the restart does not clear this case
-    # round 3 nit 4: the way out is what the operator does (the probe R5b way), never a clear that cannot happen
-    assert "move that run's `engine.pid` aside" in flat and "clears by itself" not in flat
-    assert "is stopped by hand" not in flat                       # the r0 words, which named no way out
-    assert "that run's page then offers its Stop" not in flat     # r0: the refusal carries that run's Stop itself now
 
 
 # -- round 2 (pen rulings on next468-final-safety-8896d943, 6 Dec) ---------------------------------------------

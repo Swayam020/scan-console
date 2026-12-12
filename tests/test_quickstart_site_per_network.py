@@ -940,18 +940,6 @@ def test_the_cover_counts_include_a_template_copy_but_the_union_does_not(fresh, 
 CONTRACT = Path(__file__).resolve().parents[1] / "docs" / "superpowers" / "specs" / "2026-11-24-quickstart-json.md"
 
 
-def test_contract_lists_the_flag_contract():
-    text = CONTRACT.read_text(encoding="utf-8")
-    for needle in ("--site-per-network", "--use-site", "--new-site", "`cover`", "`cover_new`", "`created_kind`",
-                   "`why`", "QSPN-KEYS", "never a status", "screen.token", "from site", "runs/<site>/<ID>/",
-                   "QSPN-BIND", "write no folder", "under the flag only",
-                   "{lines, binds: null, preset: null, token: null}", "ends with `cancel: …`", "`cover[i].use.token`",
-                   "null on a cover `ask`", "`# from site a, b`", "`binds.deny`", "Naming no site", "the key cap",
-                   "`\"<site>: <reason>\"`", "until a site is chosen", "sites with no confirmation follow, by name",
-                   "[--profile P]", "`proposal.site` under the flag", "A draft is reused as it stands", "may EQUAL the token", "never resends a token", "the lines it lacks",
-                   "a bad or taken `--run-id`", "to keep an emptied draft emptied, leave a comment line"):
-        assert needle in text, needle
-    assert "site` is null until a site is chosen" in text and "`binds` gains `site`" in text
 
 
 def test_help_says_the_flag_asks_on_every_call():

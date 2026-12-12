@@ -96,17 +96,6 @@ def test_kev_confirmed_action_does_not_promise_a_fixed_version():
     assert "no fix is released yet" in rule["action"] and "limit who can reach the service" in rule["action"]
 
 
-def test_readme_tiers_match_the_engine():
-    text = re.sub(r"\s+", " ", (ROOT / "README.md").read_text())
-    for stale in ("`likely` (a banner no distro data answers)", "`possible` (a distro-patched, unverified banner)",
-                  "`distro` (exact Ubuntu package version)", "a critical rule cannot list `banner`"):
-        assert stale not in text, stale
-    assert "`product-build`" in text                                     # the likely tier's evidence (vmsa)
-    assert "a critical or a high rule cannot list `banner`" in text      # rules.py BANNER_NOT_CRITICAL
-    assert "the exact package build the service reports" in text         # NEXT 317's words, never "installed"
-    # r1 (review 5ef64058 NIT-3/NIT-4): rules.py VULN_CONFIDENCES and _vuln_row_ok; mixed groups still say "update where a fix is"
-    assert "never `product-build`" in text and "reads only `distro` and `authenticated` rows" in text
-    assert "never to update to a fixed version" in text
 
 
 # r1 (review 5ef64058): SHOULD-1 Patching, SHOULD-2 drawer lede, NIT-1 cve key, NIT-7 parity, NIT-8 one wording

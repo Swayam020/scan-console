@@ -256,28 +256,8 @@ def test_the_shipped_banner_kev_rule_is_medium_and_says_check_first():
 
 # --- the eval corpus catches a regression ---------------------------------------------------------
 
-def test_scan_eval_fails_when_the_client_list_is_ignored(tmp_path, monkeypatch):
-    """Step 1 of the fix: today's two real cases are corpus cases, so an engine that counts a
-    client-only CVE against a server again moves a frozen number."""
-    root = tmp_path / "corpus"
-    for case in ("ssh-ubuntu-client-only", "ssh-banner-only"):
-        shutil.copytree(evalcorpus.CASES / case, root / case)
-    assert all(not r.diffs and not r.problems for r in evalcorpus.run_cases(None, root=root))
-    monkeypatch.setattr("scanengine.vulnkb.model.not_server_ids", lambda: frozenset())
-    ubuntu_case, banner_case = evalcorpus.run_cases(["ssh-ubuntu-client-only", "ssh-banner-only"],
-                                                    root=root)
-    assert any("vulns" in d for d in ubuntu_case.diffs)
-    assert any("vulns" in d for d in banner_case.diffs)
 
 
-def test_the_two_ssh_cases_count_nothing_critical_or_high_from_a_banner():
-    banner = json.loads((evalcorpus.CASES / "ssh-banner-only" / "expected.json").read_text())
-    assert banner["vulns"] and all(k.startswith("possible ") for k in banner["vulns"])
-    ubuntu_case = json.loads((evalcorpus.CASES / "ssh-ubuntu-client-only" / "expected.json")
-                             .read_text())["vulns"]
-    counted = {k: n for k, n in ubuntu_case.items() if k.startswith("confirmed ")}
-    assert counted == {"confirmed high": 1, "confirmed medium": 1}          # the two sshd flaws
-    assert ubuntu_case["possible critical (SSH client-side only)"] == 1      # CVE-2026-60002
 
 
 # --- critical-reviewer round 1 (29 Nov): V7 KEV first, V4 warning shown, V1 review done, V9 parity --

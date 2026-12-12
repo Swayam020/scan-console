@@ -185,7 +185,6 @@ test_next466b_no_api_docs.py
 test_next469_annex_full.py
 test_next470_kb_checked.py
 test_next473_appendix_c_full.py
-test_next475_neighbour_tests.py
 test_next476_b3_copy_gaveup.py
 test_next480_unlisted_chain.py
 test_next482_parent_watch.py

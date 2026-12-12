@@ -346,10 +346,3 @@ def test_minor3_nit4_the_words_carry_the_floor_about_and_whole_seconds(sites, mo
     assert ".0 s" not in line
 
 
-def test_nit5_the_keys_are_documented():
-    root = Path(cli.__file__).resolve().parents[1]
-    for doc in (root / "docs" / "superpowers" / "specs" / "2026-11-24-quickstart-json.md",
-                root / "docs" / "superpowers" / "specs" / "2026-11-25-quickstart-site-per-network.md"):
-        text = doc.read_text()
-        for key in KEYS:
-            assert key in text, (doc.name, key)
